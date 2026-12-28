@@ -9,6 +9,7 @@ from kora.graph.authoring import (
     Case,
     Export,
     Input,
+    Review,
     Schema,
 )
 from kora.graph.choices import ApprovalChannel, OnExpiry, RunParameters, Runtime, Vcs
@@ -31,6 +32,7 @@ def graph(
     namespace: str,
     runtime: Runtime,
     params: type[BaseModel] | Schema | MISSING = MISSING,
+    review: Review | MISSING = MISSING,
 ) -> Callable[[GraphBody], GraphBody]:
     """Declare a local workflow. Omitting params accepts any input object."""
 
@@ -53,6 +55,7 @@ def graph(
     namespace: str,
     runtime: Runtime,
     params: type[BaseModel] | Schema | MISSING = MISSING,
+    review: Review | MISSING = MISSING,
     repo: str | MISSING = MISSING,
     rev: str | MISSING = MISSING,
     vcs: Vcs | MISSING = MISSING,

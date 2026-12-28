@@ -1083,6 +1083,9 @@
           "title": "Nodes",
           "type": "object"
         },
+        "review": {
+          "$ref": "#/$defs/ReviewRule"
+        },
         "id": {
           "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
           "title": "Id",
@@ -1817,6 +1820,68 @@
         }
       },
       "title": "Retry",
+      "type": "object"
+    },
+    "ReviewRule": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "field_equals.v1",
+          "title": "Kind",
+          "type": "string"
+        },
+        "task": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          "title": "Task",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
+          "title": "Step",
+          "type": "string"
+        },
+        "field": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          "title": "Field",
+          "type": "string"
+        },
+        "outcomes": {
+          "items": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Outcomes",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "refusals": {
+          "items": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Refusals",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "baseline": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          "title": "Baseline",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "task",
+        "step",
+        "field",
+        "outcomes",
+        "refusals",
+        "baseline"
+      ],
+      "title": "ReviewRule",
       "type": "object"
     },
     "RuntimeSection": {

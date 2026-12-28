@@ -238,7 +238,9 @@ class TeamService:
             run_actions=RunActionsRoute(self.database, self.clock),
             run_events=RunEventRoute(self.database, self.clock),
             review_provider=configured_judge(os.environ),
-            run_result=RunResultRoute(self.database, self.records.read),
+            run_result=RunResultRoute(
+                self.database, self.records.read, self.records.read_step
+            ),
             run_artifacts=RunArtifactsRoute(self.database, self.clock),
             artifact_detail=ArtifactDetailRoute(self.database, self.clock),
             artifact_lineage=ArtifactLineageRoute(self.database, self.clock),

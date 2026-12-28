@@ -14,10 +14,23 @@ from kora.api.console_routes import ConsoleRoutes
 from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.responses import error_response
-from kora.api.review_checks import check, evidence_digest, fixture
+from kora.api.review_checks import (
+    Fixture,
+    check,
+    evidence_digest,
+    fixture,
+    verify_example,
+)
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
-from kora.api.review_matrix import Prepared, prepare, recordings, report, trials
+from kora.api.review_matrix import (
+    Prepared,
+    RunId,
+    prepare,
+    recordings,
+    report,
+    trials,
+)
 from kora.api.routes import RouteName
 from kora.api.run_event_route import (
     READ_BUDGET,
@@ -35,6 +48,7 @@ from kora.db import run_reviews as store
 from kora.db.connection import DatabaseSnapshotRejected, DatabaseWriterRejected
 from kora.db.maintenance import NativeReadUnavailable
 from kora.db.retention import RetentionSnapshotError
+from kora.db.run_event_reads import run_event_scope
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.eval_benchmark import Trial, compare
@@ -154,13 +168,18 @@ class Access:
         if self.request.method == "POST" and not self.selected.eligible(self.now):
             raise Refused(Code.NOT_FOUND)
 
-    async def read_result(self, item: store.ReviewSource) -> RunResult | None:
+    async def read_result(
+        self, item: store.ReviewSource, sample: Fixture
+    ) -> RunResult | None:
         if not item.eligible(self.now):
             raise Refused(Code.NOT_FOUND)
         if item.status != "succeeded":
             return None
         result = await self.routes.results.verified(
-            self.namespace, item.id, version_id="gv_" + item.graph.version_id
+            self.namespace,
+            item.id,
+            version_id="gv_" + item.graph.version_id,
+            step=sample.review.step if sample.review else None,
         )
         return result[0] if result else None
 
@@ -218,12 +237,32 @@ class Action:
     async def assess(self, operation: Assess) -> ReviewEntry:
         access = self.access
         selected = access.selected
+        entry = self.entry
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
             sample = await fixture(reader, access.namespace, selected)
+            if operation.example:
+                example = operation.example
+                source = selected
+                original = sample
+                if example.run_id != self.entry.run_id:
+                    identity = RunId.validate_python(example.run_id)[4:]
+                    if not await run_event_scope(reader, access.namespace, identity):
+                        raise Refused(Code.NOT_FOUND)
+                    source = await store.source(reader, access.namespace, identity)
+                    if not source.eligible(access.now):
+                        raise Refused(Code.NOT_FOUND)
+                    original = await fixture(reader, access.namespace, source)
+                    if sample != original or (
+                        (selected.legacy_encoding or source.legacy_encoding)
+                        and selected.graph.graph_id != source.graph.graph_id
+                    ):
+                        raise ValueError("mismatched inputs or checker")
+                    entry = self.include((selected, source)).entry
+                verify_example(source, original, example)
             journal, partial_page = await events(reader, access.namespace, selected.id)
-        result = await access.read_result(selected)
+        result = await access.read_result(selected, sample)
         checked = check(
             sample, operation.expected, result, failed=selected.status == "failed"
         )
@@ -247,11 +286,11 @@ class Action:
             attempt_id=result.attempt_id if result else None,
             evidence=evidence_digest(sample, result, operation.expected),
             judge="unavailable" if operation.judge else "not_selected",
-            rubric=RUBRIC.version,
+            rubric=sample.review.kind if sample.review else RUBRIC.version,
             needs_human_review=operation.judge or checked.check != "pass",
         )
         initial = ReviewEntry.model_validate(
-            {**self.entry.model_dump(), "assessment": assessment}
+            {**entry.model_dump(), "assessment": assessment}
         )
         await self.store_entry(initial)
         if not operation.judge:
@@ -271,7 +310,7 @@ class Action:
                 assessment,
             )
         final = ReviewEntry.model_validate(
-            {**self.entry.model_dump(), "assessment": verdict}
+            {**entry.model_dump(), "assessment": verdict}
         )
         await self.store_entry(final, previous=initial)
         return final
@@ -312,13 +351,13 @@ class Action:
                     check(
                         before.sample,
                         expected,
-                        await access.read_result(before.source),
+                        await access.read_result(before.source, before.sample),
                         failed=before.source.status == "failed",
                     ),
                     check(
                         after.sample,
                         expected,
-                        await access.read_result(after.source),
+                        await access.read_result(after.source, after.sample),
                         failed=after.source.status == "failed",
                     ),
                 )
@@ -351,8 +390,10 @@ class Action:
                 raise Refused()
             items = [
                 await store.source(reader, access.namespace, run[4:])
-                for run in group.view.runs
+                for run in group.sources
             ]
+            if any(not item.eligible(access.now) for item in items):
+                raise Refused(Code.NOT_FOUND)
             if isinstance(operation, Decide):
                 entry = ReviewEntry.model_validate(
                     {
@@ -501,6 +542,7 @@ class Action:
                         environment_sha256=selected.contract_digest,
                     ),
                     reproducible=False,
+                    review=sample.review,
                 )
                 return ReviewReceipt(
                     run_id=self.entry.run_id, key=self.entry.key, draft=draft

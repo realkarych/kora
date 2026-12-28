@@ -1110,7 +1110,7 @@ def build_team_server_apps(
         run_actions=RunActionsRoute(database, clock),
         run_events=RunEventRoute(database, clock),
         review_provider=settings.review_provider,
-        run_result=RunResultRoute(database, records.read),
+        run_result=RunResultRoute(database, records.read, records.read_step),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database, clock),
         artifact_lineage=ArtifactLineageRoute(database, clock),

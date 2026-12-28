@@ -7,7 +7,8 @@ from typing import Literal
 from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.api.review_checks import Checked, Fixture, check, fixture
+from kora.api.review_checks import Checked, Fixture, fixture, verify_example
+from kora.api.review_contract import contract
 from kora.api.review_history import events
 from kora.api.run_cost_route import cost_tree
 from kora.db import run_reviews as store
@@ -110,7 +111,8 @@ async def prepare(
                 item = await store.source(reader, ns, identity)
                 if (
                     not item.eligible(now)
-                    or item.graph.graph_id != selected.graph.graph_id
+                    or (item.legacy_encoding or selected.legacy_encoding)
+                    and item.graph.graph_id != selected.graph.graph_id
                 ):
                     raise ValueError("not a production run")
                 sources[name] = item
@@ -120,16 +122,20 @@ async def prepare(
                 or a.graph.version_id == b.graph.version_id
                 or candidate is not None
                 and candidate != b.graph.version_id
-                or pair.example.version_id != "gv_" + a.graph.version_id
-                or pair.example.conditions.environment_sha256 != a.contract_digest
             ):
                 raise ValueError("invalid graph version")
             candidate = b.graph.version_id
     records: dict[str, RecordedRun] = {}
     known: list[Decimal] = []
     prices: list[Decimal] = []
+    baseline_rule = await contract(reader, ns, selected)
+    candidate_source = sources[cases[0].candidate_run_id]
+    if baseline_rule is None or baseline_rule != await contract(
+        reader, ns, candidate_source
+    ):
+        raise ValueError("mismatched review rules")
     for name, item in sources.items():
-        sample = await fixture(reader, ns, item)
+        sample = await fixture(reader, ns, item, baseline_rule)
         attempts = await read_attempt_costs(reader, ns, item.id)
         journal, partial = await events(reader, ns, item.id)
         if len(attempts) > LIMITS.max_attempts or partial:
@@ -141,19 +147,16 @@ async def prepare(
         if cost.usd_estimate is not None:
             prices.append(Decimal(cost.usd_estimate))
     for pair in cases:
-        sample = records[pair.example.run_id].sample
-        if (
-            not all(
-                sample
-                == records[row.baseline_run_id].sample
-                == records[row.candidate_run_id].sample
-                for row in recordings(pair)
-            )
-            or sample.digest != pair.example.conditions.fixture_sha256
-            or sample.task != pair.example.task_class
+        baseline = records[pair.example.run_id]
+        sample = baseline.sample
+        verify_example(baseline.source, sample, pair.example)
+        if not all(
+            sample
+            == records[row.baseline_run_id].sample
+            == records[row.candidate_run_id].sample
+            for row in recordings(pair)
         ):
             raise ValueError("mismatched inputs")
-        check(sample, pair.example.expected, None)
     first = records[cases[0].example.run_id].sample
     total = sum(prices, Decimal(0)) if len(prices) == len(records) else None
     plan = Benchmark(
@@ -163,10 +166,14 @@ async def prepare(
         cases=tuple(pair.example for pair in cases),
         repeats=repeats,
         isolation=ISOLATION,
-        checker_sha256=sha256(first.checker.encode()).hexdigest(),
+        checker_sha256=first.checker
+        if first.review
+        else sha256(first.checker.encode()).hexdigest(),
         plain=PlainCode(
             variant_id="code",
-            code_sha256=sha256((first.task + ".plain.v1").encode()).hexdigest(),
+            code_sha256=sha256(
+                ((first.checker if first.review else first.task) + ".plain.v1").encode()
+            ).hexdigest(),
         ),
         current=_variant("graph", selected),
         without_step=None,

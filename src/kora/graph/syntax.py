@@ -16,6 +16,7 @@ from kora.graph.authoring import (
     Case,
     Export,
     Input,
+    Review,
     StructuredOutput,
     VcsRef,
 )
@@ -76,6 +77,7 @@ from kora.ir.personal_dag import (
     target_groups,
 )
 from kora.ir.personal_extensions import EXTENSIONS
+from kora.ir.review import ReviewRule
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
 from kora.ir.topology import BranchNode
@@ -166,6 +168,7 @@ class ParameterGraph:
     last_line: int
     join: ReportTarget | None
     review: InboxStep | None
+    assessment: ReviewRule | None
     checked: bool = False
 
 
@@ -892,6 +895,26 @@ def checked_step(
     return InboxStep("classify", "review", question)
 
 
+def _review_rule(options: dict[str, ast.expr]) -> ReviewRule | None:
+    value = options.get("review")
+    if value is None:
+        return None
+    try:
+        return ReviewRule.model_validate(
+            {
+                "kind": "field_equals.v1",
+                **workspace_options(config_fields(value, Review)),
+            }
+        )
+    except ValidationError:
+        raise SourceRefusal(
+            "Use non-sensitive review identifiers, distinct outcomes, "
+            "and a baseline and refusals from those outcomes.",
+            value.lineno,
+            "DSL003",
+        ) from None
+
+
 def parameter_graph(
     function: ast.FunctionDef,
     decorator: ast.Call,
@@ -908,7 +931,9 @@ def parameter_graph(
                     "must be terminal steps.",
                     following.lineno,
                 )
-    graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
+    graph = fields(
+        decorator, {"namespace", "runtime"}, "DSL016", optional=("params", "review")
+    )
     _fixed_choice(graph["runtime"], Runtime.LOCAL)
     params: JsonObject = (
         schema_argument(graph["params"], models, include_dialect=False)
@@ -986,6 +1011,7 @@ def parameter_graph(
         last.lineno,
         join,
         review,
+        _review_rule(graph),
         checked,
     )
 
@@ -1890,6 +1916,7 @@ class DagSyntax:
     nodes: dict[str, JsonObject]
     line: int
     subgraphs: JsonObject
+    assessment: ReviewRule | None
 
 
 def _port(outputs: ast.expr | None, default: str, reserved: str) -> str:
@@ -2093,7 +2120,9 @@ def _dag(
     imports: frozenset[str],
     bodies: list[ast.FunctionDef],
 ) -> DagSyntax:
-    graph = fields(decorator, {"namespace", "runtime"}, "DSL016", optional=("params",))
+    graph = fields(
+        decorator, {"namespace", "runtime"}, "DSL016", optional=("params", "review")
+    )
     _fixed_choice(graph["runtime"], Runtime.LOCAL)
     params: JsonObject = (
         schema_argument(graph["params"], models, include_dialect=False)
@@ -2152,6 +2181,7 @@ def _dag(
         nodes,
         function.lineno,
         subgraphs,
+        _review_rule(graph),
     )
 
 

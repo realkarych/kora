@@ -231,7 +231,9 @@ class PersonalService:
             run_actions=RunActionsRoute(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             review_provider=self.review_provider,
-            run_result=RunResultRoute(database, self.records.read),
+            run_result=RunResultRoute(
+                database, self.records.read, self.records.read_step
+            ),
             run_artifacts=RunArtifactsRoute(database, self.clock),
             artifact_detail=ArtifactDetailRoute(database, self.clock),
             artifact_lineage=ArtifactLineageRoute(database, self.clock),

@@ -89,6 +89,22 @@ class Export(Config):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class Review(Config):
+    """Compare a saved step's string field to a reviewed label.
+
+    Declare a stable task, allowed outcomes, refusal labels and a constant
+    baseline for recorded comparisons. Keep every identifier non-sensitive.
+    """
+
+    task: str
+    step: str
+    field: str
+    outcomes: list[str]
+    refusals: list[str]
+    baseline: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ApprovalBindings(Config):
     """Bind a Git approval to a change and all the commands that verified it.
 

@@ -15,12 +15,71 @@ Read permission exposes [timings](run-analytics.md) and cost coverage for the se
 
 Every command requires Operator and transcript access. Use a stable, non-sensitive `key` and an `operation` object. A saved key binds the actor and full command to the selected run. Retry an uncertain request unchanged. Changing the payload under a saved key conflicts. A different key requests new work. Drafts and previews leave no saved entry.
 
-Only finished production recordings with a known, live retention snapshot qualify. The API checks the persisted trigger, version and evaluation or experiment links. It excludes reruns, trial versions and unrecognized origins. Every source must belong to the authorized namespace. Derived records expire with the earliest applicable transcript or artifact deadline across all sources. See [storage](data.md#ordering-and-migration).
+Only finished production recordings with a known, live retention snapshot qualify. Drafting, assessment and comparison require complete saved inputs within 16 KiB per recording. The API checks the persisted trigger, version and evaluation or experiment links. It excludes reruns, trial versions and unrecognized origins. Every source must belong to the authorized namespace. Derived records expire with the earliest applicable transcript or artifact deadline across all sources. See [storage](data.md#ordering-and-migration).
+
+## Declare a review rule
+
+Use `Review` from `kora.graph` on a local graph with a structured result. Pick one top-level agent or command and a required string field of its output. The field can belong to an intermediate step. For example, an order router can review the shipping decision even if the final step returns a receipt.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import PARAMS, Input, Review, Runtime, node
+from kora.harness import Harness
+
+
+class Parcel(BaseModel):
+    country: str
+
+
+class Route(BaseModel):
+    lane: Literal["domestic", "customs", "hold"]
+
+
+@Graph(
+    namespace="default",
+    runtime=Runtime.LOCAL,
+    params=Parcel,
+    review=Review(
+        task="shipping",
+        step="route",
+        field="lane",
+        outcomes=["domestic", "customs", "hold"],
+        refusals=["hold"],
+        baseline="hold",
+    ),
+)
+def parcel_router():
+    _route = node.agent(
+        "route",
+        harness=Harness.CODEX,
+        inputs=[Input("data", PARAMS)],
+        prompt="Choose domestic for US, customs for FR and hold otherwise.",
+        output_schema=Route,
+    )
+```
+
+Choose a stable task name and up to 32 distinct non-sensitive labels. Each reference starts with an ASCII letter or digit and uses at most 64 ASCII letters, digits, dots, underscores or hyphens. The step must also be a valid node ID. List every refusal, or use an empty list. Choose a constant baseline from the vocabulary before comparing runs. Here it always holds the parcel.
+
+The compiler and deployment checks validate the target. The version stores `graph.review` with kind `field_equals.v1`. The API reads the verified version pinned by the run. A pass requires a successful recording, a retained verified output for that step and exact equality with the expected label. An unknown output fails. A missing or skipped output is incomplete. The rule grants no installation, module, model, secret or publication rights. Each installation still checks the graph and authorizes the caller independently.
+
+With exactly one Personal `node.evaluate` and no explicit rule, review selects that step's `outcome` automatically. The task is `evaluator`, the baseline is `fail`, and `fail` and `incomplete` count as refusals. Use `pass`, `fail` or `incomplete` as the expected outcome. An evaluator error cannot pass this check. For example, a graph may correctly return `incomplete` on a sample of 99 measurements. Its assessment then passes against an independently reviewed expectation of `incomplete`. The worker ran the version's pinned module when producing the recording. Review never loads or executes the module. Declare an explicit rule when several evaluators exist or to distinguish related tasks.
 
 ## Evaluate and curate
 
+Read `can_review` before submitting a command. For custom rules, eligible operators also receive the allowed `outcomes`. The original CI and checkout examples retain their existing wire format. For example, pipe the following JSON into `kora eval review RUN --action --namespace default --json` or supply it as the `command` for `kora_run_review`.
+
+```json
+{"key":"parcel-17-check","operation":{"action":"assess","task_id":"parcel-17","expected":"customs"}}
+```
+
 - `assess` takes a stable task reference, an expected behavior and optional `judge`. For `ci_decision`, check the action and a nonempty literal quote in the saved log. For the exact synthetic [checkout fixture](../examples/flaky-test/README.md), use `change` and check the saved edit on ordinary, missing and stale updates. A fixed sleep fails even if every ordinary run passes. No submitted code executes. A run's completion, its mandatory check and its advisory judgment remain separate.
-- `draft` takes `case_id`, `task_id`, `revision` and `source`. It returns identifiers and digests with `reproducible=false`. Inspect the fixture, verify the revision and remove sensitive content before adding a [reviewed example](../src/kora/protocols/eval_cases.py) to Git. Record the partition, reviewer, label revision, expected behavior and sanitization outcome. The curator attests to reproducibility. The API checks live recordings against the supplied pins. It cannot certify Git review or fetch an arbitrary repository.
+- `draft` takes `case_id`, `task_id`, `revision` and `source`. It returns identifiers, digests and the custom review rule, when present, with `reproducible=false`. Inspect the fixture, verify the revision and remove sensitive content before adding a [reviewed example](../src/kora/protocols/eval_cases.py) to Git. Record the partition, reviewer, label revision, expected behavior and sanitization outcome. The curator attests to reproducibility. The API checks live recordings against the supplied pins. It cannot certify Git review or fetch an arbitrary repository.
+
+To reuse a Git case, keep the draft pins and rule intact, add the reviewed fields and set `reproducible=true` only after verification. Supply the document as `operation.example` on `assess`, with matching `task_id` and `expected`. The selected run may be the source or a new production recording with identical inputs and rule. Both sources must still be accessible and retained. Use the same example for `preview` and `benchmark`. Renaming the graph does not change the rule. Changing any part of the rule requires a new comparison with matching pins.
 
 ## Optional CI quote judge
 

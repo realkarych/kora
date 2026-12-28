@@ -46,6 +46,19 @@ class Assess(WireRecord):
     task_id: Reference
     expected: Behavior
     judge: StrictBool = False
+    example: ReviewedCase | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_example(self) -> Self:
+        if self.example and (
+            not self.example.reproducible
+            or self.example.task_id != self.task_id
+            or self.example.expected != self.expected
+        ):
+            raise ValueError("assessment does not match the reviewed case")
+        return self
 
 
 class Draft(WireRecord):
@@ -335,6 +348,9 @@ class RunReview(WireRecord):
     causes: tuple[Cause, ...]
     evidence_expires_at: Instant | None
     can_review: bool
+    outcomes: tuple[Behavior, ...] = Field(
+        default=(), max_length=32, exclude_if=lambda labels: not labels
+    )
     judge_enabled: bool
 
 

@@ -63,15 +63,27 @@ class ResultTooLarge(Exception):
 class RunResultRoute:
     database: Database
     reader: Callable[[str, str], Awaitable[RunResult | None]]
+    step_reader: Callable[[str, str, str], Awaitable[RunResult | None]] | None = None
 
     async def verified(
-        self, namespace_id: str, run_id: str, *, version_id: str | None = None
+        self,
+        namespace_id: str,
+        run_id: str,
+        *,
+        version_id: str | None = None,
+        step: str | None = None,
     ) -> tuple[RunResult, bytes] | None:
-        result = await self.reader(namespace_id, run_id)
+        result = (
+            await self.step_reader(namespace_id, run_id, step)
+            if step and self.step_reader
+            else await self.reader(namespace_id, run_id)
+        )
         if result is None:
             return None
-        if result.run_id != "run_" + run_id or (
-            version_id is not None and result.graph_version_id != version_id
+        if (
+            (step and result.node_path != step)
+            or result.run_id != "run_" + run_id
+            or (version_id is not None and result.graph_version_id != version_id)
         ):
             raise ResultIdentityMismatch()
         checked = RunResult.model_validate(result.model_dump())

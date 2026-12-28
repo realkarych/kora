@@ -135,7 +135,8 @@ export default function RunReview(scope: Props) {
         }}>
           <label>Task reference<input name="task" required maxLength={64} /></label>
           <label>Expected action<select name="expected">
-            {view.graph === 'flaky_test' ? <option value="change">Change the wait</option> : <>
+            {view.outcomes ? view.outcomes.map(outcome => <option key={outcome} value={outcome}>{outcome}</option>)
+              : view.graph === 'flaky_test' ? <option value="change">Change the wait</option> : <>
               <option value="inspect_test">Inspect test</option><option value="inspect_runner">Inspect runner</option>
               <option value="get_upstream_log">Get upstream log</option>
             </>}

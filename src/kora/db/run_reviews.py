@@ -39,6 +39,7 @@ class ReviewSource:
     deployment_digest: str
     contract_digest: str
     retention: PayloadRetention | None
+    legacy_encoding: bool
 
     @property
     def expires_at(self) -> datetime | None:
@@ -96,6 +97,7 @@ async def source(
             bounded_text(connection, graph_version.c.status, 64),
             bounded_text(connection, graph_version.c.deployment_digest, 64),
             bounded_text(connection, graph_version.c.execution_contract_digest, 64),
+            graph_version.c.value_encoding_version.is_(None),
             exists().where(eval_observation.c.run_id == run.c.id),
             exists().where(experiment_ticket.c.run_id == run.c.id),
             run.c.rerun_of_run_id.is_not(None),
@@ -108,7 +110,7 @@ async def source(
         .join(graph_version, graph_version.c.id == run.c.graph_version_id)
         .where(run.c.namespace_id == namespace, run.c.id == identity)
     )
-    raw, state, digest, contract, evaluation, experiment, rerun, reserved = (
+    raw, state, digest, contract, legacy, evaluation, experiment, rerun, reserved = (
         await connection.execute(statement)
     ).one()
     trigger = decode_strict_json(required_text(raw).encode(), 2048, 3)
@@ -134,6 +136,7 @@ async def source(
         required_text(digest),
         required_text(contract),
         policies.get(identity),
+        legacy,
     )
 
 

@@ -6,7 +6,6 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, model_validator
 
 from kora.engine.eval_cases import (
-    REFUSALS,
     Behavior,
     EvalRecord,
     Reference,
@@ -124,6 +123,10 @@ class Benchmark(EvalRecord):
             raise ValueError("keep held-out cases separate")
         if len({case.task_class for case in self.cases}) != 1:
             raise ValueError("compare one task class at a time")
+        if any(case.review != self.cases[0].review for case in self.cases):
+            raise ValueError("compare one review rule at a time")
+        if self.cases[0].review and self.checker_sha256 != self.cases[0].review.digest:
+            raise ValueError("mismatched review checker")
         if len({case.case_id for case in self.cases}) != len(self.cases):
             raise ValueError("duplicate case")
         if len({case.task_id for case in self.cases}) != len(self.cases):
@@ -278,7 +281,7 @@ def _score(
                 and trial.observed == case.expected
             ):
                 passed.add(slot)
-                if trial.observed in REFUSALS:
+                if case.is_refusal:
                     correct_refusals.add(slot)
         if all(Slot(case.case_id, r) in passed for r in range(1, plan.repeats + 1)):
             stable += 1

@@ -18,6 +18,7 @@ export type Review = {
   operator: boolean
   judge: boolean
   graph: string
+  outcomes: string[] | null
   running: string[]
   finished: { key: string; digest: string }[]
   handoffs: string[]
@@ -120,6 +121,7 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
   }
   return {
+    outcomes: value.outcomes === undefined ? null : rows(value.outcomes).map(text),
     graph: text(value.graph), operator: value.can_review === true, judge: value.judge_enabled === true,
     assessments, comparisons, running, finished, handoffs, sample, expires,
     spend: value.usd_estimate === null ? 'Total unknown · Known USD ' + (nullable(value.known_usd) ?? 'unknown')

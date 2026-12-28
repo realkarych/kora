@@ -12,7 +12,7 @@ Write the file in this order.
 
 1. Import `Graph` from `kora`. Use `kora.graph` for `node` and other graph declarations, `kora.harness` for agent settings and `kora.policy` for `Retry`, `RetryOn` and `TriggerRule`. For models you can also import `BaseModel`, `Field` and `ConfigDict` from `pydantic` and `Literal` and `Optional` from `typing`. Use at most one absolute `from` statement per module. Aliases, wildcard imports and duplicate names are invalid.
 2. Declare any [models](#keep-schemas-compact) and [subgraph bodies](#retry-a-step-or-repeat-a-check) at module level. Keep imported names distinct from models, functions and local bindings.
-3. End with one synchronous, parameterless function decorated with `@Graph(namespace="default", runtime=Runtime.LOCAL)`, optionally with `params`. Its name identifies the graph. Use no return annotation or `-> None`. Git approval graphs also require `repo`, `rev` and `vcs=Vcs.GIT`. Git approvals cannot use `branch`, `select`, `optional` or `subgraph`.
+3. End with one synchronous, parameterless function decorated with `@Graph(namespace="default", runtime=Runtime.LOCAL)`, optionally with `params` and a [saved-run review rule](run-review.md#declare-a-review-rule). Its name identifies the graph. Use no return annotation or `-> None`. Git approval graphs also require `repo`, `rev` and `vcs=Vcs.GIT`. Git approvals cannot use `branch`, `select`, `optional` or `subgraph`.
 
 The root decorator `Graph` is the same function as `kora.graph.graph`. A graph file can also import `Graph` or `graph` from `kora.graph` and use the matching spelling. For qualified harness settings, import `harness` from `kora` and use names such as `harness.Codex`.
 
@@ -22,7 +22,7 @@ The [declaration classes](../src/kora/graph/authoring.py) derive from `Config`. 
 | --- | --- |
 | Step arguments | Pass the node ID first, then named options. Pass ordered `inputs` and `outputs` lists directly in the declaration. A branch, Git command or approval takes its bindings in the same `inputs=[Input(...)]` form. |
 | Positional or named fields | `Input(name, source)`, `Case(when, then)`, `StructuredOutput(name)`, `VcsRef(name)`, `Export(name, source)`, `Project(fields)`, `Copy(name, path)`, `Constant(name, value)`, `Coalesce(name, paths)`, `Property(name, schema)`, `Dependency(name, required)` |
-| Keyword-only options | `Schema`, `Retry`, `Merge`, `CompareSets`, `PickWinner`, `ApprovalBindings` |
+| Keyword-only options | `Review`, `Schema`, `Retry`, `Merge`, `CompareSets`, `PickWinner`, `ApprovalBindings` |
 | Fixed choices and references | Import [enum types and constants](../src/kora/graph/choices.py) and use them directly, as in `harness=Harness.CODEX` and `Input("data", PARAMS)`. |
 | Literal data | Keep names, prompts, paths, CEL expressions, durations and command arguments as strings. JSON values in `Constant` and schema data fields can contain lists and objects. |
 
