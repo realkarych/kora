@@ -1,8 +1,10 @@
 ---
-title: "Your first graph"
+title: "Tag support messages"
 description: "Write a Python graph with typed inputs and outputs, compile it offline, and check how it classifies a sample message."
-sidebar: { label: "Write a graph" }
+sidebar: { label: "Tag support messages" }
 ---
+
+Write `classify_support` from scratch for one message at a time. This is separate from the four-message `feedback` preview in `kora demo`.
 
 A customer sends `"My parcel arrived three days late."` and an agent needs to label it `billing`, `delivery`, or `other`. You can write and compile this graph offline on macOS or Linux. To run it locally, [install Kora](./install.md) on macOS or Linux.
 
@@ -12,7 +14,7 @@ Even for text classification, a personal agent can run commands on your computer
 
 ## Write the graph
 
-Use a new folder for this example. If you already have a `graph.py` from the [CI tutorial](./index.md), keep it in a separate folder.
+Use a new folder for this example. If you already have a `graph.py` from the [CI tutorial](./ci-tutorial.md), keep it in a separate folder.
 
 ```sh
 mkdir -p "$HOME/kora-tutorial"
@@ -96,7 +98,7 @@ If you are only checking the compiler, you can stop here and continue with [Pyth
 
 ## Run on synthetic input
 
-Running the graph requires the local service on macOS or Linux. Each time you run the example below, Kora calls the model and uses your Codex or Pi subscription quota. Start the service if stopped (`kora setup` or `kora up`, adding `--pi` for Pi), then start a run with `kora run`.
+[Set up the matching client](./install.md#client) on macOS or Linux. Check `kora preflight graph.py --json` before continuing. Each run sends a message to the model and uses your subscription. The agent has your local permissions. Publishing a new `classify_support` version makes it the default even if the run then fails.
 
 ```sh
 kora run graph.py \

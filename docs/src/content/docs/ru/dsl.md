@@ -7,7 +7,7 @@ sidebar:
 
 Опишите граф в `graph.py` с помощью имён из `kora.graph`. Kora понимает ограниченный набор инструкций Python и компилирует их в JSON без импорта и запуска файла. Сервер проверяет полученный JSON — промежуточное представление графа (IR). Присланный код Python на сервере не выполняется.
 
-Начните с [первого графа](./first-graph.md) или выберите задачу.
+Начните с [примера разметки обращений](./first-graph.md) или выберите задачу.
 
 - [Схемы и модели Pydantic](./schemas.md) — как задать `params` и `output_schema` с помощью `BaseModel` или `Schema`
 - [Узлы и встроенные операции](./nodes.md) — `node.agent`, `node.transform`, `node.command` и фиксированный `feedback_report`
@@ -37,7 +37,7 @@ sidebar:
 
 ## <span id="разрешенные-импорты"></span>Разрешённые импорты
 
-Импортируйте каждое имя из своего модуля. В [первом графе](./first-graph.md) нужны такие импорты Kora.
+Импортируйте каждое имя из своего модуля. В [графе разметки обращений](./first-graph.md) нужны такие импорты Kora.
 
 ```python
 from kora import Graph
@@ -55,7 +55,7 @@ from kora.harness import Harness
 | --- | --- | --- |
 | `kora` | `Graph` | Для декоратора функции графа `@Graph(...)` |
 | `kora` | `harness` | Для вызовов с именем модуля, например `harness.Codex(...)` |
-| `kora.graph` | `Graph`, `graph` | Тот же декоратор. Используйте импортированное имя, например `@graph(...)` в [примере с CI](./index.md). |
+| `kora.graph` | `Graph`, `graph` | Тот же декоратор. Используйте импортированное имя, например `@graph(...)` в [примере с CI](./ci-tutorial.md). |
 | `kora.graph` | `node`, `Runtime` | В каждом графе |
 | `kora.graph` | `Input`, `PARAMS`, `StructuredOutput` | Для передачи данных и именования выходов. Если опустить `outputs`, агенты в персональных графах и в графах с Inbox используют выход `.summary`. |
 | `kora.graph` | `select`, `optional`, `branch`, `Case` | Для выбора полей и ветвления |

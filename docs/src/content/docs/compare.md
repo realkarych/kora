@@ -4,6 +4,8 @@ description: "Check whether a new graph version fixed failures or regressed on s
 sidebar: { label: "Compare versions" }
 ---
 
+[Can we release with the same score?](./improve.md) Review three recorded CI diagnoses and a rollback before comparing your own saved runs.
+
 After changing the prompt in `classify_support` and running the new version on your test messages, compare its saved results against the previous version with `kora eval compare`. The command reads existing runs only, makes no model calls, and never changes the default version.
 
 ## Collect two versions and paired run IDs

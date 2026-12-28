@@ -41,6 +41,8 @@ kora result "$run_id" --wait --json
 kora actions "$run_id" --receipt
 ```
 
+При `command_failed` проверьте события того же шага в `kora events`. Событие `wait.timed_out` означает, что срок истёк. Поздний сигнал вернёт `API006` и не возобновит ожидание.
+
 Оператор также может вызвать `POST /api/v1/namespaces/default/runs/{run}/signal` с телом `{"node":"release","event":"confirmed","payload":{"value":42}}` или использовать `kora_signal_run` на MCP-сервере operating с теми же полями и дополнительными `namespace` и `run_id`.
 
 ## Проверьте оценку и пробную публикацию

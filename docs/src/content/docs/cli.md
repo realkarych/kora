@@ -81,7 +81,7 @@ Guides in [Install](./install.md), [Web console](./console.md), [Team use](./tea
 
 ### Authoring and releases
 
-Guides in [First graph](./first-graph.md) and [Releases](./releases.md).
+Guides in [Tag support messages](./first-graph.md) and [Releases](./releases.md).
 
 | Command | Purpose |
 | --- | --- |

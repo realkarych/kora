@@ -4,17 +4,17 @@ description: "Diagnose a failed CI job, check a quote and share a pinned graph w
 sidebar: { label: "Examples" }
 ---
 
-**Why did checkout fail?** [Try the four CI lessons](./index.md) with a single file or a recorded answer. [Kora’s Git examples](https://github.com/realkarych/kora/blob/master/examples/README.md) cover three ways to investigate it. These graphs do not reproduce the failure, edit tests or open pull requests.
+**Why did checkout fail?** [Try the four CI lessons](./ci-tutorial.md) with a single file or a recorded answer. [Kora’s Git examples](https://github.com/realkarych/kora/blob/master/examples/README.md) cover three ways to investigate it. These graphs do not reproduce the failure, edit tests or open pull requests.
 
 | Goal | Example | Environment |
 | --- | --- | --- |
-| Choose the next step and cite evidence | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | One Codex step on a personal Mac or a team server with a compatible worker |
-| Check a diagnosis against the original log | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two Codex steps on a personal Mac or a Team server with a local worker |
+| Choose the next step and cite evidence | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | One Codex step on macOS or Linux or a team server with a compatible worker |
+| Check a diagnosis against the original log | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Two Codex steps on macOS or Linux or a Team server with a local worker |
 | Spot invented evidence | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Offline rehearsal with recorded answers |
 
 ## Start without a model
 
-[Install Kora](./install.md). The [diagnosis exercise](./ci-check.md) and [timing comparison](./ci-improve.md) work in your browser. To run the full example suite below from the terminal, use a trusted checkout matching your installation. If you need a copy, the following leaves an existing directory untouched.
+The [diagnosis exercise](./ci-check.md) and [timing comparison](./ci-improve.md) work in your browser. For the terminal examples, [install Kora](./install.md) and use a trusted checkout matching your installation. The commands below leave an existing directory untouched.
 
 Use `kora --version` and choose the matching source revision from the release page. For CLI 0.1.3, [download the complete source archive for lessons 3 and 4](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). Extract it outside your working checkout. The archive includes the recorded cases, both graphs and the virtual clock checker. For a different version, use its corresponding release instead of the latest branch.
 
@@ -56,9 +56,9 @@ Compare [two sets of recorded answers](https://github.com/realkarych/kora/blob/m
 
 For a [24-task pilot](https://github.com/realkarych/kora/blob/master/examples/outcomes/README.md), include the whole team’s time, rejected work and failures that return after merge.
 
-## Choose the next step on a personal Mac
+## <span id="choose-the-next-step-on-a-personal-mac"></span>Diagnose CI on macOS or Linux
 
-On Apple silicon, install and sign in to Codex `0.179.0` as described in [Installation](./install.md). Use a personal shell without team connection settings. The health check does not test your login.
+[Set up your client](./install.md#client) and sign in. On Apple silicon you can use the optional Codex `0.179.0` download. For Codex use a Personal shell without Team connection settings. The health check does not test your login.
 
 ```sh
 kora setup
@@ -66,6 +66,8 @@ kora doctor --personal
 ```
 
 For Pi or Claude Code, use the matching setup option and replace every `Harness.CODEX` in your own copy with `Harness.PI` or `Harness.CLAUDE` before recompiling.
+
+Check `kora preflight examples/ci-decision/graph.py --json` in the copy you plan to use. Confirm `installation.valid=true` and [inspect worker and permission checks](./releases.md#check-before-publishing).
 
 **Personal agents can run commands and access the network.** Use trusted graphs and synthetic logs. Each new run sends data to the model and uses subscription quota. A newly published version becomes the default even if the start then fails. Try these in a dedicated installation.
 
@@ -151,7 +153,7 @@ Your team owns the copy it adopts. Record the source commit, path and Kora versi
 kora launchable-graphs ci_decision --namespace default --json
 ```
 
-Stop on a mismatch. In **Graphs**, verify the team version ID and start it with the runner case. This uses team quota. Reopen the result by run ID and check `inspect_runner` and the quote. The [walkthrough](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) also shows how to pin the team ID with `--graph-version`.
+Stop on any mismatch. In **Graphs**, confirm the Team version again. With permission to use team quota, start it with `job` set to `integration-tests` and `log` set to `Setup failed. Runner lost connection before tests started.` This sends both fields to the configured agent. Reopen the result by run ID. Confirm the version, `inspect_runner` and a verbatim quote supporting the loss of connection before testing. Return the run ID and verdict. See [pinning a trigger](./releases.md#pin-a-version-on-trigger) to select the exact Team ID.
 
 If a new default regresses, keep inputs paused. For an unprotected graph, an Editor can [restore the previous active version](./releases.md) with `kora set-default` and the expected current ID. Recheck the default before resuming. Accepted runs keep their versions. Update schedules and other explicit pins separately.
 
@@ -161,10 +163,10 @@ Use `kora demo --run` in a personal shell after setup to classify four messages.
 
 | Example | What it shows | Where it runs |
 | --- | --- | --- |
-| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Single agent labeling `M1`..`M4` as `delivery` or `billing` | Local Mac (`kora setup` or `kora demo --run`) |
-| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Agent grouping plus Python check ranking topics by unique customers | Local Mac (`kora setup`) |
-| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | CEL branch routing one match to `link` and other counts to `review` | Local Mac (`kora setup`) |
-| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Two agents compared by cause and symptom plus model-free list intersection | Local Mac (`kora setup`) |
+| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Single agent labeling `M1`..`M4` as `delivery` or `billing` | macOS or Linux (`kora setup` or `kora demo --run`) |
+| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Agent grouping plus Python check ranking topics by unique customers | macOS or Linux (`kora setup`) |
+| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | CEL branch routing one match to `link` and other counts to `review` | macOS or Linux (`kora setup`) |
+| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Two agents compared by cause and symptom plus model-free list intersection | macOS or Linux (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Static compile of an agent, command gate, and CLI approval | Offline compile (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Two-candidate SQL benchmark and bound VCS approval plus offline SQLite check | Offline compile and Python script |
 | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Single agent followed by a `node.human_input` Inbox review | Team profile with a compatible worker |

@@ -31,9 +31,9 @@ brew install realkarych/tap/kora
 kora demo
 ```
 
-You should see `Feedback preview` and four sample messages. This works offline without an account. [Start the CI tutorial](https://realkarych.github.io/kora/) or [try the first step with your coding agent](#try-it-yourself).
+You should see `Feedback preview` and four sample messages. This works offline without an account. [Start the CI tutorial](https://realkarych.github.io/kora/ci-tutorial/) or [try the first step with your coding agent](#try-it-yourself).
 
-After signing in to a trusted agent, use `kora demo --run` to start or reuse a personal service and send the samples. This uses your subscription. Kora checks `PATH` for Codex, Claude Code and Pi in that order.
+Personal agents can run commands and access the network with your permissions. Publishing a new `feedback` version makes it the default. After signing in to a trusted agent, use `kora demo --run` to start or reuse a personal service and send the samples. This uses your subscription. Kora checks `PATH` for Codex, Claude Code and Pi in that order.
 
 ## Everyone has an agent. What's next?
 
@@ -160,7 +160,7 @@ Try the first step of the checkout investigation with the [Kora CLI](https://rea
 
 ```text
 Save just this file as graph.py in a new directory.
-https://raw.githubusercontent.com/realkarych/kora/master/examples/ci-decision/graph.py
+https://realkarych.github.io/kora/graph.py
 Run `kora compile graph.py --format json` with the installed CLI.
 Explain the three decisions the triage step can make. Stop before deployment.
 ```
@@ -205,7 +205,7 @@ Quote a short exact substring of the log that supports the choice.""",
 
 </details>
 
-Compile the graph offline on macOS or Linux. Kora reads the graph without executing the file or calling a model.
+Compile the graph offline on macOS or Linux. Example verified with Kora CLI v0.1.3. Kora reads the graph without executing the file or calling a model.
 
 ```sh
 kora compile graph.py --format json
@@ -216,7 +216,7 @@ Look for `ci_decision` and its `triage` step in the JSON. The agent will recomme
 <details>
 <summary><strong>Run the graph with Codex on macOS or Linux</strong></summary>
 
-[Set up Codex and your personal service](https://realkarych.github.io/kora/install/#set-up-personal-runs-on-macos-and-linux). The next command publishes the graph as the default version of `ci_decision` and uses your Codex subscription. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
+[Set up Codex and your personal service](https://realkarych.github.io/kora/install/#set-up-personal-runs-on-macos-and-linux). Check compatibility with `kora preflight graph.py --json`. This leaves the default unchanged and does not test your login. The next command sends the job and log to Codex and uses your subscription. Publishing a new `ci_decision` version makes it the default even if the run fails to start. Personal agents can run commands and access the web with your account's permissions. Use trusted graphs and inputs like this synthetic log.
 
 ```sh
 kora run graph.py \
@@ -256,8 +256,8 @@ Kora checks the shape of the answer. Verify that the quote appears in the log an
 
 <p align="center">
   <a href="https://realkarych.github.io/kora/install/#install-a-published-package">Install Kora</a> ·
-  <a href="https://realkarych.github.io/kora/first-graph/">Your first graph</a> ·
-  <a href="https://realkarych.github.io/kora/coding/">Coding on a Mac</a> ·
+  <a href="https://realkarych.github.io/kora/first-graph/">Tag support messages</a> ·
+  <a href="https://realkarych.github.io/kora/coding/">Trusted Git projects</a> ·
   <a href="https://realkarych.github.io/kora/dsl/">Python DSL</a> ·
   <a href="LICENSE">Apache License 2.0</a>
 </p>

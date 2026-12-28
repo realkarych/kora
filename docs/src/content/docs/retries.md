@@ -5,11 +5,13 @@ sidebar:
   label: "Retries and subgraphs"
 ---
 
+Lost a result? Check `kora runs` before you [retry a start](./runs.md#lost). If the service accepted it, read the saved run by ID.
+
 In a personal graph, `Retry` repeats one failed step with the same inputs. Use `@subgraph` to repeat several steps together up to three times. You can keep the results of preparation steps across attempts.
 
 ## Step retries
 
-`node.agent`, `node.transform`, and `node.command(..., op=...)` get one attempt by default. To allow a second attempt in [your first graph](./first-graph.md), add `from kora.policy import Retry, RetryOn` alongside the other imports. Set `retry` on the agent as shown below. This retries only when Kora reports `artifact_invalid`.
+`node.agent`, `node.transform`, and `node.command(..., op=...)` get one attempt by default. To allow a second attempt in [the support classifier](./first-graph.md), add `from kora.policy import Retry, RetryOn` alongside the other imports. Set `retry` on the agent as shown below. This retries only when Kora reports `artifact_invalid`.
 
 ```python
 _classify = node.agent(

@@ -1,5 +1,6 @@
 ---
 import { getRelativeLocaleUrl } from 'astro:i18n'
+import ReturnLinks from './ReturnLinks.astro'
 import Default from '@astrojs/starlight/components/TableOfContents.astro'
 
 const { entry, lang } = Astro.locals.starlightRoute
@@ -19,7 +20,7 @@ const steps = lesson === 4 ? [
 const links = lesson === 4 ? [
   ['compare', 'Compare versions', 'Сравнение версий'],
   ['releases', 'Review a release', 'Выпуск графа'],
-  ['team', 'Team review', 'Ревью в команде'],
+  ['improve', 'Release decision', 'Решение о выпуске'],
 ] : [
   ['dsl', 'Python DSL', 'Язык графов'],
   ['cli', 'CLI reference', 'Команды CLI'],
@@ -27,7 +28,7 @@ const links = lesson === 4 ? [
 ]
 ---
 
-{lesson ? (
+{Astro.url.pathname === getRelativeLocaleUrl(lang, '') ? <ReturnLinks /> : lesson ? (
   <div class="outline">
     <h2>{lesson === 4 ? (ru ? 'От сбоя до правила' : 'From failure to rule') : (ru ? 'Как устроен граф' : 'How the graph works')}</h2>
     <ol>

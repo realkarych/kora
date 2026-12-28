@@ -1,6 +1,7 @@
 ---
 import { getRelativeLocaleUrl } from 'astro:i18n'
 import { Icon } from '@astrojs/starlight/components'
+import Overview from './Overview.astro'
 import Diagnosis from './Diagnosis.astro'
 import Timing from './Timing.astro'
 import '../styles/tutorial.css'
@@ -28,6 +29,7 @@ const ru = lang === 'ru'
   </div>
   <h1 id="_top" data-page-title>{title}</h1>
   <p class="lead">{hero?.tagline}</p>
+  {Astro.url.pathname === getRelativeLocaleUrl(lang, '') && <Overview />}
   {(lesson === 1 || lesson === 3) && <Diagnosis practice={lesson === 3} />}
   {lesson === 4 && <Timing />}
 </div>

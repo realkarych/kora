@@ -6,7 +6,7 @@ sidebar: { label: "Team use" }
 
 Use this guide if your team already runs Kora over HTTPS with OIDC sign-in. To start the bundled server and worker, follow [Self-hosted team setup](./team-setup.md).
 
-## Sign in and request namespace roles
+## <span id="sign-in-and-request-namespace-roles"></span>How to join a team and request roles
 
 Open your team's HTTPS console URL and choose **Sign in with OIDC**. After sign-in, **Your session** lists every namespace where you have **Viewer** access and shows your **Transcripts** grant (`Yes` or `No`). Browser OIDC sessions expire after 15 minutes without renewal.
 

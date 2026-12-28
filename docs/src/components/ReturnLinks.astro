@@ -1,0 +1,64 @@
+---
+import { getRelativeLocaleUrl } from 'astro:i18n'
+
+const { lang } = Astro.locals.starlightRoute
+const ru = lang === 'ru'
+const links = [
+  ['runs', '#lost', 'Lost a result?', 'Потерял ответ'],
+  ['coding', '#patch', 'Where’s my patch?', 'Где мой патч?'],
+  ['runs', '#cost', 'How much did I spend?', 'Сколько потратил?'],
+  ['runs', '#wrong', 'Wrong answer', 'Неверный ответ'],
+  ['troubleshoot', '#access', '403 API005', '403 API005'],
+  ['compare', '', 'Compare versions', 'Сравнить версии'],
+  ['improve', '', 'Ready to release?', 'Можно выпускать?'],
+  ['troubleshoot', '#client', 'Agent client error', 'Ошибка клиента'],
+  ['runs', '#stop', 'Stop a run', 'Остановить запуск'],
+  ['cli', '', 'CLI reference', 'Команды CLI'],
+  ['troubleshoot', '', 'Troubleshooting', 'Неполадки'],
+]
+---
+
+<nav data-pagefind-ignore aria-label={ru ? 'Вернуться к работе' : 'Back to work'}>
+  <strong>{ru ? 'Вернуться к работе' : 'Back to work'}</strong>
+  {links.map(([path, hash, label, name]) => (
+    <a href={getRelativeLocaleUrl(lang, path) + hash}>{ru ? name : label}</a>
+  ))}
+</nav>
+
+<style>
+  nav {
+    margin-block: 1.5rem;
+    display: grid;
+    font-size: 0.9375rem;
+    line-height: 1.35;
+    gap: 0.25rem 1rem;
+  }
+
+  strong {
+    grid-column: 1 / -1;
+    color: var(--sl-color-white);
+    font-size: 1rem;
+    margin-bottom: 0.25rem;
+  }
+
+  nav a {
+    display: flex;
+    align-items: center;
+    color: var(--sl-color-text-accent);
+    min-height: 2.25rem;
+    text-decoration: none;
+  }
+
+  nav a:hover {
+    text-decoration: underline;
+  }
+
+  @media (width < 72rem) {
+    nav {
+      grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
+      padding-block: 1rem;
+      border-block: 1px solid var(--sl-color-gray-5);
+      gap: 0.25rem 0.625rem;
+    }
+  }
+</style>

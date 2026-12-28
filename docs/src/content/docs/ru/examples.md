@@ -4,17 +4,17 @@ description: "Разберите сбой CI, проверьте цитату и
 sidebar: { label: "Примеры" }
 ---
 
-**Почему упал тест оформления заказа?** [Пройдите четыре урока по CI](./index.md) с одним файлом или готовым ответом. В [каталоге Kora в Git](https://github.com/realkarych/kora/blob/master/examples/README.md) есть три способа разобраться в сбое. Эти примеры не воспроизводят ошибку, не меняют тесты и не открывают PR.
+**Почему упал тест оформления заказа?** [Пройдите четыре урока по CI](./ci-tutorial.md) с одним файлом или готовым ответом. В [каталоге Kora в Git](https://github.com/realkarych/kora/blob/master/examples/README.md) есть три способа разобраться в сбое. Эти примеры не воспроизводят ошибку, не меняют тесты и не открывают PR.
 
 | Задача | Пример | Среда |
 | --- | --- | --- |
-| Выбрать следующий шаг и привести цитату | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | Один шаг Codex на личном Mac или на командном сервере с совместимым исполнителем |
-| Сверить диагноз с исходным логом | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Два шага Codex на личном Mac или на сервере Team с локальным исполнителем |
+| Выбрать следующий шаг и привести цитату | [`ci_decision`](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) | Один шаг Codex на macOS или Linux или на командном сервере с совместимым исполнителем |
+| Сверить диагноз с исходным логом | [`ci_triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) | Два шага Codex на macOS или Linux или на сервере Team с локальным исполнителем |
 | Найти выдуманную цитату | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/rehearse.py) | Офлайн-упражнение с записанными ответами |
 
 ## Начните без вызова модели
 
-[Установите Kora](./install.md). Упражнения по [диагностике](./ci-check.md) и [сравнению правок](./ci-improve.md) работают прямо в браузере. Для запуска полного набора примеров ниже из терминала нужна доверенная копия исходников той же версии, что и установленная Kora. Следующие команды сохранят существующий каталог, если он уже есть.
+Упражнения по [диагностике](./ci-check.md) и [сравнению правок](./ci-improve.md) работают прямо в браузере. Для примеров в терминале [установите Kora](./install.md) и возьмите доверенную копию исходников той же версии. Следующие команды сохранят существующий каталог, если он уже есть.
 
 Сверьте `kora --version` с исходниками на странице релиза. Для CLI 0.1.3 [скачайте полный архив исходников для уроков 3 и 4](https://github.com/realkarych/kora/archive/refs/tags/v0.1.3.zip). Распакуйте его отдельно от рабочей копии. В архиве есть записанные примеры, оба графа и проверка задержек с виртуальными часами. Для другой версии выберите соответствующий релиз.
 
@@ -56,9 +56,9 @@ kora compile examples/ci-decision/graph.py --format json
 
 Для [пилота на 24 задачах](https://github.com/realkarych/kora/blob/master/examples/outcomes/README.md) учитывайте труд всей команды, отказы и повторные сбои после слияния.
 
-## Выберите следующий шаг на личном Mac
+## <span id="выберите-следующий-шаг-на-личном-mac"></span>Диагностика CI на macOS и Linux
 
-На Mac с Apple silicon установите Codex `0.179.0` и войдите в аккаунт по [инструкции](./install.md). Откройте терминал без переменных подключения к командному серверу. Команда диагностики не проверяет вход в аккаунт.
+[Настройте клиент](./install.md#client) и войдите в аккаунт. На Apple silicon доступна встроенная загрузка Codex `0.179.0`. Для Codex откройте терминал Personal без переменных подключения к Team. Команда диагностики не проверяет вход в аккаунт.
 
 ```sh
 kora setup
@@ -66,6 +66,8 @@ kora doctor --personal
 ```
 
 Для Pi или Claude Code выберите соответствующий параметр запуска сервиса. В своей копии графа замените все `Harness.CODEX` на `Harness.PI` или `Harness.CLAUDE` и повторите компиляцию.
+
+В рабочей копии выполните `kora preflight examples/ci-decision/graph.py --json`. Найдите `installation.valid=true` и [проверьте права и сведения об исполнителе](./releases.md#проверка-до-публикации).
 
 **Личные агенты могут выполнять команды и обращаться к сети.** Используйте доверенные графы и синтетические логи. Каждый новый запуск отправляет данные модели и расходует квоту подписки. Новая версия при публикации становится основной, даже если запуск затем не удастся. Для упражнений используйте отдельную установку.
 
@@ -151,7 +153,7 @@ kora lineage art_ID --direction upstream
 kora launchable-graphs ci_decision --namespace default --json
 ```
 
-При расхождении остановитесь. В разделе **Graphs** проверьте ID командной версии и запустите её с примером обрыва связи. Запуск расходует командную квоту. Откройте результат по ID запуска и проверьте `inspect_runner` и цитату. В [пошаговом примере](https://github.com/realkarych/kora/blob/master/examples/ci-decision/README.md) показано, как закрепить ID командной версии через `--graph-version`.
+При расхождении остановитесь. В **Graphs** снова сверьте версию Team. Если разрешено потратить квоту команды, запустите её с `job` равным `integration-tests` и логом `Setup failed. Runner lost connection before tests started.` Оба поля получит настроенный агент. Откройте результат по ID запуска. Сверьте версию, действие `inspect_runner` и дословную цитату об обрыве связи до начала тестов. Передайте ID запуска и вывод. Для выбора точного ID в Team см. [закрепление версии](./releases.md#закрепление-версии-при-запуске).
 
 При регрессии оставьте автоматические запуски на паузе. Для незащищённого графа Editor может [вернуть предыдущую активную версию](./releases.md) через `kora set-default`, указав ожидаемый текущий ID. Перед возобновлением сверьте основную версию. Принятые запуски сохраняют свои версии. Расписания и другие явные привязки обновляйте отдельно.
 
@@ -161,10 +163,10 @@ kora launchable-graphs ci_decision --namespace default --json
 
 | Пример | Что показывает | Где запускается |
 | --- | --- | --- |
-| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | Локально на Mac (`kora setup` или `kora demo --run`) |
-| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Группировка агентом и проверка Python с подсчётом уникальных клиентов | Локально на Mac (`kora setup`) |
-| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | Ветвление CEL по числу совпадений между `link` и `review` | Локально на Mac (`kora setup`) |
-| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Сравнение двух агентов по причине и симптому плюс пересечение списков без модели | Локально на Mac (`kora setup`) |
+| [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/README.md) | Один агент размечает `M1`..`M4` как `delivery` или `billing` | На macOS или Linux (`kora setup` или `kora demo --run`) |
+| [`weekly_report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/README.md) | Группировка агентом и проверка Python с подсчётом уникальных клиентов | На macOS или Linux (`kora setup`) |
+| [`match_request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py) | Ветвление CEL по числу совпадений между `link` и `review` | На macOS или Linux (`kora setup`) |
+| [`compare_matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/README.md) | Сравнение двух агентов по причине и симптому плюс пересечение списков без модели | На macOS или Linux (`kora setup`) |
 | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py) | Статическая компиляция агента, команды и CLI-подтверждения | Офлайн-компиляция (macOS, Linux) |
 | [`sql_orders`](https://github.com/realkarych/kora/blob/master/examples/sql_orders/graph.py) | Сравнение двух SQL-кандидатов с привязкой к коммиту плюс локальный скрипт SQLite | Офлайн-компиляция и скрипт Python |
 | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) | Один агент с шагом проверки `node.human_input` в Inbox | Командный профиль с совместимым исполнителем |

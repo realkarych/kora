@@ -3,7 +3,7 @@ title: "Install and check Kora"
 description: "Get the CLI with Homebrew, APT or an archive. Check the installation offline and start the CI tutorial without a repository checkout."
 sidebar: { label: "Install and check" }
 hero:
-  tagline: "The CLI is enough for the first lesson on macOS or Linux. Already installed it? Skip to the offline check."
+  tagline: "Check the CLI offline on macOS or Linux. You can also try the recorded examples in your browser before installing."
 ---
 
 ## Install a published package
@@ -38,7 +38,7 @@ kora demo
 </div>
 </div>
 
-`kora --version` prints your installed version. The [latest CLI release](https://github.com/realkarych/kora/releases/latest) may be newer. Check that `kora demo` prints the following preview.
+`kora --version` prints your installed version. The [latest CLI release](https://github.com/realkarych/kora/releases/latest) may be newer. Check the first lines of `kora demo` against this preview. Example verified with Kora CLI v0.1.3.
 
 ```text
 Feedback preview. No deployment or agent run.
@@ -51,7 +51,7 @@ Expect delivery for M1 and M4 and billing for M2 and M3.
 
 These four messages and their expected categories are built into Kora. The preview works offline without signing in. Leave off `--run` to keep it that way.
 
-**[Start the CI tutorial](./index.md)** with one Python file. If your team already has a server, [sign in to Team](./team.md).
+**[Start the CI tutorial](./ci-tutorial.md)** to diagnose a log with `ci_decision`. The [browser example](./index.md#example) needs no CLI. If your team has a server, [sign in to Team](./team.md).
 
 ## Python SDK for your project and IDE
 
@@ -90,9 +90,15 @@ All release bundles include the CLI, static compiler, CPython, native SQLite, we
 
 ## <span id="set-up-personal-runs-on-apple-silicon"></span>Set up personal runs on macOS and Linux
 
-For a live run of the [CI graph](./ci-run.md), set up Codex. You can also [set up Claude Code](#set-up-claude-code) or [use Pi](#optional-pi-setup).
+<span id="client"></span>For the [CI tutorial](./ci-tutorial.md), sign in to one client, configure the service and match the `harness` in your copy of `graph.py`. Changing the service alone leaves the graph unchanged.
 
-Sign in to your preferred client before running an agent. Only the optional agent downloads require Apple silicon.
+| Client | Start Personal | Value in the graph |
+| --- | --- | --- |
+| Codex | `kora setup` with Codex on `PATH` | `Harness.CODEX` (downloaded file) |
+| [Claude Code](#set-up-claude-code) | `kora setup --claude` | `Harness.CLAUDE` |
+| [Pi](#optional-pi-setup) | `kora setup --pi` | `Harness.PI` |
+
+Use a compatible installed client on macOS or Linux. Only the optional `install-agent` downloads require Apple silicon. Stop an existing service with `kora down` before switching primary clients. For Codex run the following.
 
 ```sh frame="none"
 kora setup
@@ -116,14 +122,16 @@ kora install-agent codex
 
 `kora doctor --personal` verifies platform, runtime, binary, and service without launching an agent or checking your Claude or ChatGPT login.
 
-Once signed in, [return to the CI tutorial](./ci-run.md). You can also try the bundled `feedback` graph. `kora demo --run` starts the service if needed, publishes `feedback` as the default version and sends four synthetic messages using your subscription. Repeating the command brings back the same run by default.
+Recompile the copy with `kora compile graph.py --format json`. On the intended service, [check compatibility](./releases.md#check-before-publishing) with `kora preflight graph.py --json`. Confirm `installation.valid=true` and check the reported permissions. This publishes nothing and does not test provider login.
+
+Personal agents can run commands and use the network with your permissions. Once signed in, [return to the CI tutorial](./ci-run.md). You can also try the bundled `feedback` graph. `kora demo --run` starts the service if needed, publishes `feedback` as the default version and sends four synthetic messages using your subscription. Repeating the command brings back the same run by default.
 
 ```sh frame="none"
 kora demo --run
 kora open
 ```
 
-Expect `delivery` for `M1` and `M4`, and `billing` for `M2` and `M3`. Leave the service running and continue to [Your first graph](./first-graph.md), or stop it with `kora down` (which keeps your database and credentials).
+Expect `delivery` for `M1` and `M4`, and `billing` for `M2` and `M3`. Leave the service running and continue to [Tag support messages](./first-graph.md), or stop it with `kora down` (which keeps your database and credentials).
 
 Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`.
 
@@ -229,4 +237,4 @@ In the second case, if your graph is outside the checkout, add the absolute path
 }
 ```
 
-Continue to [Your first graph](./first-graph.md) to write and compile your own graph.
+Continue to [Tag support messages](./first-graph.md) to write and compile your own graph.

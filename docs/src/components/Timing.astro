@@ -2,17 +2,21 @@
 import pause from '../../../examples/flaky-test/sleep.json'
 import wait from '../../../examples/flaky-test/wait.json'
 
+interface Props { overview?: boolean }
+
+const { overview = false } = Astro.props
 const ru = Astro.locals.starlightRoute.lang === 'ru'
 const time = (seconds: number) => seconds + (ru ? ' с' : ' s')
 const success = (seconds: number) => seconds === 0
   ? (ru ? 'Успех сразу' : 'Pass immediately')
   : (ru ? 'Успех через ' : 'Pass at ') + time(seconds)
-const trials = [0, 1, 3, 4, null].map(update => {
+const updates = overview ? [1, 3, null] : [0, 1, 3, 4, null]
+const trials = updates.map(update => {
   const late = update === null || update > pause.seconds
   const label = update === null ? (ru ? 'Не пришло' : 'Never') : update ? time(update) : (ru ? 'Сразу' : 'Now')
   const rows = [
     {
-      method: `sleep(${pause.seconds})`,
+      method: `${pause.action}(${pause.seconds})`,
       elapsed: pause.seconds,
       result: late ? (ru ? 'Ошибка через ' : 'Fail at ') + time(pause.seconds) : success(pause.seconds),
       state: late ? 'fail' : 'pass',
@@ -33,13 +37,16 @@ const trials = [0, 1, 3, 4, null].map(update => {
 })
 ---
 
-<div class="modes" data-choices={ru ? 'Как проходить урок' : 'How to follow along'}>
+<div class="modes" data-choices={ru ? 'Как пройти пример' : 'How to follow along'}>
   <div data-option={ru ? 'Самостоятельно' : 'On your own'}>
-    <p>{ru ? 'Попробуйте сначала медленный заказ, затем быстрый. Что покажет тест, если событие потерялось?' : 'Try a slow order, then a fast one. What does the test report if the event never arrives?'}</p>
+    <p>{overview
+      ? (ru ? 'Выберите 3 с, затем «Не пришло». Когда пауза подведёт?' : 'Select 3 s, then Never. When does the pause let you down?')
+      : ru ? 'Попробуйте сначала медленный заказ, затем быстрый. Что покажет тест, если событие потерялось?' : 'Try a slow order, then a fast one. What does the test report if the event never arrives?'}</p>
   </div>
   <div data-option={ru ? 'С агентом' : 'With an agent'}>
-    <pre data-copy data-task>{ru
-      ? 'Сравни sleep(2) и ожидание события с таймаутом 4 секунды. Заказ обновляется сразу, через 1, 3, 4 секунды или никогда. До обновления баннер показывает pending, после него — ready. Назови исход и время каждого варианта. Какое правило стоит сохранить? Не меняй файлы и не запускай тесты.'
+    <pre data-copy data-task>{overview
+      ? (ru ? 'Сравни паузу 2 с и ожидание обновления до 4 с. Заказ готов через 1 с, через 3 с или сигнал потерян. Когда тест увидит готовый заказ? Какое правило сохранить? Ничего не запускай.' : 'Compare a 2 s pause with waiting up to 4 s for an update. The order is ready at 1 s, at 3 s or the signal is lost. When will the test see a ready order? Which rule should we keep? Run nothing.')
+      : ru ? 'Сравни sleep(2) и ожидание события с таймаутом 4 секунды. Заказ обновляется сразу, через 1, 3, 4 секунды или никогда. До обновления баннер показывает pending, после него — ready. Назови исход и время каждого варианта. Какое правило стоит сохранить? Не меняй файлы и не запускай тесты.'
       : 'Compare sleep(2) with waiting for an event for up to 4 seconds. The order updates at 0, 1, 3, 4 seconds or never. The banner reads pending before the event and ready afterwards. Predict each outcome and elapsed time. Which rule should we keep? Do not edit files or run tests.'}</pre>
   </div>
 </div>
@@ -47,7 +54,7 @@ const trials = [0, 1, 3, 4, null].map(update => {
   <strong>{ru ? 'Когда пришло обновление заказа?' : 'When did the order update arrive?'}</strong>
   <div data-choices={ru ? 'Время обновления' : 'Update time'}>
     {trials.map(({ label, rows, hint, update }) => (
-      <div data-option={label} data-default={update === 3 || undefined}>
+      <div data-option={label} data-default={update === (overview ? 1 : 3) || undefined}>
         {rows.map(({ method, result, elapsed, state }) => (
           <div class={state}>
             <div class="row"><strong>{method}</strong><span>{result}</span></div>
@@ -85,7 +92,7 @@ const trials = [0, 1, 3, 4, null].map(update => {
   }
 
   .fail {
-    color: var(--failure);
+    color: var(--sl-color-gray-2);
   }
 
   .timeout {

@@ -49,9 +49,9 @@ const file = '/kora/graph.py'
 <div data-choices={practice ? (ru ? 'Задание CI' : 'CI job') : undefined}>
   {records.map(({ params, expected }, i) => (
     <div data-option={practice ? labels[i] : undefined}>
-      <div class="failure">
-        <strong><Icon name="error" size="1.125rem" />{params.job}</strong>
-        <small>{ru ? 'Лог CI' : 'CI log'}</small>
+      <div class="sample-log">
+        <strong>{params.job}</strong>
+        <small>{ru ? 'Учебный лог' : 'Sample log'}</small>
         <pre>{params.log.replace(' - AssertionError', '\nAssertionError').split(/(?<=::)/).map(part => <>{part}<wbr /></>)}</pre>
       </div>
       {practice && (
@@ -83,8 +83,12 @@ const file = '/kora/graph.py'
 
 {!practice && (
   <>
+    <p>
+      {ru ? 'Агент советует проверить тест. ' : 'The agent suggests inspecting the test. '}
+      <a href={getRelativeLocaleUrl(lang, 'ci-run')}>{ru ? 'Сравнить с готовым ответом без установки' : 'Check the recorded answer without installing anything'}</a>
+    </p>
     <p class="setup">
-      {ru ? 'Сначала проверим граф без вызова модели. Подойдёт установленный CLI на macOS или Linux.' : 'Check the graph offline with the Kora CLI on macOS or Linux. No model or sign-in required.'}
+      {ru ? 'Хотите проверить файл? Подойдёт CLI на macOS или Linux. Пример проверен с Kora CLI v0.1.3.' : 'Optional offline check on macOS or Linux. Example verified with Kora CLI v0.1.3.'}
       {' '}<a href={getRelativeLocaleUrl(lang, 'install')}>{ru ? 'Проверить установку' : 'Check your installation'}</a>
     </p>
     <div class="modes" data-choices={modes}>

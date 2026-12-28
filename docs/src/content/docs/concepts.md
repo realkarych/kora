@@ -4,7 +4,7 @@ description: "Follow classify_support from graph.py and run parameters to versio
 sidebar: { label: "How a run works" }
 ---
 
-Plain `kora run` prints only the answer JSON. Running `classify_support` from the [first tutorial](./first-graph.md) with `--json` includes `run_`, `gv_`, and the final step's `att_` ID. After setting `KORA_STATE_DIR`, `kora events run_ID` prints a page of saved events with `att_` IDs (use `--cursor` to read older pages).
+Plain `kora run` prints only the answer JSON. Running `classify_support` from the [support classifier](./first-graph.md) with `--json` includes `run_`, `gv_`, and the final step's `att_` ID. After setting `KORA_STATE_DIR`, `kora events run_ID` prints a page of saved events with `att_` IDs (use `--cursor` to read older pages).
 
 ## Source file, graph ID, version, and namespace
 
