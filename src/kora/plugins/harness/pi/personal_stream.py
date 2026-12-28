@@ -162,6 +162,8 @@ def require_assistant_identity(message: JsonObject, *, team: bool) -> str:
             and api == "openai-responses"
             and model == response == "gpt-5.4"
         )
+    else:
+        _require(provider != "kora-team")
     return response
 
 

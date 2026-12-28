@@ -411,6 +411,22 @@ async def test_personal_pi_refuses_invalid_identifiers(
 
 
 @pytest.mark.asyncio
+async def test_personal_pi_refuses_the_team_provider_before_usage() -> None:
+    identity: JsonObject = {
+        "provider": "kora-team",
+        "api": "openai-responses",
+        "model": "gpt-5.4",
+    }
+    reader = _reader(_wire(_events(identity)))
+    sink = _Sink()
+
+    with pytest.raises(PersonalTurnError, match="pi_invalid_stream"):
+        await read_pi_turn(reader, sink)
+
+    assert sink.emissions == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["provider", "api", "model", "responseModel"])
 async def test_team_pi_requires_the_pinned_identity(field: str) -> None:
     identity: JsonObject = {
