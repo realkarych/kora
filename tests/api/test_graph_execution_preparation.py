@@ -168,6 +168,10 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
+def sorted_json(text: str) -> str:
+    return json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"))
+
+
 def detached(draft: PreparedExecutionContract) -> AcquiredGraphVersion:
     hashes = draft.digests
     return AcquiredGraphVersion(
@@ -276,19 +280,23 @@ def check_roundtrip() -> None:
         "2f921df41b098f5b25fdf21d2111dc72600b6099efdb22f3027c9d41d489a055"
     )
     assert draft.digests.ir_digest == (
-        "6534672a556ec7f25abb64cd89236ff67ee710636144de4055f2f1e90fe1c44f"
+        "a4bac1c2a1b89aa78fd0667bf62245854361f14e9926ed524061991074575da1"
     )
     assert draft.digests.execution_contract_digest == (
         "02982772eb212e3c56e145cd41920f8ca890f9a19cdcfebaace772beef601a80"
     )
     assert draft.digests.deployment_digest == (
-        "7207ab8dc94da293ad8fb4671051c7acd18c043ca7281082157aec3b2ac9329e"
+        "6772941824f48ba6710174af692251eba6532cf518efc3bbb752f24733efc608"
     )
     assert '"x-signed-zero":-0.0' in draft.canonical_ir
-    assert draft.digests.ir_digest == digest(ir_text)
+    assert draft.digests.ir_digest == digest(sorted_json(ir_text))
     assert draft.digests.execution_contract_digest == digest(draft.canonical_contract)
     assert draft.digests.deployment_digest == digest(
-        '{"ir":' + ir_text + ',"execution_contract":' + draft.canonical_contract + "}"
+        '{"ir":'
+        + sorted_json(ir_text)
+        + ',"execution_contract":'
+        + sorted_json(draft.canonical_contract)
+        + "}"
     )
     assert tuple(contract) == PARAMETER_MEMBERS
     assert ObjectReader(build_only.text).object() == contract["cel_projection_paths"]
@@ -404,12 +412,16 @@ def check_logical_roundtrip() -> None:
     )
     assert logical.digests == original.digests == alternative.digests
     assert copied_digests == logical.digests
-    assert logical.digests.ir_digest == digest(ir_text)
+    assert logical.digests.ir_digest == digest(sorted_json(ir_text))
     assert logical.digests.execution_contract_digest == digest(
         logical.canonical_contract
     )
     assert logical.digests.deployment_digest == digest(
-        '{"ir":' + ir_text + ',"execution_contract":' + logical.canonical_contract + "}"
+        '{"ir":'
+        + sorted_json(ir_text)
+        + ',"execution_contract":'
+        + sorted_json(logical.canonical_contract)
+        + "}"
     )
     assert not any(
         hasattr(logical, member) for member in ("scope", "resources", "owners")

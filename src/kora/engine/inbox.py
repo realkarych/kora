@@ -147,7 +147,7 @@ async def open_review(
         question=step.question,
         deadline=now + timedelta(hours=1),
         agent=step.agent,
-        graph_digest=sha256(checked.canonical_ir.encode("ascii")).hexdigest(),
+        graph_digest=checked.ir_digest,
         cost_digest=sha256(cost.model_dump_json().encode()).hexdigest(),
         **source.model_dump(),
     )

@@ -14,6 +14,11 @@ class StoredGraphVersion:
     number: int
 
 
+@dataclass(frozen=True, slots=True)
+class StoredDeployment(StoredGraphVersion):
+    execution_contract_digest: str
+
+
 async def graph_id_by_name(
     connection: AsyncConnection, namespace_id: str, name: str
 ) -> str | None:
@@ -27,10 +32,14 @@ async def graph_id_by_name(
 
 async def active_version_by_deployment_digest(
     connection: AsyncConnection, graph_id: str, deployment_digest: str
-) -> StoredGraphVersion | None:
+) -> StoredDeployment | None:
     row = (
         await connection.execute(
-            select(graph_version.c.id, graph_version.c.number)
+            select(
+                graph_version.c.id,
+                graph_version.c.number,
+                graph_version.c.execution_contract_digest,
+            )
             .where(
                 graph_version.c.graph_id == graph_id,
                 graph_version.c.deployment_digest == deployment_digest,
@@ -40,7 +49,9 @@ async def active_version_by_deployment_digest(
             .limit(1)
         )
     ).first()
-    return None if row is None else StoredGraphVersion(str(row[0]), int(row[1]))
+    return (
+        None if row is None else StoredDeployment(str(row[0]), int(row[1]), str(row[2]))
+    )
 
 
 async def latest_version_number(connection: AsyncConnection, graph_id: str) -> int:

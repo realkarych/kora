@@ -17,6 +17,7 @@ from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
     TextBudget,
+    render_object,
 )
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.engine.graph_output_policy import OutputPublicationBinding
@@ -138,7 +139,7 @@ def _read(
     ir: JsonObject,
 ) -> tuple[str, GraphDocument] | DeploymentRefusal | DeploymentFindings:
     try:
-        text = render_deployment_ir(ir, IR_BYTES)
+        text = render_object(ir, TextBudget(IR_BYTES))
         raw = read_document_object(text, TextBudget(IR_BYTES))
         return text, GraphDocument.model_validate(raw)
     except ValidationError as error:
@@ -195,7 +196,9 @@ async def prepare_graph_deployment(
     if not checks.diagnostics.valid:
         if checks.authored_valid:
             return UnsupportedDeployment(
-                checks.diagnostics, sha256(text.encode("ascii")).hexdigest(), policy
+                checks.diagnostics,
+                sha256(render_deployment_ir(ir, IR_BYTES).encode("ascii")).hexdigest(),
+                policy,
             )
         return DeploymentFindings(checks.diagnostics)
     try:

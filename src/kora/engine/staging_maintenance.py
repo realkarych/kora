@@ -46,7 +46,7 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     GraphVersionPin,
-    graph_version_hash_bytes,
+    graph_version_read_hash_bytes,
     read_graph_version_identity,
 )
 from kora.engine.inbox import StaleReview, resolve_review
@@ -71,7 +71,7 @@ from kora.protocols.publisher import PublisherRefused
 
 STAGING_PAIR_BYTES = 16 * 1024**2
 STAGING_IDENTITY = GraphVersionIdentityLimits(
-    STAGING_PAIR_BYTES, graph_version_hash_bytes(STAGING_PAIR_BYTES, 0)
+    STAGING_PAIR_BYTES, graph_version_read_hash_bytes(STAGING_PAIR_BYTES)
 )
 
 

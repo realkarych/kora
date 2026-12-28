@@ -12,7 +12,7 @@ from kora.engine.graph_projection_paths import GraphProjectionReadLimits
 from kora.engine.graph_resource_references import GraphResourceReferenceLimits
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
-    graph_version_hash_bytes,
+    graph_version_read_hash_bytes,
 )
 
 MAX_REQUEST_BYTES: int = 4 * 1024 * 1024
@@ -25,7 +25,7 @@ BIND_SLOTS: int = 32
 ATTACHMENT_SLOTS: int = 36
 
 IDENTITY = GraphVersionIdentityLimits(
-    PAIR_BYTES, graph_version_hash_bytes(PAIR_BYTES, 0)
+    PAIR_BYTES, graph_version_read_hash_bytes(PAIR_BYTES)
 )
 CEL = GraphCelReadLimits(
     ir_bytes=IR_BYTES,

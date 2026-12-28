@@ -28,7 +28,7 @@ from kora.engine.graph_resource_references import (
 from kora.engine.graph_version_identity import (
     GraphVersionIdentityLimits,
     GraphVersionPin,
-    graph_version_hash_bytes,
+    graph_version_read_hash_bytes,
     read_graph_version_identity,
 )
 from kora.engine.parameter_schema_references import (
@@ -266,7 +266,7 @@ def execution_contract_read_reservation(
     work = (
         pair_copies
         + decimal_work
-        + min(limits.identity.max_hash_bytes, graph_version_hash_bytes(pair, 0))
+        + min(limits.identity.max_hash_bytes, graph_version_read_hash_bytes(pair))
         + projection.source_bytes
         + projection.work
         + cel.typed_work

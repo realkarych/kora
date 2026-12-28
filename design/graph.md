@@ -205,7 +205,7 @@ Use `Schema` directly in `params` or `output_schema` when the exact JSON Schema 
 
 For models, pass the class itself. Kora reads field annotations on direct `BaseModel` subclasses without running the class body. Both forms produce the same validated Draft 2020-12 JSON Schema subset.
 
-The compiler inlines nested models with cycle detection, a depth limit of 16 and a budget of 2,048 expanded schema nodes. It sets `"additionalProperties": false` for the default `BaseModel`, `extra="forbid"` and `extra="ignore"`. It strips auto-generated titles and sorts object keys and `required` lists alphabetically. Explicit `Schema` declarations preserve the supplied property and `required` order. Publication sorts object keys recursively for IR identity and preserves array order. Use the same ordering and constraints when matching a model's schema.
+The compiler inlines nested models with cycle detection, a depth limit of 16 and a budget of 2,048 expanded schema nodes. It sets `"additionalProperties": false` for the default `BaseModel`, `extra="forbid"` and `extra="ignore"`. It strips auto-generated titles and sorts object keys and `required` lists alphabetically. Explicit `Schema` declarations preserve the supplied property and `required` order. Publication sorts object keys recursively only for the IR hash. It preserves array order and stores the first published definition in its original field order. Use the same ordering and constraints when matching a model's schema.
 
 The compiler refuses recursive models, `Any`, untyped `dict`, non-JSON types, private `_`-prefixed fields, `pattern`, `extra="allow"`, other `model_config` keys and model instances. The `kora.graph.lower_pydantic_schema` helper exposes the same lowering for live `BaseModel` subclasses.
 
