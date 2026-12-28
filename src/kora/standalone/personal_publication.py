@@ -1,9 +1,5 @@
 from hashlib import sha256
 
-from sqlalchemy import insert, select
-from sqlalchemy.ext.asyncio import AsyncConnection
-
-from kora.db.tables import node_instance, run, wait
 from kora.engine.custom_publishers import invoke
 from kora.engine.report_inputs import SummarySource
 from kora.ir.json import JsonObject
@@ -18,7 +14,6 @@ from kora.protocols.publisher import (
     RepositoryTarget,
     TelegramTarget,
 )
-from kora.protocols.time import Clock
 
 
 def target_for(destination: str) -> Destination:
@@ -91,21 +86,9 @@ async def simulate(
     }
 
 
-async def record_simulation(
-    connection: AsyncConnection, run_id: str, path: str, payload: bytes, clock: Clock
-) -> None:
-    node_id = await connection.scalar(
-        select(node_instance.c.id)
-        .join(run, run.c.id == node_instance.c.run_id)
-        .where(
-            run.c.id == run_id,
-            node_instance.c.node_path == path,
-            node_instance.c.top_level.is_(True),
-        )
-    )
-    if node_id is None:
-        raise ValueError("simulation node missing")
-    now = clock.now()
+def simulation_action(
+    run_id: str, node_id: str, path: str, payload: bytes
+) -> JsonObject:
     receipt = DryRunReceipt.model_validate_json(payload)
     action = DryRunAction.model_validate(
         receipt.model_dump()
@@ -116,14 +99,4 @@ async def record_simulation(
             "step": path,
         }
     )
-    await connection.execute(
-        insert(wait).values(
-            id=node_id,
-            node_instance_id=node_id,
-            kind="simulation",
-            status="resolved",
-            observation=action.model_dump(mode="json"),
-            created_at=now,
-            updated_at=now,
-        )
-    )
+    return action.model_dump(mode="json")

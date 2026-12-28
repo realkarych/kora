@@ -2,7 +2,6 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 
 from pydantic import MISSING, ValidationError
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -13,7 +12,6 @@ from kora.db.cost_reads import CostReadRefused, required_text
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.retention import RetentionSnapshotError
 from kora.db.retention_reads import read_payload_retentions
-from kora.db.tables import node_instance, run
 from kora.engine.agent_records import (
     AgentArtifact,
     AgentPayloadMissing,
@@ -32,6 +30,7 @@ from kora.engine.agent_records import (
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.personal_publication import record_simulation, simulation_target
 from kora.engine.personal_signals import signal_output
 from kora.engine.quote_evidence import QuotePayloadMissing
 from kora.engine.report_inputs import BranchValue, MissingSelection, SummarySource
@@ -71,7 +70,7 @@ from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_artifacts import AgentArtifactError, AgentArtifacts
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.personal_diagnostics import ArtifactIssue, log_artifact_issue
-from kora.standalone.personal_publication import record_simulation, simulate
+from kora.standalone.personal_publication import simulate, simulation_action
 from kora.standalone.report_result import ReportRequest, command_receipt
 
 
@@ -169,13 +168,17 @@ class AgentRecords:
             ):
                 if artifacts[0].payload is None:
                     raise AgentRecordsRefused()
-                await record_simulation(
+                _, node_id = await simulation_target(
                     connection,
+                    claim.namespace_id,
                     claim.run_id,
                     claim.node_path,
-                    artifacts[0].payload,
-                    self.clock,
+                    claim.attempt_id,
                 )
+                action = simulation_action(
+                    claim.run_id, node_id, claim.node_path, artifacts[0].payload
+                )
+                await record_simulation(connection, node_id, action, self.clock.now())
         except (AgentRecordsRefused, PersonalResultError):
             raise_safe(RunResultUnavailable())
 
@@ -367,18 +370,9 @@ class AgentRecords:
         if isinstance(spec, SimulationSpec):
             source = request.source
             async with self.database.read_snapshot() as reader:
-                graph_id, node_id = (
-                    await reader.execute(
-                        select(run.c.graph_id, node_instance.c.id)
-                        .join(node_instance, node_instance.c.run_id == run.c.id)
-                        .where(
-                            run.c.namespace_id == namespace,
-                            run.c.id == source.run_id,
-                            node_instance.c.node_path == source.node_path,
-                            node_instance.c.current_attempt_id == attempt_id,
-                        )
-                    )
-                ).one()
+                graph_id, node_id = await simulation_target(
+                    reader, namespace, source.run_id, source.node_path, attempt_id
+                )
             result = await simulate(
                 namespace,
                 graph_id,

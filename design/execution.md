@@ -239,7 +239,7 @@ The [module runner](../src/kora/standalone/personal_steps.py) reads a private fi
 
 A [signal wait](../src/kora/engine/personal_signals.py) persists the subscription and absolute deadline before admission. No attempt holds capacity during the wait. The run lock serializes signal, cancellation and expiry. A matching event stores the validated observation, records the operator and wakes admission. Expiry records a timeout and the node fails on dispatch. Reload verifies the subscription and saved observation against the pinned command and output. A cancelled run stops admission.
 
-The [offline publisher](../src/kora/standalone/personal_publication.py) constructs a simulated target and intent from pinned inputs. It verifies adapter replies and records a dry-run receipt in the output transaction. Its local identifiers and simulated commits confer no external authority. Telegram cannot verify readback. Result reads reconstruct the simulated outcome.
+The [offline publisher](../src/kora/standalone/personal_publication.py) constructs a simulated target and intent from pinned inputs. It verifies adapter replies. The [engine](../src/kora/engine/personal_publication.py) checks the current attempt on the top-level node and records the dry-run receipt in the output transaction. Its local identifiers and simulated commits confer no external authority. Telegram cannot verify readback. Result reads reconstruct the simulated outcome.
 
 ## Resolve an interrupted Personal attempt
 

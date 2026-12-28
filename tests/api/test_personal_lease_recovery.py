@@ -75,6 +75,7 @@ def persist() -> None:
         output_schema=Saved,
     )
 """
+STEP_NUMBERS = range(1, 7)
 STEPS = "".join(
     f"""
     step{step} = node.transform(
@@ -84,7 +85,7 @@ STEPS = "".join(
         output_schema=Saved,
     )
 """
-    for step in range(1, 7)
+    for step in STEP_NUMBERS
 )
 
 
@@ -160,6 +161,19 @@ class RegisteredService(PersonalService):
     worker_type = RegisteredWorker
 
 
+class ReportingWorker(PersonalWorker):
+    async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+        await super().execute(client, claim)
+        sys.stdout.write(
+            f"run_{claim.run_id} {claim.node_path} att_{claim.attempt_id}\n"
+        )
+        sys.stdout.flush()
+
+
+class ReportingService(PersonalService):
+    worker_type = ReportingWorker
+
+
 async def generation(database: Database) -> int:
     async with database.read_transaction() as reader:
         value = await reader.scalar(select(worker.c.claim_cursor_generation))
@@ -184,6 +198,7 @@ async def serve(root: Path, mode: str) -> None:
                 "registered": RegisteredService,
                 "heartbeat": HeartbeatService,
                 "resume": PersonalService,
+                "resolve": ReportingService,
             }[mode]
             service = service_type(
                 database, root / "unused", clock, capture.diagnostics
@@ -465,8 +480,8 @@ async def test_operator_resolves_killed_dispatcher(
     assert token is not None
     run, attempt_id = await interrupt_registered_step(storage_dir, token)
     async with (
-        asyncio.timeout(45),
-        api(storage_dir, token, "resume") as (client, new, url),
+        asyncio.timeout(45) as progress,
+        api(storage_dir, token, "resolve") as (client, new, url),
     ):
         following = await start(client, storage_dir, "persist", "following")
         await wait_event(client, following, "node.waiting")
@@ -508,10 +523,24 @@ async def test_operator_resolves_killed_dispatcher(
                     "attempt_id": attempt_id,
                 },
             )
-        await wait_event(
-            client, run, "run.succeeded" if decision == "retry" else "run.failed"
-        )
-        await wait_event(client, following, "run.succeeded")
+        pending = {(following, "saved")}
+        if decision == "retry":
+            pending.update((run, f"step{step}") for step in STEP_NUMBERS)
+        assert new.stdout is not None
+        while pending:
+            completed, path, attempt_id_seen = (
+                (await new.stdout.readline()).decode().split()
+            )
+            assert (completed, path) in pending
+            if path == "step1":
+                assert attempt_id_seen == receipt.next_attempt_id
+            pending.remove((completed, path))
+            progress.reschedule(asyncio.get_running_loop().time() + 45)
+        if decision == "fail":
+            await wait_event(client, run, "run.failed")
+        following_history = (
+            await client.list_run_events("default", following)
+        ).response.items
         history = (await client.list_run_events("default", run)).response.items
         saved = (
             (await client.get_run_result("default", run)).response
@@ -525,8 +554,10 @@ async def test_operator_resolves_killed_dispatcher(
     assert receipt.attempt_id == attempt_id
     assert receipt == replay.response == ResolutionReceipt.model_validate(confirmed)
     assert receipt.decision == decision
+    assert any(item.kind == "run.succeeded" for item in following_history)
     assert sum(item.kind == "attempt.failed" for item in history) == 1
     if decision == "retry":
+        assert any(item.kind == "run.succeeded" for item in history)
         assert saved is not None
         assert saved.output == {"marker": "active", "epoch": 54}
         assert any(
