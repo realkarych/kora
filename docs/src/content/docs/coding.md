@@ -30,6 +30,8 @@ To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent
 
 For a trusted checkout, set `export KORA_REPOSITORIES="$PWD"` at its root before setup. Separate multiple paths with `:` or `,`. Kora uses the directory name as the project, pins HEAD at service startup and puts worktrees in `$KORA_STATE_DIR/worktrees/<project>`. This form leaves MCP off. Use JSON as shown below to choose an alias, a different commit or MCP access.
 
+Choose a unique project name of 1–64 ASCII letters, digits, dots, underscores or hyphens. Start with a letter or digit. The name `local` is reserved. If the checkout directory is named `Invoice Tools`, skip the simple path setup and use the JSON example below. Keep the space in `path`, use `app` as the key and set `repo="app"` in the graph. You can leave the directory name unchanged.
+
 For simple paths, run this in the checkout. Use the printed directory name instead of `app` for `repo` and the full commit for `rev`. Skip the JSON assignment below. Stop the previous service and run `kora setup`. Personal keeps worktrees and patches under `$KORA_STATE_DIR/worktrees`. To override the root, set `KORA_WORKTREES_DIR` to an absolute path owned by you without group or other write access.
 
 ```sh
@@ -90,6 +92,8 @@ Report the commands, any failures and what changed.""",
         output_schema=Summary,
     )
 ```
+
+Leave out `trust_repo_config` for this step, even when using Claude Code. The shared `node.agent` signature also covers graphs that declare a `VcsRef` output. Only those agents require `trust_repo_config=False`.
 
 The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Allow retries only if repeating the commands and network requests is safe.
 

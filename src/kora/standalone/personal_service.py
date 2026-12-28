@@ -554,11 +554,15 @@ def serve_personal(
                 or ".." in root.parts
                 or not str(root).isprintable()
             ):
-                raise RepositoryConfigurationError()
+                raise RepositoryConfigurationError(
+                    PersonalStartupRefusal.WORKTREES_DIRECTORY
+                )
             repositories = PersonalRepositories.configured(
                 repository_settings, search_path, Path.home(), worktrees=root
             )
-        except (RepositoryConfigurationError, OSError, UnicodeError):
+        except RepositoryConfigurationError as error:
+            return _refuse_personal(diagnostics, log, error.reason)
+        except (OSError, UnicodeError):
             return _refuse_personal(
                 diagnostics, log, PersonalStartupRefusal.CODING_CONFIGURATION
             )

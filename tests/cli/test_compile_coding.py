@@ -50,6 +50,28 @@ def repair() -> None:
 """
 
 
+@pytest.mark.parametrize("trust", [False, True])
+def test_worktree_agent_explains_why_repository_trust_is_not_an_option(
+    tmp_path: Path, trust: bool
+) -> None:
+    source = tmp_path / "check.py"
+    options: JsonObject = {"repo": "reports", "rev": REVISION, "mcp": False}
+    source.write_text(graph_source("claude", options | {"trust_repo_config": trust}))
+    valid = tmp_path / "valid.py"
+    valid.write_text(graph_source("claude", options))
+
+    rejected = compile_graph(source)
+    accepted = compile_graph(valid)
+
+    assert isinstance(rejected, CompileFindings)
+    (finding,) = rejected.diagnostics.errors
+    assert finding.code == "DSL011"
+    assert finding.hint is not None
+    assert "Omit trust_repo_config" in finding.hint
+    assert "VcsRef" in finding.hint
+    assert isinstance(accepted, CompiledGraph)
+
+
 @pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 def test_coding_requires_matching_personal_owner_settings(
     tmp_path: Path, harness: Literal["codex", "pi", "claude"]

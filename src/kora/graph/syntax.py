@@ -333,15 +333,20 @@ def fields(
         if name is None or name in result:
             raise SourceRefusal("Use each explicit keyword once.", keyword.lineno)
         if name not in required and name not in optional:
+            hint = None
+            if unknown_code == "DSL011":
+                names = ", ".join(sorted(required.union(optional)))
+                hint = f"Supported keywords: {names}."
+                if name == "trust_repo_config" and is_node_call(call, "agent"):
+                    hint = (
+                        "Omit trust_repo_config here. Only agents with a VcsRef "
+                        "output require trust_repo_config=False. " + hint
+                    )
             raise SourceRefusal(
                 "This declaration has an unsupported keyword.",
                 keyword.lineno,
                 unknown_code,
-                hint="Supported keywords: "
-                + ", ".join(sorted(required.union(optional)))
-                + "."
-                if unknown_code == "DSL011"
-                else None,
+                hint=hint,
             )
         result[name] = keyword.value
     if not required <= result.keys():

@@ -249,6 +249,7 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         ),
         (["experiment"], ["recorded team installation", "KORA_URL", "KORA_TOKEN"]),
         (["runs"], ["Supply each filter only once"]),
+        (["up"], ["KORA_REPOSITORIES", "folder with spaces", "JSON key"]),
         (["result"], ["kora events", "kora-ID.patch", "KORA_WORKTREES_DIR"]),
         (["artifacts"], ["kora events", "kora-ID.patch", "KORA_WORKTREES_DIR"]),
         (

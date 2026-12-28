@@ -1702,8 +1702,8 @@ def compose_application(
     @app.command(
         help="Start or reuse a private local personal service. Agents can run shell "
         "commands and access the web. Set KORA_REPOSITORIES to trusted Git paths or "
-        "a JSON map of "
-        "project names to path, rev and optional mcp before startup. "
+        "a JSON map of project names to path, rev and optional mcp before startup. "
+        "For a folder with spaces, use a JSON key without spaces as the project name. "
         "Run kora down before changing projects or permissions."
     )
     def up(
