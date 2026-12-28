@@ -309,6 +309,7 @@ async def bounded_run_read(
     *,
     max_body: int = MAX_REQUEST_BYTES,
     capture: bytearray | None = None,
+    oversized: Callable[[], Response] | None = None,
 ) -> Response:
     exchange = current_exchange()
     loop = asyncio.get_running_loop()
@@ -326,6 +327,11 @@ async def bounded_run_read(
             deadline = loop.time() + 5
         return await load(deadline, scoped, body)
 
+    def ingress_refusal(code: ApiErrorCode) -> Response:
+        if code is ApiErrorCode.VALIDATION and oversized is not None:
+            return oversized()
+        return refusal(code)
+
     page = asyncio.create_task(read())
     ingress = asyncio.create_task(
         watch_request(request, scoped, body, max_body, capture)
@@ -334,7 +340,7 @@ async def bounded_run_read(
         try:
             await asyncio.wait((page, ingress), return_when=asyncio.FIRST_COMPLETED)
             if ingress.done():
-                return refusal(ingress.result())
+                return ingress_refusal(ingress.result())
             response, rows = page.result()
             if response.status_code == 200 and not body.done():
                 await asyncio.wait(
@@ -343,7 +349,7 @@ async def bounded_run_read(
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if ingress.done():
-                    response, rows = refusal(ingress.result()), 0
+                    response, rows = ingress_refusal(ingress.result()), 0
         finally:
             for task in (page, ingress):
                 task.cancel()

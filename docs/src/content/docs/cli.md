@@ -14,8 +14,8 @@ Run `kora --version` to verify the binary, and pass `--help` to any command or s
 | `KORA_STATE_DIR` | Managed personal service directory (default `$HOME/.local/share/kora/personal`) when `KORA_URL` and `KORA_TOKEN` are unset. |
 | `KORA_NAMESPACE` | Namespace used when `--namespace` is omitted (defaults to `default` in personal mode). |
 | `KORA_CA_BUNDLE` | Issuing CA bundle path for private HTTPS certificates (`SSL_CERT_FILE` is ignored). Leave unset in personal mode. |
-| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Set one variable to the absolute path of the native Claude Code `2.1.302`, Codex `0.179.0` or Pi `1.10.0` executable for `setup`, `up`, `api` and `doctor --personal`. Resolve symlinks first. |
-| `KORA_REPOSITORIES` | JSON mapping of [trusted Git projects](./coding.md) to `path`, `rev` and optional `mcp`. Read at service startup. |
+| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | For Personal, select one trusted compatible executable for `setup`, `up`, `api` and `doctor --personal`. Symlinks and wrappers work. Team workers use separately pinned binaries and provider keys. |
+| `KORA_REPOSITORIES` | Personal accepts [trusted checkout paths](./coding.md) separated by `:` or `,` (directory name and HEAD at startup), or a JSON map with `path`, `rev` and optional `mcp`. |
 | `KORA_MCP_TOKEN` | Dedicated bearer token for `kora mcp`. Leave unset in managed personal mode. |
 | `KORA_TEAM_REPOSITORIES` | Team project pins and MCP grants on the server. Include the absolute checkout `path` on the local worker. Both fall back to `KORA_REPOSITORIES`. |
 | `KORA_TEAM_WEBHOOK_SECRETS` | Absolute, private [signing key directory](./webhooks.md) on the OIDC-enabled Team server. Personal HTTPS uses `KORA_API_WEBHOOK_SECRETS`. |
@@ -36,11 +36,18 @@ Most API and inspection commands print compact text by default and accept `--jso
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Command succeeded (`kora eval compare` also exits `0` when cases regress, so check with `jq -e`). |
-| `1` | API error, validation finding, failed `doctor --personal` check, wait timeout (`CLT002`), or failed run during `--wait`. |
+| `1` | API error, validation finding, `preflight` with `installation.valid=false`, failed `doctor --personal` (including after `down`), wait timeout (`CLT002`), or failed run during `--wait`. |
 | `2` | Usage error, invalid ID, missing required option, or repeated single-value flag. |
 | `70` | Internal compiler failure. |
 | `78` | Configuration error, unsafe state permissions, or refused service or worker startup. |
 | `130` | Interrupted with Ctrl-C (`run` and `trigger --wait` with `--json` print the accepted receipt on stdout). |
+
+With `--json`, argument errors (2) and configuration errors (78) also write an `error` object to stdout. An incompatible `preflight` still prints its report. In both output modes the report gives exit 0 for `installation.valid=true` and 1 for `false`. Inspect `installation.errors` for the cause. In scripts, check both the exit code and the field. In 0.1.2 an incompatible graph could still return 0.
+
+```sh
+kora preflight graph.py --json > preflight.json &&
+  jq -e '.installation.valid == true' preflight.json
+```
 
 ## Common flags
 
@@ -60,8 +67,8 @@ Guides in [Install](./install.md), [Web console](./console.md), [Team use](./tea
 | Command | Purpose |
 | --- | --- |
 | `kora setup` | Verify Claude Code, Codex or Pi and start or reuse the local service on a free port (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
-| `kora install-agent codex\|pi` | Download and verify pinned Codex `0.179.0` or Pi `1.10.0` on Apple silicon (`--json`) |
-| `kora demo` | Preview four synthetic messages offline. Use `--run` to deploy and run `feedback` on the active service. `--run --claude` requires a running Claude Code service (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
+| `kora install-agent claude\|codex\|pi` | Download and verify Claude Code `2.1.302`, Codex `0.179.0` or Pi `1.10.0` on Apple silicon (`--json`) |
+| `kora demo` | Preview offline. `--run` starts or reuses Personal and sends four messages. Discovery tries Codex, Claude Code, then Pi. Select `--claude`, `--codex PATH` or `--pi` explicitly if needed. An active service must match the selection. Use `--idempotency-key` for a fresh run. |
 | `kora update` | Check GitHub Releases on demand and print upgrade advice without changing files (`--json`) |
 | `kora up` | Start or reuse the local service (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Stop the local service and keep its database and credentials (`--state-dir`, `--json`) |
@@ -112,6 +119,7 @@ Guides in [Schedules](./automation.md), [Webhooks](./webhooks.md), and [Compare]
 | `kora schedule set\|show\|pause\|resume GRAPH` | Manage a weekly schedule (`--graph-version`, `--day`, `--time`, `--timezone`, `--param`) |
 | `kora webhook set\|show\|pause\|resume GRAPH TRIGGER_NAME` | Manage a signed HTTPS webhook binding on Personal or Team |
 | `kora eval compare GRAPH` | Compare saved runs across two versions from JSON on stdin |
+| `kora eval review RUN_ID` | Read a review or submit a [review command](./compare.md) as JSON on stdin with `--action` |
 | `kora eval reports\|action GRAPH` | Inspect (`--plan`) or act on recorded team paired staging plans |
 | `kora experiment show\|action GRAPH` | Inspect (`--labels`) or act on a recorded support-topic experiment queue |
 

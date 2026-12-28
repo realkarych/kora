@@ -16,10 +16,12 @@ sidebar: { label: "Примеры" }
 
 [Установите Kora](./install.md). Упражнения по [диагностике](./ci-check.md) и [сравнению правок](./ci-improve.md) работают прямо в браузере. Для запуска полного набора примеров ниже из терминала нужна доверенная копия исходников той же версии, что и установленная Kora. Следующие команды сохранят существующий каталог, если он уже есть.
 
+Сверьте `kora --version` с исходниками на странице релиза. Для CLI 0.1.2 [скачайте полный архив исходников для уроков 3 и 4](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). Распакуйте его отдельно от рабочей копии. В архиве есть записанные примеры, оба графа и проверка задержек с виртуальными часами. Для другой версии выберите соответствующий релиз.
+
 ```sh
 mkdir -p "$HOME/src"
 test -e "$HOME/src/kora" ||
-  git clone https://github.com/realkarych/kora.git "$HOME/src/kora"
+  git clone --branch v0.1.2 https://github.com/realkarych/kora.git "$HOME/src/kora"
 ```
 
 На macOS или Linux сверьте версию Kora и коммит, проверьте локальные изменения. Компилятор проверит граф без публикации и обращения к модели. Готовность исполнителя проверяют отдельно.
@@ -32,7 +34,9 @@ git status --short -- examples
 kora compile examples/ci-decision/graph.py --format json
 ```
 
-Пройдите [упражнение с цитатами](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) без учётной записи и сервиса. Ниже указан путь к Python при установке из исходников. Для пакетной установки используйте `<bundle>/runtime/bin/python3.11`.
+Пройдите [упражнение с цитатами](https://github.com/realkarych/kora/blob/master/examples/checked-review/README.md) без учётной записи и сервиса. Ниже указан путь к Python при установке из исходников.
+
+См. [проверку импорта Python](./integrations.md). Для примера `Project` без модели сохраните [готовый граф](./nodes.md) в `echo.py`.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/python" -I -B examples/checked-review/rehearse.py

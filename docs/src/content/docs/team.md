@@ -53,6 +53,8 @@ With `kora worker --runtime local`, a Team server accepts the same [bounded DAGs
 
 Use `node.agent` for both scratch work and [trusted Git projects](./coding.md). All agents must match the worker's Claude Code, Codex or Pi selection. A project can supply `repo`, `rev`, committed `images` and `skills`, and permission for `mcp`. An Operator can also configure [weekly schedules](./automation.md) and [signed webhooks](./webhooks.md). Team keeps the separate agent-and-Inbox review flow.
 
+Run `kora preflight graph.py --json` on the intended Team server. Local compilation alone cannot confirm project grants, worker configuration or support for a harness override. Check `installation.valid` and `executor` separately.
+
 ## Launch a published graph and check target history
 
 In the console, choose **Graphs** beside your namespace, open a graph, review the pinned version and **Published input schema**, enter JSON parameter values, and choose **Start run**. From the CLI, inspect the version and pin it explicitly on trigger.

@@ -35,6 +35,8 @@ Read two things from that output.
 
 Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
 
+CEL can fail while evaluating a branch, before an attempt exists. A `node.failed` event with `cel_bound_exceeded` can therefore have no `attempt_id`. Check the run status and the node’s `reason` even when the last attempt succeeded. With `--json`, `trace` describes the selected attempt. Use `events` to inspect the run.
+
 ```sh
 att_id="att_01J00000000000000000000001"
 kora trace "$run_id" --attempt "$att_id" --view prompt
@@ -86,9 +88,13 @@ kora cost "$run_id"
 
 Check `Run total`, per-step and per-attempt rows, and `Observed (oldest)`. On personal ChatGPT subscriptions, Kora prints `partial (subscription — tokens recorded, no USD estimate)`. Unsettled attempts stay marked until the worker reports closure.
 
+With Pi, complete token coverage can coexist with an unknown USD estimate. Check input and output tokens separately. Missing pricing does not imply zero cost.
+
 ## Resume after a wait timeout or cancel a run
 
 `kora run`, `kora trigger --wait`, and `kora result --wait` wait 120 seconds by default (`--timeout` accepts `1` to `600`). A timeout (`CLT002`) or Ctrl-C stops the CLI from waiting while the run keeps running on the service. Resume waiting without starting new work.
+
+Without `--wait`, `trigger` returns after acceptance and `result` reads once. Waiting polls the saved result. It does not pause a node or resume a workflow. An Inbox question requires a separate response on Team.
 
 ```sh
 kora result "$run_id" --wait --timeout 600

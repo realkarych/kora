@@ -78,6 +78,22 @@ jq -e '
 
 `kora eval compare` смотрит только на переданные сохранённые запуски. Команда не перезапускает модель, не сохраняет набор кейсов или отчёт, не ловит пропущенные кейсы и не проверяет правильность эталонов. Поскольку базовый и кандидатский запуски шли в разное время, сравнение не доказывает неизменность внешней модели или внешних данных. Проверьте все пары `still_failing` и `incomplete` перед сменой версии по умолчанию в [Релизах и откате](./releases.md).
 
+## Оценка сохранённого запуска
+
+В `run_id` укажите завершённый запуск `ci_decision` из урока о заказе. Для `can_review` нужны права Operator и Transcripts, рабочий запуск с сохранившимися данными и поддерживаемый граф (`ci_decision` или пример `flaky_test` с записанными данными). Повторяйте ту же операцию с тем же ключом и телом. Ограничение JSON — 64 КиБ.
+
+```sh
+kora eval review "$run_id" --json > review.json &&
+  jq -e '.can_review == true' review.json &&
+  kora eval review "$run_id" --action --json <<'JSON'
+{"key":"checkout-1","operation":{"action":"assess","task_id":"ci_decision","expected":"inspect_test","judge":false}}
+JSON
+```
+
+Даже при коде 0 проверьте поля `check`, `judge` и `needs_human_review` в `entry.assessment`. Для `judge_enabled` нужны права Operator и Transcripts, граф `ci_decision` и настроенный на сервисе судья. При `judge=true` оценка может сохраниться и при недоступном судье. Для детерминированной проверки выберите `judge=false`.
+
+В `sample` входят выбранный запуск и ещё до семи недавних рабочих запусков той же версии графа. Нерабочие запуски анализируются по одному. Перед разбором сводки `steps` по этой выборке проверьте `partial`. Расход одного запуска показывает `kora cost "$run_id"`.
+
 ## Командные парные оценки и эксперименты
 
 `kora eval compare` читает готовые запуски в персональном и командном режимах. На командном стенде с записанными ответами и защищённым графом `support_topic` команды `kora eval reports` и `kora eval action` создают новые парные запуски на зафиксированном наборе примеров. Решение о релизе принимает человек. Команды `kora experiment show` и `kora experiment action` позволяют сравнивать ответы вслепую на тестовых данных. Подробный пример смотрите в [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md).

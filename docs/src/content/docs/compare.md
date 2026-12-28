@@ -78,6 +78,22 @@ The JSON report omits `expected` objects, actual outputs, and run inputs.
 
 `kora eval compare` checks only the saved runs you submit. It does not rerun the model, save a suite or report, detect omitted cases, or verify your expectations. Because baseline and candidate runs executed at different times, it cannot prove identical upstream model behavior or external data. Inspect every `still_failing` and `incomplete` pair before switching defaults in [Releases and rollback](./releases.md).
 
+## Assess a saved run
+
+Set `run_id` to a completed `ci_decision` run from the checkout lesson. `can_review` requires Operator and Transcripts access, a production run with retained evidence and a supported graph (`ci_decision` or the recorded `flaky_test` example). For the same action, retry with the same key and payload. Keep the JSON within 64 KiB.
+
+```sh
+kora eval review "$run_id" --json > review.json &&
+  jq -e '.can_review == true' review.json &&
+  kora eval review "$run_id" --action --json <<'JSON'
+{"key":"checkout-1","operation":{"action":"assess","task_id":"ci_decision","expected":"inspect_test","judge":false}}
+JSON
+```
+
+Check `entry.assessment.check`, `judge` and `needs_human_review` even after exit 0. `judge_enabled` requires Operator and Transcripts access, `ci_decision` and a judge configured on the service. With `judge=true` an unavailable judge can still leave a recorded assessment. Use `judge=false` for the deterministic check.
+
+`sample` includes the selected run and at most seven recent production peers of the same graph version. Nonproduction runs are reviewed individually. Check `partial` before interpreting `steps`, which aggregates this sample. Use `kora cost "$run_id"` for one run.
+
 ## Team paired evaluations and experiments
 
 `kora eval compare` reads existing runs in personal and team modes. In a team test environment with recorded responses and a protected `support_topic` graph, `kora eval reports` and `kora eval action` create new paired runs against a pinned suite before a manual release decision, and `kora experiment show` and `kora experiment action` run a synthetic blind-labeling queue. See [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md).

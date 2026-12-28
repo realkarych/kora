@@ -222,6 +222,69 @@ async def closed_heartbeat_context(
     )
 
 
+async def interrupted_heartbeat_context(
+    connection: AsyncConnection,
+    run_id: str,
+    namespace: str,
+    limits: HistoryReadLimits,
+    worker_bytes: int,
+) -> HeartbeatContext | None:
+    a, n = attempt.c, node_instance.c
+    candidate = (
+        select(a.id)
+        .join(node_instance, n.id == a.node_instance_id)
+        .where(
+            n.run_id == run_id,
+            a.runtime == "local",
+            a.status == "claimed",
+            a.recovery_required.is_(True),
+            a.execution_state == "unknown",
+            a.lease_epoch == 1,
+            a.lease_owner.is_(None),
+            a.lease_until.is_(None),
+            a.grant_history_count == 1,
+            a.current_dispatcher_open.is_(True),
+            a.handle.is_(None),
+            a.outcome.is_(None),
+            a.finished_at.is_(None),
+            a.verified_history_epoch.is_(None),
+            a.verified_history_count.is_(None),
+            a.verified_history_digest.is_(None),
+            a.execution_request.is_not(None) | a.resolved_config_digest.is_(None),
+            n.current_attempt_id == a.id,
+            n.kind.in_(("agent", "command")),
+        )
+        .limit(2)
+    )
+    ids = (await connection.scalars(candidate)).all()
+    if len(ids) != 1:
+        return None
+    raw = await heartbeat_attempt(
+        connection, ids[0], (namespace,), tuple(HeartbeatAttempt.model_fields), limits
+    )
+    if raw is None:
+        return None
+    saved = HeartbeatAttempt.model_validate(raw)
+    grant = attempt_dispatcher.c
+    dispatchers = await connection.scalars(
+        select(grant.id).where(grant.attempt_id == saved.id).limit(2)
+    )
+    keys = dispatchers.all()
+    if len(keys) != 1:
+        return None
+    return await _saved_context(
+        connection,
+        saved,
+        keys[0],
+        (namespace,),
+        limits,
+        worker_bytes,
+        run_id,
+        None,
+        verify_process=True,
+    )
+
+
 async def _saved_context(
     connection: AsyncConnection,
     saved: HeartbeatAttempt,
@@ -231,6 +294,8 @@ async def _saved_context(
     worker_bytes: int,
     run_id: str | None,
     token_id: str | None,
+    *,
+    verify_process: bool = False,
 ) -> HeartbeatContext:
     if saved.worker_id is None:
         raise HistoryAccessRejected("stale")
@@ -288,6 +353,13 @@ async def _saved_context(
     if (
         incarnation is None
         or incarnation.execution_domain_id != saved.execution_domain_id
+        or (
+            verify_process
+            and (
+                grant.process is None
+                or incarnation.process.model_dump() != grant.process.model_dump()
+            )
+        )
     ):
         raise HistoryAccessRejected("stale")
     if (

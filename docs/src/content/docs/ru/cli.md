@@ -14,8 +14,8 @@ sidebar: { label: "Справочник CLI" }
 | `KORA_STATE_DIR` | Каталог локального сервиса (по умолчанию `$HOME/.local/share/kora/personal`), когда `KORA_URL` и `KORA_TOKEN` не заданы. |
 | `KORA_NAMESPACE` | Пространство имён без флага `--namespace` (в локальном режиме по умолчанию `default`). |
 | `KORA_CA_BUNDLE` | Путь к файлу сертификатов вашего удостоверяющего центра для HTTPS (`SSL_CERT_FILE` игнорируется). В локальном режиме не задавайте. |
-| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | Задайте одну переменную для `setup`, `up`, `api` и `doctor --personal`. Укажите абсолютный путь без симлинков к исполняемому файлу Claude Code `2.1.302`, Codex `0.179.0` или Pi `1.10.0`. |
-| `KORA_REPOSITORIES` | JSON с `path`, `rev` и необязательным `mcp` для каждого [доверенного проекта Git](./coding.md). Сервис читает его при запуске. |
+| `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_PI` | В Personal выберите одну доверенную совместимую программу для `setup`, `up`, `api` и `doctor --personal`. Подходят симлинки и обёртки. Воркеры Team используют закреплённые сборки и отдельные ключи провайдеров. |
+| `KORA_REPOSITORIES` | В Personal укажите [пути к доверенным проектам](./coding.md) через `:` или `,` (имя каталога и HEAD при запуске) или JSON с `path`, `rev` и необязательным `mcp`. |
 | `KORA_MCP_TOKEN` | Отдельный токен для `kora mcp`. В управляемом персональном режиме оставьте переменную незаданной. |
 | `KORA_TEAM_REPOSITORIES` | Коммиты доверенных проектов и разрешения MCP на сервере. На локальном воркере добавьте абсолютный `path` к репозиторию. Если переменная не задана, оба процесса читают `KORA_REPOSITORIES`. |
 | `KORA_TEAM_WEBHOOK_SECRETS` | Абсолютный путь к приватному [каталогу ключей подписи](./webhooks.md) на командном сервере с OIDC. Для персонального HTTPS-сервера используется `KORA_API_WEBHOOK_SECRETS`. |
@@ -36,11 +36,18 @@ sidebar: { label: "Справочник CLI" }
 | Код выхода | Значение |
 | --- | --- |
 | `0` | Успешное выполнение (`kora eval compare` тоже возвращает `0` при регрессиях, проверяйте через `jq -e`). |
-| `1` | Ошибка API или валидации, сбой проверки `doctor --personal`, истечение времени ожидания (`CLT002`) или неудачный запуск при `--wait`. |
+| `1` | Ошибка API или валидации, `preflight` с `installation.valid=false`, неудачная проверка `doctor --personal` (в том числе после `down`), тайм-аут ожидания (`CLT002`) или сбой запуска при `--wait`. |
 | `2` | Ошибка аргументов, неверный ID, пропущенный обязательный флаг или повтор одиночного флага. |
 | `70` | Внутренняя ошибка компилятора. |
 | `78` | Ошибка конфигурации, небезопасные права каталога состояния или отказ запуска сервиса либо воркера. |
 | `130` | Прерывание по Ctrl-C (`run` и `trigger --wait` с `--json` печатают принятую квитанцию в stdout). |
+
+При `--json` ошибки аргументов (2) и конфигурации (78) тоже дают объект `error` в stdout. При несовместимости `preflight` печатает отчёт. В обоих режимах вывода код равен 0 при `installation.valid=true` и 1 при `false`. Причину смотрите в `installation.errors`. В скриптах проверяйте код выхода и само поле. В версии 0.1.2 несовместимый граф мог дать код 0.
+
+```sh
+kora preflight graph.py --json > preflight.json &&
+  jq -e '.installation.valid == true' preflight.json
+```
 
 ## Общие флаги
 
@@ -60,8 +67,8 @@ sidebar: { label: "Справочник CLI" }
 | Команда | Назначение |
 | --- | --- |
 | `kora setup` | Проверка Claude Code, Codex или Pi и запуск локального сервиса на свободном порту или подключение к работающему (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
-| `kora install-agent codex\|pi` | Загрузка и проверка закреплённого Codex `0.179.0` или Pi `1.10.0` на Apple silicon (`--json`) |
-| `kora demo` | Офлайн-предпросмотр четырёх сообщений. Флаг `--run` публикует и запускает `feedback` через активный сервис. Для `--run --claude` нужен запущенный сервис с Claude Code (`--idempotency-key`, `--timeout`, `--state-dir`, `--json`) |
+| `kora install-agent claude\|codex\|pi` | Загрузка и проверка Claude Code `2.1.302`, Codex `0.179.0` или Pi `1.10.0` на Apple silicon (`--json`) |
+| `kora demo` | Просмотр без сети. `--run` запускает или использует действующий Personal и отправляет четыре сообщения. Порядок поиска — Codex, Claude Code, Pi. Можно явно указать `--claude`, `--codex PATH` или `--pi`. Клиент работающего сервиса должен совпадать с выбранным. Для нового запуска задайте `--idempotency-key`. |
 | `kora update` | Проверка GitHub Releases по запросу и подсказка по обновлению без изменения файлов (`--json`) |
 | `kora up` | Запуск локального сервиса или подключение к уже работающему (`--claude`, `--codex`, `--pi`, `--port`, `--state-dir`, `--json`) |
 | `kora down` | Остановка локального сервиса с сохранением БД и токенов (`--state-dir`, `--json`) |
@@ -112,6 +119,7 @@ sidebar: { label: "Справочник CLI" }
 | `kora schedule set\|show\|pause\|resume GRAPH` | Управление еженедельным расписанием (`--graph-version`, `--day`, `--time`, `--timezone`, `--param`) |
 | `kora webhook set\|show\|pause\|resume GRAPH TRIGGER_NAME` | Управление привязкой подписанного HTTPS-вебхука в персональном и командном режимах |
 | `kora eval compare GRAPH` | Сравнение сохранённых запусков двух версий по JSON со stdin |
+| `kora eval review RUN_ID` | Прочитать разбор запуска или передать [команду оценки](./compare.md) в JSON через stdin с `--action` |
 | `kora eval reports\|action GRAPH` | Просмотр (`--plan`) и действия по записанным командным оценкам |
 | `kora experiment show\|action GRAPH` | Просмотр (`--labels`) и действия в записанной очереди эксперимента |
 

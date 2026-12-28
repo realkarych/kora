@@ -51,6 +51,7 @@ from kora.runner.filesystem import FilesystemError
 from kora.standalone.personal_diagnostics import (
     ArtifactIssue,
     log_artifact_issue,
+    log_claude_login_required,
     projection_issue,
 )
 from kora.standalone.personal_exchange import (
@@ -112,7 +113,6 @@ class PersonalWorker:
         return cls.pi_turn if harness == "pi" else cls.turn
 
     def _unstarted(self, closure: PersonalClosure) -> None:
-        closure.reserve()
         closure.not_started(self.clock.now())
 
     async def _agent_attempt(
@@ -231,6 +231,7 @@ class PersonalWorker:
             history=claim.grant_history,
             attempt_id=attempt,
         )
+        await complete(asyncio.to_thread(closure.reserve))
         try:
             lease = await client.heartbeat_attempt(attempt, heartbeat)
         except ApiError as error:
@@ -239,7 +240,9 @@ class PersonalWorker:
                     self._close_unstarted, client, claim, payload, closure, error
                 )
             raise
-        if await retire_unstarted(client, claim, lease, self, self.clock):
+        if await retire_unstarted(
+            client, claim, lease, self, self.clock, reserved=closure
+        ):
             self.channel.retire(claim)
             return
         if lease.desired_state != "run" or lease.mode != "execute":
@@ -388,6 +391,13 @@ class PersonalWorker:
                 outcome = ErrorClass.HARNESS_ERROR
                 if self.stop.is_set():
                     reason = ExecutionFailureReason.WORKER_SHUTDOWN
+                elif harness == "claude" and failure.args in (
+                    ("claude_authentication_failed",),
+                    ("claude_login_required",),
+                ):
+                    if failure.args == ("claude_authentication_failed",):
+                        outcome = ErrorClass.CONFIG_ERROR
+                    log_claude_login_required(claim)
                 elif failure.args == ("server_failed",):
                     reason = ExecutionFailureReason.NONZERO_EXIT
             except PersonalResultError as failure:

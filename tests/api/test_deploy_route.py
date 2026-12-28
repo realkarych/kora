@@ -217,7 +217,7 @@ async def test_deploy_route_returns_document_findings(
         (json.dumps(body() | {"resources": [{}]}).encode(), None),
         (
             json.dumps(body(cast("JsonObject", {"graph": "not a document"}))).encode(),
-            None,
+            "API003",
         ),
         ("\udcff".encode("utf-8", "surrogateescape"), None),
         (

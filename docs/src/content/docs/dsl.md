@@ -85,15 +85,15 @@ Graph function names, `namespace`, node IDs, port names, and `@subgraph` names f
 
 ## Supported forms by deployment profile
 
-`kora compile` accepts every graph shape listed below. At deploy time, each target (personal Apple silicon macOS or team service) admits only the forms its runtime implements.
+`kora compile` checks the declaration statically. Run `kora preflight` against the target installation to check support. The Team column describes `kora worker --runtime local`. Docker has a separate single-agent profile.
 
 | Shape | Personal | Team | Example |
 | --- | --- | --- | --- |
-| [Agent with a registered project](./coding.md) | Yes | No | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
-| Single agent without a project | Claude Code, Codex or Pi | Codex or Pi without tools | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
-| General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Yes | No | [Multi-step tutorial](./graphs.md) |
-| Fixed `feedback_report` forms (rank, branch, two-agent compare) | Yes | No | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
-| Two-agent sequential chain | Yes | No | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
+| [Agent with a registered project](./coding.md) | Yes | Yes | [`local-coding`](https://github.com/realkarych/kora/blob/master/examples/local-coding/graph.py) |
+| Single agent without a project | Claude Code, Codex or Pi | Claude Code, Codex or Pi | [`feedback`](https://github.com/realkarych/kora/blob/master/examples/feedback/graph.py), [`support-topic`](https://github.com/realkarych/kora/blob/master/examples/support-topic/graph.py) |
+| General DAG (`agent`, `transform`, `branch`, `retry`, `@subgraph`) | Yes | Yes | [Multi-step tutorial](./graphs.md) |
+| Fixed `feedback_report` forms (rank, branch, two-agent compare) | Yes | Yes | [`weekly-report`](https://github.com/realkarych/kora/blob/master/examples/weekly-report/graph.py), [`match-request`](https://github.com/realkarych/kora/blob/master/examples/match-request/graph.py), [`compare-matches`](https://github.com/realkarych/kora/blob/master/examples/compare-matches/graph.py) |
+| Two-agent sequential chain | Yes | Yes | [`ci-triage`](https://github.com/realkarych/kora/blob/master/examples/ci-triage/graph.py) |
 | Two-step Inbox review (`node.human_input`) | No | Yes | [`review`](https://github.com/realkarych/kora/blob/master/examples/review/graph.py) |
 | Checked quote review (`node.check` + `node.human_input`) | No | Recorded Codex staging only | [`checked-review`](https://github.com/realkarych/kora/blob/master/examples/checked-review/graph.py) |
 | CLI approval chain (`approval(channel=ApprovalChannel.CLI)` + `check.after(prepare)`) | No | No on stock `serve-team` | [`walking-skeleton`](https://github.com/realkarych/kora/blob/master/examples/walking-skeleton/graph.py), [`live-claude-local-git`](https://github.com/realkarych/kora/blob/master/examples/live-claude-local-git/graph.py) |
@@ -119,6 +119,8 @@ Exit status `0` writes canonical IR JSON to stdout. Exit status `1` writes struc
 
 In a separate Python script, import `compile_graph` from `kora` and pass the graph file as a `Path`. It returns `CompiledGraph` on success or `CompileFindings` for graph errors. Both types come from `kora.graph`. If validation cannot finish, the function raises `CompileIncomplete` from `kora.errors`.
 
+For actual Python imports, [verify the SDK in that interpreter](./integrations.md). The CLI can compile a graph without installing `kora` in your editor’s environment.
+
 The emitted IR document uses fixed top-level paths.
 
 - `ir_version` is `"1.0"` and `meta.source_digest` holds the SHA-256 of the raw `.py` bytes.
@@ -138,8 +140,8 @@ Both `kora compile` and `kora deploy` return structured codes with line numbers 
 | --- | --- | --- |
 | `DSL002` | Duplicate node ID in fixed or approval forms | Give every node a unique lowercase ID |
 | `DSL003` | Invalid input, port, path, retry policy, subgraph connection, or cycle | Check `inputs=[Input("data", PARAMS)]` or `Input("draft", first.summary)` and remove cycles |
-| `DSL011` | Unsupported keyword argument on a node or decorator | Compare spelling with the diagnostic hint and remove `retry` from fixed `feedback_report` |
-| `DSL016` | Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Check imports, use `BaseModel` for compact schemas, remove escapes, or fix unsupported model types |
+| `DSL011` | Unsupported keyword argument on a node | Compare spelling with the diagnostic hint and remove `retry` from fixed `feedback_report` |
+| `DSL016` | Unknown graph decorator keyword.  Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Check imports, use `BaseModel` for compact schemas, remove escapes, or fix unsupported model types |
 | `IR018` | Agent `harness` does not match the target service | Set every agent's `harness` to `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI` to match the running service |
 | `IR022` | Invalid inline JSON Schema or unresolved `$ref` | Fix schema keywords and keep references local |
 | `IR028` | Deployment profile mismatch, type incompatibility, or policy refusal | Remove tool policies on personal agents, restrict `feedback_report` topics, or match the service profile |

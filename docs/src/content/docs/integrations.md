@@ -37,7 +37,15 @@ Health checks at `/healthz` and signed deliveries at `/api/v1/hooks/...` accept 
 
 ## Use the async Python client
 
-Install the Python SDK in a Python 3.11 or newer project with `uv add kora-ai` or use `pip install kora-ai` in an active virtual environment. Select the same interpreter in your IDE. The Homebrew and APT CLI bundles use their own Python.
+`kora compile` parses graph declarations statically. The Homebrew and APT CLI bundles use their own Python. Adding the CLI to `PATH` does not install the SDK into your system Python.
+
+For `import kora`, install the official Python SDK in your Python 3.11 or newer project with `uv add kora-ai` or run `pip install kora-ai` in an active virtual environment. Select the same interpreter in your IDE.
+
+If you [installed Kora from source](./install.md), you can check all four public root exports with that installation’s interpreter. A successful import prints nothing.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -c 'from kora import Client, Graph, KoraClient, compile_graph'
+```
 
 `kora.Client` is an alias for the asynchronous `KoraClient`. The example uses `uv run python`. With pip, use `python` in the activated environment instead. Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
 
@@ -86,7 +94,9 @@ When you finish these HTTP and Python calls in this terminal, run `unset KORA_UR
 
 ## Connect stdio MCP servers
 
-`scripts/install_personal.sh` installs `kora[mcp]` automatically, and release packages include MCP on Apple silicon macOS and Linux (MCP is unavailable on Intel macOS packages because the locked `cryptography` wheel is not built for that target). Configure your local MCP host to launch Kora's two stdio servers using the absolute executable path from your installation (the source-install path is shown below), setting `KORA_URL` and `KORA_MCP_TOKEN` (from `$HOME/.local/share/kora/personal/credentials`) in each server's environment.
+`scripts/install_personal.sh` installs `kora[mcp]` automatically, and release packages include MCP on Apple silicon macOS and Linux (MCP is unavailable on Intel macOS packages because the locked `cryptography` wheel is not built for that target). Configure your local MCP host to launch Kora's two stdio servers using the absolute executable path from your installation (the source-install path is shown below).
+
+Set `KORA_URL` to the `url` from `kora setup --json`. Read only `KORA_MCP_TOKEN` from the matching profile’s `credentials` file and pass it to each server privately.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/kora" mcp --server authoring

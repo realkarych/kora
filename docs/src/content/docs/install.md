@@ -38,10 +38,10 @@ kora demo
 </div>
 </div>
 
-The first few lines should look like this for [v0.1.0](https://github.com/realkarych/kora/releases/tag/v0.1.0).
+The first few lines should look like this for [v0.1.2](https://github.com/realkarych/kora/releases/tag/v0.1.2).
 
 ```text
-kora 0.1.0
+kora 0.1.2
 Feedback preview. No deployment or agent run.
   M1  My parcel is missing.
   M2  I was charged twice.
@@ -104,6 +104,8 @@ By default, `kora setup` starts or reuses a private service on a free port. For 
 
 Use trusted executables, including symlinks and wrappers. Select a path with `--codex PATH`, `--claude PATH`, `--pi PATH` or the corresponding `KORA_PERSONAL_CODEX`, `KORA_PERSONAL_CLAUDE` or `KORA_PERSONAL_PI` variable. Personal execution accepts compatible CLI versions and uses your default model unless the graph specifies one.
 
+The pins used by `install-agent` identify the downloads it verifies. [Team workers](./team-setup.md) require pinned executables and separate provider credentials.
+
 The following optional download is for Apple silicon. Sign in separately and repeat `kora setup` and `kora doctor --personal`.
 
 ```sh frame="none"
@@ -124,7 +126,7 @@ kora open
 
 Expect `delivery` for `M1` and `M4`, and `billing` for `M2` and `M3`. Leave the service running and continue to [Your first graph](./first-graph.md), or stop it with `kora down` (which keeps your database and credentials).
 
-Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`. Newer builds also use this directory for `preflight` if it appears in `kora --help`.
+Leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, and `KORA_MCP_TOKEN` unset in personal mode. The default directory `$HOME/.local/share/kora/personal` works automatically with `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `result`, `open`, and `doctor --personal`.
 
 Export `KORA_STATE_DIR="$HOME/.local/share/kora/personal"` for other commands such as `kora events`, `kora trace`, or `kora cost`.
 

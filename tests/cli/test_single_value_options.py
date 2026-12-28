@@ -170,3 +170,61 @@ async def test_ambiguous_replay_never_reaches_the_service() -> None:
         )
         assert b"original-key" not in result.stdout
         assert b"other-key" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["session", "--json", "--json"],
+        ["plugins", "list", "--json", "--json"],
+        ["eval", "review", "--json", "--json"],
+        ["run", "graph.py", "--private-value", "--json"],
+        ["runs", "--json", "--limit"],
+        ["result", "--json"],
+        ["--", "result", "--json"],
+        ["launchable-graphs", "--topology", "--json"],
+    ],
+)
+def test_usage_errors_are_machine_readable(
+    args: list[str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    environment: dict[str, str] = {}
+
+    code = main(args, environment)
+    output = capfd.readouterr()
+
+    assert code == 2
+    assert json.loads(output.out)["error"]["code"] == "API003"
+    assert "private-value" not in output.out + output.err
+    assert "Usage:" not in output.err
+
+
+@pytest.mark.parametrize("formats", [("json", "yaml"), ("yaml", "json")])
+def test_compile_rejects_repeated_format(
+    formats: tuple[str, str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    first, second = formats
+    args = ["compile", "missing.py", "--format", first, f"--format={second}"]
+
+    code = main(args, {})
+    output = capfd.readouterr()
+
+    assert code == 2
+    assert "--format" in output.err
+    assert output.out == ""
+
+
+@pytest.mark.parametrize(
+    "args", [["--version", "--version"], ["eval", "--help", "--help"]]
+)
+def test_duplicate_eager_options_are_rejected(
+    args: list[str], capfd: pytest.CaptureFixture[str]
+) -> None:
+    environment: dict[str, str] = {}
+
+    code = main(args, environment)
+    output = capfd.readouterr()
+
+    assert code == 2
+    assert "Duplicate" in output.err
+    assert output.out == ""

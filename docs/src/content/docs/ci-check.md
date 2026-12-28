@@ -17,3 +17,11 @@ Save a disputed case along with its expected action. In the [recorded comparison
 ## Back to checkout
 
 The failed assertion gives you a place to look. Repeat the same test with different order update times. If you see both a pass and the same `pending` failure on unchanged code, [compare two fixes](./ci-improve.md). Otherwise, stop and keep the evidence.
+
+## Repeat the check offline
+
+[Download the lesson files](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). From the extracted root with the [development environment](https://github.com/realkarych/kora/blob/v0.1.2/design/verification.md#local-checks) prepared, use the recorded inputs. Compare the results for all three jobs. The total stays at one pass out of three.
+
+```sh
+uv run --offline --no-sync python -I -B examples/ci-decision/compare.py
+```

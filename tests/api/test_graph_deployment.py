@@ -190,11 +190,36 @@ async def test_deployment_preparation_refuses_before_preparing(
     assert outcomes[:2] == [DeploymentRefusal.SELECTORS, DeploymentRefusal.SELECTORS]
     assert isinstance(outcomes[2], DeploymentFindings)
     assert [error.code for error in outcomes[2].diagnostics.errors] == ["IR018"]
-    assert outcomes[3:] == [
-        DeploymentRefusal.DOCUMENT,
+    assert isinstance(outcomes[3], DeploymentFindings)
+    assert outcomes[3].diagnostics.errors[0].path == ("graph",)
+    assert outcomes[4:] == [
         DeploymentRefusal.TOO_LARGE,
         DeploymentRefusal.INCOMPLETE,
     ]
+
+
+@pytest.mark.asyncio
+async def test_invalid_tool_policy_preserves_node_and_field(
+    evaluator: Evaluator,
+) -> None:
+    ir = skeleton_ir()
+    nodes_of(ir)["agent"]["config"]["tool_policy"] = "private-value"
+
+    outcome = await prepare_graph_deployment(
+        ir,
+        SELECTORS,
+        SELECTION,
+        DEFAULT_POLICY,
+        evaluator,
+        parameter_binding=parameter_binding(),
+        binding=publication_binding(),
+    )
+
+    assert isinstance(outcome, DeploymentFindings)
+    finding = outcome.diagnostics.errors[0]
+    assert finding.path == ("graph", "nodes", "agent", "config", "tool_policy")
+    assert "allow or deny" in finding.message
+    assert "private-value" not in finding.message
 
 
 @pytest.mark.asyncio

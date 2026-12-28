@@ -37,7 +37,15 @@ printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
 
 ## Асинхронный Python-клиент
 
-Установите Python SDK в проект с Python 3.11 или новее командой `uv add kora-ai` или `pip install kora-ai` в активном виртуальном окружении. Выберите этот же интерпретатор в IDE. CLI из Homebrew или APT использует собственный Python.
+`kora compile` разбирает объявления графа статически. CLI из Homebrew или APT использует собственный Python. Добавление CLI в `PATH` не устанавливает SDK в системный Python.
+
+Чтобы работал `import kora`, установите официальный Python SDK в проект с Python 3.11 или новее командой `uv add kora-ai` или выполните `pip install kora-ai` в активном виртуальном окружении. Выберите этот же интерпретатор в IDE.
+
+Если вы [установили Kora из исходников](./install.md), проверьте все четыре публичных имени корневого модуля интерпретатором этой установки. Успешная проверка ничего не выводит.
+
+```sh
+"$HOME/.local/share/kora/app/bin/python" -c 'from kora import Client, Graph, KoraClient, compile_graph'
+```
 
 Имя `kora.Client` указывает на асинхронный класс `KoraClient`. Ниже используется `uv run python`. Если вы установили SDK через pip, замените эту команду на `python` в активном окружении. Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
 
@@ -86,7 +94,9 @@ PY
 
 ## Локальные stdio MCP-серверы
 
-Скрипт `scripts/install_personal.sh` ставит `kora[mcp]` сразу, а релизные пакеты включают MCP на Apple silicon macOS и Linux (на Intel macOS пакет собирается без MCP, так как для этой архитектуры нет закреплённого `cryptography`). Настройте свой MCP-хост на запуск двух stdio-команд по абсолютному пути вашей установки (ниже показан путь сборки из исходников), передав в окружение только `KORA_URL` и `KORA_MCP_TOKEN` из `$HOME/.local/share/kora/personal/credentials`.
+Скрипт `scripts/install_personal.sh` ставит `kora[mcp]` сразу, а релизные пакеты включают MCP на Apple silicon macOS и Linux (на Intel macOS пакет собирается без MCP, так как для этой архитектуры нет закреплённого `cryptography`). Настройте свой MCP-хост на запуск двух stdio-команд по абсолютному пути вашей установки (ниже показан путь сборки из исходников).
+
+Возьмите `KORA_URL` из поля `url` команды `kora setup --json`. Из файла `credentials` того же профиля возьмите только `KORA_MCP_TOKEN` и передайте его каждому серверу через защищённое окружение.
 
 ```sh
 "$HOME/.local/share/kora/app/bin/kora" mcp --server authoring

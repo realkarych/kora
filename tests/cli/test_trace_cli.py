@@ -258,3 +258,31 @@ async def test_embedded_trace_uses_the_supplied_environment(
     assert paths == [f"GET {PATH}?view=outline HTTP/1.1"]
     assert output.err == ""
     assert json.loads(output.out) == OUTLINE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_attempt", [True, False])
+async def test_trace_explains_a_failed_branch_without_an_attempt(
+    has_attempt: bool,
+) -> None:
+    history = events(("run.failed", None), ("node.failed", None))
+    rows = history["items"]
+    assert isinstance(rows, list)
+    assert isinstance(rows[1], dict)
+    rows[1].update(node_path="choose", reason="cel_bound_exceeded")
+    body: JsonObject = {**OUTLINE, "status": "succeeded", "error_class": None}
+    if has_attempt:
+        earlier = events(("attempt.succeeded", ATTEMPT))["items"]
+        assert isinstance(earlier, list)
+        rows.extend(earlier)
+
+    async with trace_peer(history, body) as (url, paths):
+        result = await kora(COMMAND, environment(url))
+
+    text = (result.stdout + result.stderr).decode()
+    assert result.code == (0 if has_attempt else 1)
+    assert len(paths) == (2 if has_attempt else 1)
+    assert "Run status: failed" in text
+    assert "choose failed without an attempt" in text
+    assert "cel_bound_exceeded" in text
+    assert ("Attempt status: succeeded" in text) is has_attempt

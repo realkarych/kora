@@ -139,6 +139,12 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
     return OutputCandidate(source="structured_output", value=value)
 
 
+def _login_required(value: JsonValue) -> bool:
+    return isinstance(value, str) and value.strip().casefold().startswith(
+        ("not logged in", "please run /login")
+    )
+
+
 class _Stream:
     def __init__(
         self,
@@ -158,6 +164,7 @@ class _Stream:
         self.pending: set[str] = set()
         self.messages: set[str] = set()
         self.awaiting_api_error = False
+        self.login_required = False
         self.totals: dict[TokenField, int] = {}
         self.known = FINAL_FIELDS
 
@@ -213,7 +220,12 @@ class _Stream:
         role = event["type"]
         _require(message.get("role") == role)
         synthetic = role == "assistant" and message.get("model") == "<synthetic>"
-        if role == "assistant" and not synthetic:
+        authentication = (
+            not self.team
+            and role == "assistant"
+            and event.get("error") in ("authentication_failed", "authentication_error")
+        )
+        if role == "assistant" and not (synthetic or authentication):
             model = require_identifier(message.get("model"))
             _require((not self.team or model == MODEL) and event.get("error") is None)
             identity = require_identifier(message.get("id"))
@@ -238,13 +250,16 @@ class _Stream:
         blocks = message.get("content")
         if not isinstance(blocks, list) or not blocks:
             raise PersonalTurnError(_INVALID)
-        if synthetic:
+        if synthetic or authentication:
             _require(not self.pending)
+            self.login_required = authentication
             for item in blocks:
                 block = _object(item)
                 _require(
                     block.get("type") == "text" and isinstance(block.get("text"), str)
                 )
+                if _login_required(block.get("text")):
+                    self.login_required = True
             self.awaiting_api_error = True
             return
         for item in blocks:
@@ -271,8 +286,18 @@ class _Stream:
                 _require(kind in ("thinking", "redacted_thinking", "text"))
 
     def result(self, event: JsonObject, schema: JsonObject) -> SessionResult:
+        status = event.get("api_error_status")
+        if (
+            not self.team
+            and event.get("is_error") is True
+            and (
+                self.login_required
+                or (type(status) is int and status == 401)
+                or _login_required(event.get("result"))
+            )
+        ):
+            raise PersonalTurnError("claude_authentication_failed")
         if self.awaiting_api_error:
-            status = event.get("api_error_status")
             _require(
                 event.get("is_error") is True
                 and (
@@ -369,6 +394,14 @@ async def read_claude_turn(
             line = await reader.readline()
             remaining -= len(line)
             _require(remaining >= 0 and line.endswith(b"\n"))
+            if (
+                not team
+                and stream.session is None
+                and len(line) <= 4096
+                and _login_required(line.decode("utf-8", errors="replace"))
+            ):
+                _require(await reader.read(1) == b"")
+                raise PersonalTurnError("claude_authentication_failed")
             event = _object(decode_json(line, max_bytes=FRAME_BYTES))
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "ui_invalidate":
@@ -381,9 +414,11 @@ async def read_claude_turn(
             )
             _require(not stream.awaiting_api_error or kind == "result")
             if kind == "result":
-                if not stream.awaiting_api_error:
-                    observe_stdout(line)
                 _require(await reader.read(1) == b"")
+                if not stream.awaiting_api_error and (
+                    team or event.get("is_error") is False
+                ):
+                    observe_stdout(line)
                 return stream.result(event, output_schema)
             if kind in ("assistant", "user"):
                 stream.message(event)

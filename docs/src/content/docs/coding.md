@@ -30,6 +30,16 @@ To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent
 
 For a trusted checkout, set `export KORA_REPOSITORIES="$PWD"` at its root before setup. Separate multiple paths with `:` or `,`. Kora uses the directory name as the project, pins HEAD at service startup and puts worktrees in `~/.local/share/kora/worktrees/<project>`. This form leaves MCP off. Use JSON as shown below to choose an alias, a different commit or MCP access.
 
+For the simple path, run this in the checkout. Use the printed directory name instead of `app` for `repo` and the full commit for `rev`. Skip the JSON assignment below and start the service with `kora setup` after stopping any previous instance. Worktrees and patches live outside `KORA_STATE_DIR`.
+
+```sh
+project="$(git rev-parse --show-toplevel)" &&
+  cd "$project" &&
+  export KORA_REPOSITORIES="$project" &&
+  basename "$project" &&
+  git rev-parse HEAD
+```
+
 Run the following from the root of your trusted Git checkout with a working `/usr/bin/git` and Python 3. Leave `KORA_URL` and `KORA_TOKEN` unset. This example uses a separate personal state directory. If a service already uses that directory, stop it with `kora down` with the same `KORA_STATE_DIR` before changing settings. For Claude Code or Pi, replace `kora up --port 0` with `kora up --claude --port 0` or `kora up --pi --port 0`.
 
 For the JSON example, use real directories for the checkout and `~/src/worktrees/<checkout-name>`. Symlinks in either path and worktree locations inside the source checkout prevent startup. Kora creates missing worktree directories when the step starts.
@@ -100,7 +110,7 @@ mcp=True,
 - **Web.** Claude Code and Codex support native web search. All three clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
 - **MCP.** For Team, use the project permissions above. In Personal, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
   - Claude Code loads servers only from `~/.claude/mcp.json`. When a registered project allows MCP, Kora checks this file at startup. Use a regular file you own with no other hard links. Both `0600` and `0644` work. Protect any secrets with `0600`. See [`claude_mcp`](./troubleshoot.md) for startup failures.
-  - Codex uses enabled user servers.
+  - Codex uses its enabled user servers. Configure them in Codex. Kora requires no separate `mcp.json` for Codex.
   - Pi uses your `~/.pi/agent/mcp.json` if present. Both `0600` and `0644` work. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.
 
 ## Run and review

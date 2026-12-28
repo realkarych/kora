@@ -12,7 +12,7 @@ For API commands, Kora resolves the target in this order.
 
 1. If `KORA_URL` or `KORA_TOKEN` is set in the environment, Kora requires both variables and ignores `KORA_STATE_DIR` and the default directory. Even one blank value disables personal fallback and exits with code `78`.
 2. With neither `KORA_URL` nor `KORA_TOKEN`, `--state-dir` or `KORA_STATE_DIR` selects an existing personal profile and defaults the namespace to `default`.
-3. With no URL, token, or explicit profile, `deploy`, `runs`, `result`, and `open` auto-discover `$HOME/.local/share/kora/personal` only when `KORA_CA_BUNDLE` and `KORA_MCP_TOKEN` are unset and the namespace is unset or `default`. `kora run PATH` still defaults to that personal directory even if only `KORA_CA_BUNDLE` or `KORA_MCP_TOKEN` is set.
+3. With no URL, token, or explicit profile, `deploy`, `preflight`, `runs`, `result`, and `open` auto-discover `$HOME/.local/share/kora/personal` only when `KORA_CA_BUNDLE` and `KORA_MCP_TOKEN` are unset and the namespace is unset or `default`. `kora run PATH` still defaults to that personal directory even if only `KORA_CA_BUNDLE` or `KORA_MCP_TOKEN` is set.
 
 Local lifecycle commands have separate rules. `kora up` and `kora down` manage a local directory only, and `kora demo` without `--run` runs offline. `kora setup` and `kora demo --run` refuse any of `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE`, or `KORA_MCP_TOKEN` or a non-`default` namespace with exit code `78`. `kora doctor --personal` reports a failed service check and exits `1` in that case.
 
@@ -28,7 +28,7 @@ Export `KORA_STATE_DIR` once per shell before running other read or management c
 export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
 ```
 
-Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `run`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Commands without `--state-dir` (such as `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook`, and `eval compare`) require `KORA_STATE_DIR` or `KORA_URL` with `KORA_TOKEN`.
+Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `run`, `preflight`, `deploy`, `runs`, `set-default`, `launchable-graphs`, `trigger`, `events`, `trace`, `result`, `open`, and `doctor --personal`. Commands without `--state-dir` (such as `cost`, `inputs`, `artifacts`, `artifact`, `lineage`, `actions`, `cancel`, `session`, `schedule`, `webhook`, and `eval compare`) require `KORA_STATE_DIR` or `KORA_URL` with `KORA_TOKEN`.
 
 ## Separate state directories and ports
 
@@ -41,6 +41,8 @@ Commands that accept `--state-dir` directly are `setup`, `up`, `down`, `demo`, `
 | Pi | `kora up --pi` | `--pi PATH` or `KORA_PERSONAL_PI` | `$HOME/.local/share/kora/pi/1.10.0/pi` |
 
 An explicit path takes priority over discovery. Executable symlinks and wrappers work. Search order is Codex, Claude Code and Pi. For example, if `claude` is on `PATH`, `export KORA_PERSONAL_CLAUDE="$(command -v claude)"` selects that specific binary. Unset the variable before selecting another harness.
+
+These discovery rules apply to Personal. A [Team local worker](./team-setup.md) verifies pinned binaries when preparing an agent attempt.
 
 To run different harnesses side by side, or to keep test runs out of your main history, give the second service its own `--state-dir` and `--port`.
 

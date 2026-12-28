@@ -111,7 +111,8 @@ def build_admin_app(
     ) -> None:
         from pydantic import ValidationError
 
-        from kora.cli.graphs import EXIT_USAGE, report
+        from kora.cli.graphs import report
+        from kora.cli.output import invalid_argument
         from kora.client.settings import CLI_CREDENTIAL_VARIABLE, read_client_settings
         from kora.models.team_admin import (
             AdminAccountCommand,
@@ -123,8 +124,7 @@ def build_admin_app(
             try:
                 command = build()
             except ValidationError:
-                typer.echo("kora: invalid admin arguments", err=True)
-                raise typer.Exit(EXIT_USAGE) from None
+                invalid_argument("invalid admin arguments", as_json)
             settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
             async with settings.client(diagnostics) as client:
                 if isinstance(command, AdminMembersCommand):

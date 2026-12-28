@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import os
+import pwd
 import stat
 from collections.abc import Awaitable, Callable
 from functools import partial
@@ -92,6 +93,11 @@ def claude_launch(
         "CLAUDE_CODE_MAX_RETRIES": "0",
         "DISABLE_AUTOUPDATER": "1",
     }
+    if not team:
+        try:
+            environment["USER"] = pwd.getpwuid(os.getuid()).pw_name
+        except KeyError:
+            raise PersonalTurnError("claude_login_required") from None
     return ProcessLaunch(
         executable=str(executable),
         argv=(
