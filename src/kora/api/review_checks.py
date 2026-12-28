@@ -20,7 +20,7 @@ from kora.engine.run_input_values import decode_run_input_value
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.run_result import RunResult
-from kora.models.run_review import Check, Reason
+from kora.models.run_review import Check, Reason, ReviewInputError
 from kora.protocols.eval_cases import Behavior
 
 CHECKOUT_INPUT: JsonObject = {
@@ -53,6 +53,12 @@ class Fixture:
 
 async def fixture(reader: AsyncConnection, ns: str, item: ReviewSource) -> Fixture:
     graph = item.graph
+    if graph.name not in ("ci_decision", "flaky_test"):
+        raise ReviewInputError(
+            ("graph",),
+            "Review requires a ci_decision run or the recorded flaky_test "
+            "example. Check can_review first.",
+        )
     data = await read_params_preview(
         reader,
         RunInputBinding(ns, graph.graph_id, graph.version_id, item.id),
@@ -60,14 +66,25 @@ async def fixture(reader: AsyncConnection, ns: str, item: ReviewSource) -> Fixtu
         16384,
     )
     if data is None:
-        raise ValueError("unavailable input")
+        raise ReviewInputError(
+            ("graph", "params"), "Review requires available run inputs within 16 KiB."
+        )
     params = decode_run_input_value(data, max_bytes=16384)
     digest = sha256(data).hexdigest()
     if graph.name == "ci_decision":
-        return Fixture("ci_decision", digest, CiObservation.model_validate(params))
-    if graph.name == "flaky_test" and params == CHECKOUT_INPUT:
-        return Fixture("flaky_test", digest, None)
-    raise ValueError("unsupported fixture")
+        try:
+            observation = CiObservation.model_validate(params)
+        except ValidationError:
+            raise ReviewInputError(
+                ("graph", "params"),
+                "Review requires a ci_decision run with compatible CI inputs.",
+            ) from None
+        return Fixture("ci_decision", digest, observation)
+    if params != CHECKOUT_INPUT:
+        raise ReviewInputError(
+            ("graph", "params"), "Review requires the recorded flaky_test inputs."
+        )
+    return Fixture("flaky_test", digest, None)
 
 
 @dataclass(frozen=True)
@@ -100,7 +117,11 @@ def check(
     if (sample.ci and expected not in CI_ACTIONS) or (
         not sample.ci and expected != "change"
     ):
-        raise ValueError("invalid reference")
+        raise ReviewInputError(
+            ("operation", "expected"),
+            "Expected inspect_test, inspect_runner or get_upstream_log "
+            "for ci_decision, or change for flaky_test.",
+        )
     if not plain and result is None:
         return Checked(
             "fail" if failed else "incomplete",

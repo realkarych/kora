@@ -11,7 +11,9 @@ from starlette.responses import Response
 
 from kora.api.authentication import authenticate_route
 from kora.api.console_routes import ConsoleRoutes
+from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.responses import error_response
 from kora.api.review_checks import check, evidence_digest, fixture
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge
@@ -36,6 +38,7 @@ from kora.db.retention import RetentionSnapshotError
 from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.eval_benchmark import Trial, compare
+from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.launchable_graphs import GraphName
@@ -52,9 +55,11 @@ from kora.models.run_review import (
     Matrix,
     ReviewCommand,
     ReviewEntry,
+    ReviewInputError,
     ReviewReceipt,
     RunReview,
     Stop,
+    review_size_error,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
 from kora.protocols.authentication import Authenticator, Principal
@@ -75,6 +80,16 @@ FINISHED = CATALOG.register(
         },
     )
 )
+
+
+def _invalid_review(error: ReviewInputError) -> Response:
+    return error_response(
+        deployment_validation_error(
+            DiagnosticCollection((error.finding,), (), 0, 0),
+            request_id=current_exchange().request_id,
+        ),
+        method="POST",
+    )
 
 
 class SessionRefused(Exception):
@@ -578,6 +593,9 @@ class ReviewRoutes:
             partial(self.handle, ns, run, request, data),
             max_body=REVIEW_BYTES if request.method == "POST" else 0,
             capture=data,
+            oversized=(lambda: _invalid_review(review_size_error()))
+            if request.method == "POST"
+            else None,
         )
 
     async def handle(
@@ -594,6 +612,8 @@ class ReviewRoutes:
         try:
             async with asyncio.timeout_at(deadline):
                 if not await body:
+                    if request.method == "POST":
+                        return _invalid_review(review_size_error()), 0
                     return refusal(Code.VALIDATION), 0
                 content: bytes | None = None
                 deadline_at = None
@@ -659,6 +679,8 @@ class ReviewRoutes:
                 if content is None or len(content) > HISTORY_BYTES:
                     raise Refused()
                 return Response(content, media_type="application/json"), 1
+        except ReviewInputError as error:
+            return _invalid_review(error), 0
         except SessionRefused as error:
             return error.response, 0
         except Refused as error:

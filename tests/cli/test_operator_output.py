@@ -802,11 +802,14 @@ def test_experiment_without_profile_directs_reviewer_to_recorded_team(
     output = capsys.readouterr()
 
     assert code == 78
-    assert output.out == ""
-    assert "recorded team installation" in output.err
-    assert "KORA_URL" in output.err
-    assert "KORA_TOKEN" in output.err
-    assert "kora up" not in output.err
+    assert output.err == ""
+    error = json.loads(output.out)["error"]
+    assert error["code"] == "API003"
+    message = error["message"]
+    assert "recorded team installation" in message
+    assert "KORA_URL" in message
+    assert "KORA_TOKEN" in message
+    assert "kora up" not in message
 
 
 def test_compile_usage_requires_source_and_retains_structured_refusal(

@@ -81,9 +81,7 @@ def schedule_command(
                 if value is None
             ]
             if missing:
-                invalid_argument(
-                    f"schedule set requires {', '.join(missing)}", as_json=False
-                )
+                invalid_argument(f"schedule set requires {', '.join(missing)}", as_json)
         try:
             command = ScheduleCommand.model_validate(
                 {

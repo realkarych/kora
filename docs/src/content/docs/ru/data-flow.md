@@ -75,7 +75,7 @@ branch(
 | Сравнение и логика | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, `in`, тернарный `a ? b : c`, `has(inputs.x.field)` |
 | Арифметика и доступ | `+`, `-`, `*`, `/`, `%`, `.field`, `[index]` |
 | Строки и регулярные выражения | `s.contains(sub)`, `s.startsWith(pre)`, `s.endsWith(suf)`, `s.matches(re)` |
-| Коллекции и макросы | `size(x)` или `x.size()`, `all`, `exists`, `exists_one`, `map`, `filter` |
+| Коллекции и макросы | `size(x)` или `x.size()` для коллекций (для `str` ошибка `IR011`), `all`, `exists`, `exists_one`, `map`, `filter` |
 | Преобразования типов | `int`, `uint`, `double`, `string`, `bytes`, `duration`, `timestamp` |
 
 Перед вычислением Kora проецирует только те данные, которые читает выражение, в жестких лимитах. Превышение любого предела завершает ветвление ошибкой `cel_bound_exceeded` еще до выбора цели, а последующие ветки получают статус `upstream_failed`.

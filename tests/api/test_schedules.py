@@ -90,13 +90,18 @@ async def test_schedule_help_lists_required_set_options() -> None:
 async def test_schedule_set_names_only_missing_options(
     options: list[str], missing: str
 ) -> None:
-    arguments = ["schedule", "set", PRIVATE, "--json", *options]
+    arguments = ["schedule", "set", PRIVATE, *options]
 
     result = await kora(arguments, {})
+    machine = await kora([*arguments, "--json"], {})
 
-    assert result.code == 2
-    assert result.stdout == b""
+    assert result.code == machine.code == 2
+    assert result.stdout == machine.stderr == b""
     assert result.stderr == f"kora: schedule set requires {missing}\n".encode()
+    error = json.loads(machine.stdout)["error"]
+    assert error["code"] == "API003"
+    assert error["message"] == f"schedule set requires {missing}"
+    assert PRIVATE.encode() not in machine.stdout
 
 
 @pytest.mark.asyncio

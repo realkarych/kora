@@ -102,7 +102,7 @@ A completed assessment returns HTTP 200 and the digest of the submitted IR. Read
 - `operator` reports the caller's start permission. The graph account can be `enabled`, `unavailable`, `requires_publication` for a new team graph or `not_required` outside Team.
 - `executor` describes current evidence. A configured worker can be inactive, unavailable or registered only. A recorded worker proves only the recorded path. Personal execution remains unverified. No result attests to provider access, capacity or successful execution.
 
-The CLI exits zero when it obtains a report, including an incompatible one. The [client checks](../tests/api/test_preflight_clients.py) compare the HTTP, CLI and MCP reports and verify the returned IR digest. No version, default, run, permission or worker reservation changes. The service still authorizes publication and start independently, applies graph protection, checks actual inputs and rechecks execution eligibility.
+The CLI prints the report in either output mode and exits 0 when `installation.valid` is true or 1 when it is false. The [client checks](../tests/api/test_preflight_clients.py) compare the HTTP, CLI and MCP reports and verify the returned IR digest. No version, default, run, permission or worker reservation changes. The service still authorizes publication and start independently, applies graph protection, checks actual inputs and rechecks execution eligibility.
 
 ### Publish a graph from Git
 
@@ -206,7 +206,7 @@ Verify `unprotected` and a higher revision before removing the setting. Deactiva
 
 ### Review one run and compare recordings
 
-[Run review](run-review.md) exposes GET and POST on `/api/v1/namespaces/{ns}/runs/{run}/review` through HTTP, Console, `kora eval review` and `kora_run_review`. Reading timing and costs is independent of initiating an assessment. Recorded comparisons do not stage or start a candidate.
+[Run review](run-review.md) exposes GET and POST on `/api/v1/namespaces/{ns}/runs/{run}/review` through HTTP, Console, `kora eval review` and `kora_run_review`. Reading timing and costs is independent of initiating an assessment. Recorded comparisons do not stage or start a candidate. For `API003`, inspect `error.details.errors[].path` and `message` for the malformed field, the 64 KiB request limit or an incompatible graph. Local command validation reports the field in `error.location` and `error.details.field_path`.
 
 ### Evaluate a recorded team candidate
 
@@ -355,7 +355,7 @@ kora schedule resume weekly_report
 
 Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_schedule` takes `namespace`, `graph` and `action`. For `set`, pass `graph_version`, `day` (`mon` through `sun`), `time` (24-hour `HH:MM`), `timezone` (IANA name) and optional `params` (defaults to `{}`). All four operations require a user bearer credential. See [schedule permissions](trust.md#schedule-permissions).
 
-If `kora schedule set` lacks required options, it lists the missing flags on stderr and exits with status 2, even with `--json`. With all four options present, `--json` reports an invalid value as `API003` on stdout without echoing the value.
+If `kora schedule set` lacks required options, it exits with status 2 and lists the missing flags on stderr or in the JSON error on stdout with `--json`. With all four options present, `--json` reports an invalid value as `API003` on stdout without echoing the value.
 
 | Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | Effect |
 | --- | --- | --- |
@@ -448,7 +448,7 @@ The Python client and operating MCP check run and artifact IDs locally. A client
 
 Before reading client settings, the CLI validates run and artifact IDs used in API paths. A run ID must be `run_` followed by a 26-character uppercase ULID. An artifact ID must contain 1–255 ASCII letters, digits, underscores or hyphens. For an invalid ID, the CLI exits with status 2 and explains the field requirements without printing the supplied value. With `--json`, it returns `API003` with `field_path`, `rule` and `expected` in `details`.
 
-Repeating a single-value run filter or `--idempotency-key` is ambiguous. The CLI rejects it before sending a request (`API003`, `unsupported_option`). Use a separate `--param` for each input.
+Repeating any single-value option is ambiguous. The CLI rejects it before sending a request (`API003`, `unsupported_option`). Use a separate `--param` for each input. With `--json`, usage and configuration failures return a client error on stdout and exit 2 and 78 respectively.
 
 The CLI exits with status 2 for malformed `kora runs` filters and for malformed cursors on `cancel --preview`, `inbox` and `bound-inbox`. It checks these before connecting. For `launchable-graphs`, `session`, `events`, `actions`, `artifacts` and `lineage`, the API validates pagination. When the API rejects a page request with HTTP 422, the CLI exits with status 1 and preserves the `API003` response with `--json`.
 
@@ -482,7 +482,7 @@ The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResu
 
 ### Inspect an attempt trace
 
-Start with `kora trace run_ID`. The CLI follows event pages newest first and selects the latest failed attempt. For a successful run or a history without a failed attempt it uses the latest recorded attempt. If no attempt exists yet, check `kora events run_ID`. Use an explicit `att_` ID to inspect a particular retry or subgraph round. The SDK and MCP always require this ID.
+Start with `kora trace run_ID`. The CLI follows event pages newest first and selects the latest failed attempt. For a successful run or a history without a failed attempt it uses the latest recorded attempt. The automatic text view separates the terminal run status from the selected attempt status and names any failed node without an attempt found during selection. The JSON view preserves the attempt response. If no attempt exists yet, check `kora events run_ID`. Use an explicit `att_` ID to inspect a particular retry or subgraph round. The SDK and MCP always require this ID.
 
 | Interface | Request |
 | --- | --- |

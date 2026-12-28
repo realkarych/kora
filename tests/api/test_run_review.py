@@ -1005,3 +1005,67 @@ async def test_console_review_recheck_preserves_authority_error(
     assert result.json()["error"]["code"] == code
     assert result.headers["cache-control"] == "no-store"
     assert stored is None
+
+
+@pytest.mark.asyncio
+async def test_review_rejection_distinguishes_structure_size_and_graph(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    async with database.transaction() as writer:
+        await writer.execute(update(graph).values(name="other"))
+    app = application(saved, api_capture, AuthorityClock())
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    command = ["eval", "review", identity, "--action", "--json"]
+    cases = [
+        (b"{}", "key", "key and operation"),
+        (
+            b'{"key":"one","operation":{"action":"private-value"}}',
+            "operation.action",
+            "assess",
+        ),
+        (
+            b'{"key":"one","operation":{"action":"assess"}}',
+            "operation.task_id",
+            "task_id",
+        ),
+        (b'{"key":5,"operation":{}}', "key", "1-64"),
+        (b'{"key":"one","operation":5}', "operation", "object"),
+        (
+            b'{"key":"one","operation":{"action":"assess","task_id":"ci_decision",'
+            b'"expected":"inspect_test","private-value":true}}',
+            "operation",
+            "unsupported fields",
+        ),
+        (b"{", "command", "valid JSON"),
+        (b" " * 65537, "command", "64 KiB"),
+    ]
+
+    async with client_for(app) as client:
+        remote = [
+            await client.post(
+                path,
+                content=data,
+                headers={**HEADERS, "content-type": "application/json"},
+            )
+            for data, _, _ in cases
+        ]
+        incompatible = await client.post(path, json=ASSESS, headers=HEADERS)
+    local = [await kora(command, {}, stdin=data) for data, _, _ in cases]
+
+    for (_, location, hint), result, response in zip(cases, local, remote, strict=True):
+        assert result.code == 2
+        assert result.stderr == b""
+        assert response.status_code == 422
+        error = json.loads(result.stdout)["error"]
+        finding = response.json()["error"]["details"]["errors"][0]
+        assert error["location"] == error["details"]["field_path"] == location
+        assert finding["path"] == location.split(".")
+        assert finding["message"] == error["message"]
+        assert hint in error["message"]
+        assert b"private-value" not in result.stdout + response.content
+    assert incompatible.status_code == 422
+    issue = incompatible.json()["error"]["details"]["errors"][0]
+    assert issue["path"] == ["graph"]
+    assert "can_review" in issue["message"]

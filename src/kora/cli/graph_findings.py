@@ -1,5 +1,5 @@
 from kora.client.documents import NAMESPACE, GraphDeployment
-from kora.ir.deployment_checks import HARNESS_HINT
+from kora.ir.deployment_checks import HARNESS_HINT, SECRETS_HINT
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.personal_dag import (
@@ -45,6 +45,8 @@ def _project_hint(node: JsonObject, hint: str | None) -> str | None:
 
 def graph_context(deployment: GraphDeployment, finding: Diagnostic) -> list[str]:
     path = finding.path
+    if path == ("secrets",) and finding.hint == SECRETS_HINT:
+        return ["secrets", SECRETS_HINT]
     if path is None or finding.node is None:
         return []
     if path[:2] == ("graph", "nodes"):
@@ -71,6 +73,12 @@ def graph_context(deployment: GraphDeployment, finding: Diagnostic) -> list[str]
                 return []
             if finding.hint in (INPUT_HINT, SELECTION_HINT, CYCLE_HINT):
                 hint = finding.hint
+        case _ if finding.code == "API003" and suffix in (
+            ("kind",),
+            ("config",),
+            ("config", "tool_policy"),
+        ):
+            pass
         case ("config", "harness") if finding.code == "IR018":
             hint = HARNESS_HINT
         case ("trigger_rule",) if finding.hint == JOIN_HINT:

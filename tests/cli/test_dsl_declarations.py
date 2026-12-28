@@ -395,3 +395,39 @@ def test_invalid_declarations_suggest_typed_arguments(
     (finding,) = result.diagnostics.errors
     assert finding.hint is not None
     assert suggestion in finding.hint
+
+
+@pytest.mark.parametrize("name", ["Budget", "Concurrency"])
+def test_unsupported_policy_import_names_the_policy_and_valid_choices(
+    tmp_path: Path, name: str
+) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text(
+        SOURCE.read_text().replace("import Retry,", f"import {name}, Retry,")
+    )
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompileFindings)
+    issue = result.diagnostics.errors[0]
+    assert issue.code == "DSL016"
+    assert name in issue.message
+    assert (
+        issue.hint == "Supported imports from kora.policy: Retry, RetryOn, TriggerRule."
+    )
+
+
+def test_unknown_module_suggests_supported_modules(tmp_path: Path) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text("from kora.policies import Budget\n" + SOURCE.read_text())
+
+    result = compile_graph(source)
+
+    assert isinstance(result, CompileFindings)
+    issue = result.diagnostics.errors[0]
+    assert issue.code == "DSL016"
+    assert "Budget" in issue.message
+    assert "kora.policies" in issue.message
+    assert issue.hint is not None
+    assert "kora.policy" in issue.hint
+    assert "import graph, node" not in issue.hint

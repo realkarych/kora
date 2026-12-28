@@ -30,7 +30,9 @@ For a custom output such as `outputs=[StructuredOutput("matches")]`, use `search
 
 Every agent emits two ports, the native `session` (`AgentSession`) and one `StructuredOutput` port (`summary` by default). The agent receives its resolved JSON inputs under their declared keys, up to 64 KiB combined, and its total config must stay within 64 KiB.
 
-Personal graphs omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`. Any override fails deployment with `IR028`. Kora does not inject graph secrets. Each agent can run shell commands and access files as the local user.
+Personal graphs omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`. Invalid IR structure, such as a list for `tool_policy`, can produce `API003` before the installation rejects a well-formed override with `IR028`. Agents run as the local user. Kora does not inject graph secrets.
+
+Import `Pi` from `kora.harness` and pass `harness=Pi()` inside `node.agent(...)` for the client defaults. For example, `Pi(model="gpt-6-sol", effort="low", temperature=0.2)` accepts keyword arguments only. Effort is `low`, `medium`, `high` or `xhigh` and temperature ranges from 0 to 2. The selected provider must support the settings. A subscription can report all tokens without a dollar estimate.
 
 ## Built-in transforms
 
@@ -49,6 +51,33 @@ Use `node.transform(node_id, op=..., ...)` or `node.command(node_id, op=..., ...
 Every transform emits two ports, the native `result` (`CommandResult`) and one `StructuredOutput` port (`output` by default). Input payload size is capped at 1 MiB and output size at 256 KiB. The compiler stores the declared input port order in the command payload, so execution completion order never changes port order.
 
 ### Project operation
+
+Save this complete graph as `echo.py`. Compilation works offline. With Personal running, the second command copies `hello` into `output.text` without a model call.
+
+```python
+from pydantic import BaseModel
+
+from kora.graph import PARAMS, Copy, Input, Project, Runtime, graph, node
+
+
+class Message(BaseModel):
+    text: str
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Message)
+def echo_message() -> None:
+    _echo = node.transform(
+        "echo",
+        op=Project([Copy("text", "data.text")]),
+        inputs=[Input("data", PARAMS)],
+        output_schema=Message,
+    )
+```
+
+```sh
+kora compile echo.py --format json
+kora run echo.py --param 'text="hello"' --json
+```
 
 `Project` builds a JSON object. List 1 to 128 fields, giving the output name first in each `Copy`, `Constant`, or `Coalesce`.
 

@@ -1,7 +1,9 @@
 import asyncio
+import fcntl
 import json
 import os
 import shlex
+import socket
 import stat
 import subprocess
 import sys
@@ -56,12 +58,13 @@ def test_up_accepts_symlink_and_refuses_missing_executable(
 
     assert linked == stopped == 0
     assert absent == 78
-    assert symlink.err == missing.out == ""
-    assert "missing" in missing.err
-    assert "symlink" not in missing.err
-    assert variable in missing.err
-    assert str(tmp_path) not in missing.err
-    assert "private-" not in missing.err
+    assert symlink.err == missing.err == ""
+    assert json.loads(missing.out)["error"]["code"] == "API003"
+    assert "missing" in missing.out
+    assert "symlink" not in missing.out
+    assert variable in missing.out
+    assert str(tmp_path) not in missing.out
+    assert "private-" not in missing.out
     assert stat.S_IMODE(directory.stat().st_mode) == 0o700
     assert stat.S_IMODE((directory / "credentials").stat().st_mode) == 0o600
     assert not (directory / "runtime.json").exists()
@@ -137,7 +140,7 @@ def failed_start(directory: Path, payload: bytes, *, pi: bool, code: int = 78) -
     env = {"KORA_STATE_DIR": str(directory), variable: executable}
 
     with personal_security(personal_access()), pytest.raises(typer.Exit) as error:
-        personal_command(env, True, port=0, launch=launch)
+        personal_command(env, False, port=0, launch=launch)
     return error.value.exit_code
 
 
@@ -345,3 +348,60 @@ def test_changed_state_path_requires_the_original_directory(suffix: str) -> None
     assert b"original state directory" in unset.stderr
     assert supplied.stderr == b""
     assert supplied.stdout == b"--state-dir\0" + str(directory).encode() + b"\0"
+
+
+def test_wrong_mode_and_stopped_service_have_distinct_json_guidance(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    env = {"KORA_STATE_DIR": str(tmp_path)}
+    tmp_path.chmod(0o500)
+
+    try:
+        denied = main(["run", "graph.py", "--json"], env)
+        permissions = capfd.readouterr()
+    finally:
+        tmp_path.chmod(0o700)
+    unavailable = main(["runs", "--json"], env)
+    stopped = capfd.readouterr()
+
+    assert denied == unavailable == 78
+    assert permissions.err == stopped.err == ""
+    assert "0700" in json.loads(permissions.out)["error"]["message"]
+    assert "kora up" not in permissions.out
+    assert "kora up" in json.loads(stopped.out)["error"]["message"]
+
+
+def test_concurrent_setup_identifies_the_busy_directory(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    env = {"KORA_STATE_DIR": str(tmp_path), "KORA_PERSONAL_CODEX": sys.executable}
+    root = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(root, fcntl.LOCK_EX)
+
+    try:
+        code = main(["setup", "--json"], env)
+        output = capfd.readouterr()
+    finally:
+        os.close(root)
+
+    assert code == 78
+    assert output.err == ""
+    assert "Another setup" in json.loads(output.out)["error"]["message"]
+    assert "0700" not in output.out
+
+
+def test_occupied_port_identifies_the_requested_address(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    env = {"KORA_STATE_DIR": str(tmp_path), "KORA_PERSONAL_CODEX": sys.executable}
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+
+        code = main(["setup", "--json", "--port", str(port)], env)
+        output = capfd.readouterr()
+
+    assert code == 78
+    assert f"127.0.0.1:{port}" in json.loads(output.out)["error"]["message"]
+    assert not (tmp_path / "runtime.json").exists()

@@ -43,3 +43,13 @@ order.wait_for_update(timeout=4)
 ## Попробуйте на своей задаче
 
 Выберите повторяющийся сбой. Сохраните короткий лог без секретов и персональных данных. Запишите, что проверить первым и как подтвердить выбор. [Напишите свой граф](./first-graph.md), [сравните результаты](./compare.md) или [проведите ревью в команде](./team.md).
+
+## Как повторить проверку без сети
+
+[Скачайте файлы уроков](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). Подготовьте [среду разработки](https://github.com/realkarych/kora/blob/v0.1.2/design/verification.md#local-checks) и выполните проверку на записанных данных из корня распакованного архива. Выполняйте команды отдельно. Задержка даёт код 1, ожидание события с тайм-аутом — 0.
+
+```sh
+uv run --offline --no-sync python -I -B examples/flaky-test/check.py --params
+uv run --offline --no-sync python -I -B examples/flaky-test/check.py < examples/flaky-test/sleep.json
+uv run --offline --no-sync python -I -B examples/flaky-test/check.py < examples/flaky-test/wait.json
+```

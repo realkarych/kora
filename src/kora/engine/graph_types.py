@@ -33,7 +33,7 @@ DESCRIPTORS: dict[str, Callable[[], JsonObject]] = {
 }
 
 
-def read_document(text: str, budget: TextBudget) -> GraphDocument:
+def read_document_object(text: str, budget: TextBudget) -> JsonObject:
     if type(text) is not str:
         raise GraphValueRejected(GraphValueFailure.INVALID)
     budget.reserve(len(text))
@@ -42,6 +42,11 @@ def read_document(text: str, budget: TextBudget) -> GraphDocument:
     raw = ObjectReader(text).object()
     if render_object(raw, TextBudget(len(text))) != text:
         raise GraphValueRejected(GraphValueFailure.INVALID)
+    return raw
+
+
+def read_document(text: str, budget: TextBudget) -> GraphDocument:
+    raw = read_document_object(text, budget)
     try:
         return GraphDocument.model_validate(raw)
     except ValidationError:

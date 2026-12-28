@@ -35,6 +35,10 @@ def repository_settings(environment: Mapping[str, str]) -> str | None:
     return environment.get(REPOSITORIES, environment.get(LEGACY_REPOSITORIES))
 
 
+class UnsafeState(ValueError):
+    pass
+
+
 class PersonalStartupRefusal(StrEnum):
     UNSUPPORTED_PLATFORM = "unsupported_platform"
     EXECUTABLE_RELATIVE = "executable_relative"
@@ -214,7 +218,7 @@ def private_descriptor(
                 not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1)
             )
         ):
-            raise ValueError("Unsafe personal state")
+            raise UnsafeState("Unsafe personal state")
         yield fd
     finally:
         os.close(fd)
@@ -239,7 +243,7 @@ def state_root(directory: Path, *, create: bool = False) -> Generator[int, None,
             parent = child
             security().check_storage(parent)
             if os.fstat(parent).st_uid not in (0, os.getuid()):
-                raise ValueError("Unsafe personal directory owner")
+                raise UnsafeState("Unsafe personal directory owner")
         with private_descriptor(".", parent=parent, directory=True) as root:
             yield root
     finally:

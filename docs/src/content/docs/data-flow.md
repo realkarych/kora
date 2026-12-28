@@ -75,7 +75,7 @@ Branch predicates run in Kora's checked CEL evaluator against `inputs.<port_name
 | Comparisons and logic | `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `\|\|`, `!`, `in`, ternary `a ? b : c`, `has(inputs.x.field)` |
 | Arithmetic and access | `+`, `-`, `*`, `/`, `%`, `.field`, `[index]` |
 | Strings and regex | `s.contains(sub)`, `s.startsWith(pre)`, `s.endsWith(suf)`, `s.matches(re)` |
-| Collections and macros | `size(x)` or `x.size()`, `all`, `exists`, `exists_one`, `map`, `filter` |
+| Collections and macros | `size(x)` or `x.size()` on collections (`str` gives `IR011`), `all`, `exists`, `exists_one`, `map`, `filter` |
 | Type conversions | `int`, `uint`, `double`, `string`, `bytes`, `duration`, `timestamp` |
 
 Before evaluation, Kora projects the data read by the expression under strict runtime bounds. Exceeding any bound fails the branch with `cel_bound_exceeded` before selecting a target, leaving downstream targets `upstream_failed`.

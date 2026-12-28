@@ -43,3 +43,13 @@ In a [synthetic pilot](https://github.com/realkarych/kora/tree/master/examples/o
 ## Take it to your project
 
 Pick a recurring failure and save a short, sanitized log. Write down the next action and what would prove it’s right. [Write a graph from scratch](./first-graph.md), [compare saved results](./compare.md) or [arrange a team review](./team.md).
+
+## Repeat the check offline
+
+[Download the lesson files](https://github.com/realkarych/kora/archive/refs/tags/v0.1.2.zip). From the extracted root with the [development environment](https://github.com/realkarych/kora/blob/v0.1.2/design/verification.md#local-checks) prepared, use the recorded inputs. Run the commands separately. The sleep proposal fails with exit 1. The bounded wait passes with exit 0.
+
+```sh
+uv run --offline --no-sync python -I -B examples/flaky-test/check.py --params
+uv run --offline --no-sync python -I -B examples/flaky-test/check.py < examples/flaky-test/sleep.json
+uv run --offline --no-sync python -I -B examples/flaky-test/check.py < examples/flaky-test/wait.json
+```
