@@ -47,7 +47,7 @@ from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.launchable_graphs import GraphName
-from kora.models.live_benchmark import MatrixRequest, State
+from kora.models.live_benchmark import MatrixReport, MatrixRequest, State
 from kora.models.run_result import RunResult
 from kora.models.run_review import (
     HISTORY_BYTES,
@@ -420,7 +420,9 @@ class Action:
         access = self.access
         routes = access.routes
         if request.action == "matrix_preview":
-            return self.entry.model_copy(update={"matrix": preview})
+            return ReviewEntry.model_validate(
+                {**self.entry.model_dump(), "matrix": preview}
+            )
         if (
             request.plan_digest != preview.plan_digest
             or any(c.issue for c in preview.preflight)
@@ -434,8 +436,11 @@ class Action:
         observations: list[Observation] = []
 
         def checkpoint(state: State) -> ReviewEntry:
-            return self.entry.model_copy(
-                update={"matrix": matrix_report(prepared, observations, state)}
+            return ReviewEntry.model_validate(
+                {
+                    **self.entry.model_dump(),
+                    "matrix": matrix_report(prepared, observations, state),
+                }
             )
 
         async with routes.matrix_slot:
@@ -515,14 +520,17 @@ class Action:
             comparison = previous.comparison
             matrix = previous.matrix
             if previous.action == "matrix_run" and matrix and matrix.state == "running":
-                matrix = matrix.model_copy(update={"state": "cancelled"})
+                matrix = MatrixReport.model_validate(
+                    {**matrix.model_dump(), "state": "cancelled"}
+                )
             elif (
                 previous.action == "benchmark"
                 and comparison
                 and comparison.state == "running"
             ):
-                comparison = comparison.model_copy(
-                    update={
+                comparison = BenchmarkReport.model_validate(
+                    {
+                        **comparison.model_dump(),
                         "state": "cancelled",
                         "recommendation": None,
                         "reason": "stopped",
@@ -530,8 +538,8 @@ class Action:
                 )
             else:
                 raise Refused()
-            cancelled = previous.model_copy(
-                update={"matrix": matrix, "comparison": comparison}
+            cancelled = ReviewEntry.model_validate(
+                {**previous.model_dump(), "matrix": matrix, "comparison": comparison}
             )
             if not await store.replace_entry(
                 writer,
@@ -768,9 +776,10 @@ class ReviewRoutes:
                             judge_enabled=self.provider is not None,
                         )
                         if view.can_review and self.benchmark_provider:
-                            view = view.model_copy(
-                                update={
-                                    "matrix_profiles": self.benchmark_provider.profiles
+                            view = RunReview.model_validate(
+                                {
+                                    **view.model_dump(),
+                                    "matrix_profiles": self.benchmark_provider.profiles,
                                 }
                             )
                         deadline_at = view.evidence_expires_at

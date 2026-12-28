@@ -74,8 +74,9 @@ def matrix_report(
                         defect_masked=slot in arm.masked,
                     )
                 )
-    return prepared.preview.model_copy(
-        update={
+    return MatrixReport.model_validate(
+        {
+            **prepared.preview.model_dump(),
             "state": state,
             "scores": tuple(scores),
             "rows": tuple(rows),
