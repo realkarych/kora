@@ -6,16 +6,27 @@ from kora.ir.cost import Money
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.models.errors import WireRecord
+from kora.models.improvement import (
+    Finding,
+    GraphDraft,
+    GraphPullRequest,
+    Pair,
+    Proposal,
+    Propose,
+    Remark,
+    ReviewRemark,
+)
+from kora.models.improvement import Recording as Recording
 from kora.models.run_events import RunIdentity
 from kora.models.runs import GraphVersionReference
 from kora.protocols.eval_cases import (
     Behavior,
     CaseDraft,
     Reference,
-    ReviewedCase,
     Revision,
 )
 from kora.protocols.identity import Instant, Sha256
+from kora.protocols.improvement import GraphEdit
 
 REVIEW_BYTES = 65536
 HISTORY_BYTES = 524288
@@ -54,23 +65,6 @@ class Draft(WireRecord):
     task_id: Reference
     revision: Revision
     source: Literal["success", "failure", "correct_refusal", "manual_rework"]
-
-
-Minutes = Annotated[StrictInt, Field(ge=0, le=10080)]
-EffortMinutes = tuple[Minutes, Minutes, Minutes]
-
-
-class Recording(WireRecord):
-    baseline_run_id: RunIdentity
-    candidate_run_id: RunIdentity
-    human_minutes: EffortMinutes | None = None
-
-
-class Pair(WireRecord):
-    example: ReviewedCase
-    candidate_run_id: RunIdentity
-    human_minutes: EffortMinutes | None = None
-    additional: Annotated[tuple[Recording, ...], Field(max_length=2)] = ()
 
 
 class Matrix(WireRecord):
@@ -128,7 +122,7 @@ def _command_error(error: ValidationError) -> ReviewInputError:
             return ReviewInputError(
                 ("operation", "action"),
                 "Set operation.action to assess, draft, preview, benchmark, "
-                "stop, confirm, reject or handoff.",
+                "stop, confirm, reject, remark, propose, graph_draft or handoff.",
             )
     if not path:
         return ReviewInputError(
@@ -159,7 +153,16 @@ def _command_error(error: ValidationError) -> ReviewInputError:
 class ReviewCommand(WireRecord):
     key: Reference
     operation: Annotated[
-        Assess | Draft | Matrix | Stop | Decide | Handoff, Field(discriminator="action")
+        Assess
+        | Draft
+        | Matrix
+        | Stop
+        | Decide
+        | Handoff
+        | Remark
+        | Propose
+        | GraphDraft,
+        Field(discriminator="action"),
     ]
 
     @classmethod
@@ -239,6 +242,8 @@ class BenchmarkReport(WireRecord):
 
 
 class ReleaseEffect(WireRecord):
+    previous_version: GraphVersionReference
+    rollback_recommended: StrictBool
     pinned_version: GraphVersionReference
     pinned_at: Instant
     status: Literal["recurred", "incomplete", "no_observations", "not_seen"]
@@ -250,7 +255,13 @@ class ReleaseEffect(WireRecord):
 class Cause(WireRecord):
     follow_up: ReleaseEffect | None = None
     cause_id: Sha256
-    reason: Reason
+    reason: Reference
+    task_class: Reference
+    version_id: GraphVersionReference
+    interventions: StrictInt
+    reworked_runs: tuple[RunIdentity, ...]
+    allowed_changes: tuple[GraphEdit, ...]
+    finding: Finding | None
     step: str
     tasks: StrictInt
     runs: tuple[RunIdentity, ...]
@@ -272,11 +283,17 @@ class ReviewEntry(WireRecord):
         "confirm",
         "reject",
         "handoff",
+        "remark",
+        "propose",
+        "graph_draft",
     ]
     at: Instant
     actor_digest: Sha256
     expires_at: Instant | None
     assessment: Assessment | None = None
+    remark: ReviewRemark | None = None
+    proposal: Proposal | None = None
+    graph_draft: GraphPullRequest | None = None
     comparison: BenchmarkReport | None = None
     cause_id: Sha256 | None = None
     reason: Reference | None = None

@@ -404,8 +404,9 @@ class OperatingTools:
                     name=REVIEW_TOOL,
                     description=(
                         "Read timing and reviews. Supply command only for an explicit "
-                        "operator action. A selected judge can send sanitized evidence "
-                        "to the configured provider. Reuse the key on retry."
+                        "operator action, including remark, propose or graph_draft. "
+                        "Graph drafts stay local. A selected judge can send sanitized "
+                        "evidence to the configured provider. Reuse the key on retry."
                     ),
                     input_schema=ReviewArguments.model_json_schema(),
                 ),

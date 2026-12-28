@@ -32,6 +32,10 @@ CHECKOUT_INPUT: JsonObject = {
         raise AssertionError(f"expected ready, got {banner}")
 """,
 }
+CHECKOUT_BOUNDARY_INPUT: JsonObject = {
+    **CHECKOUT_INPUT,
+    "log": f"{CHECKOUT_INPUT['log']}\nUpdate arrived at the four-second boundary.",
+}
 CI_ACTIONS: tuple[Behavior, ...] = (
     "inspect_test",
     "inspect_runner",
@@ -80,7 +84,7 @@ async def fixture(reader: AsyncConnection, ns: str, item: ReviewSource) -> Fixtu
                 "Review requires a ci_decision run with compatible CI inputs.",
             ) from None
         return Fixture("ci_decision", digest, observation)
-    if params != CHECKOUT_INPUT:
+    if params not in (CHECKOUT_INPUT, CHECKOUT_BOUNDARY_INPUT):
         raise ReviewInputError(
             ("graph", "params"), "Review requires the recorded flaky_test inputs."
         )

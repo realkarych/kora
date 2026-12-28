@@ -13,6 +13,8 @@ from kora.api.authentication import authenticate_route
 from kora.api.console_routes import ConsoleRoutes
 from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
+from kora.api.improvement_evidence import record_remark
+from kora.api.improvement_routes import graph_draft, guard_review, propose
 from kora.api.responses import error_response
 from kora.api.review_checks import check, evidence_digest, fixture
 from kora.api.review_history import events, history, unpack
@@ -41,6 +43,7 @@ from kora.engine.eval_benchmark import Trial, compare
 from kora.ir.diagnostic_collection import DiagnosticCollection
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
+from kora.models.improvement import GraphDraft, Propose, Remark
 from kora.models.launchable_graphs import GraphName
 from kora.models.run_result import RunResult
 from kora.models.run_review import (
@@ -196,6 +199,9 @@ class Action:
             if entry.expires_at and entry.expires_at <= access.now:
                 raise Refused(Code.NOT_FOUND)
             if previous is None:
+                await guard_review(
+                    writer, access.namespace, access.selected, access.now, entry
+                )
                 await store.reserve(
                     writer,
                     access.selected.id,
@@ -277,7 +283,11 @@ class Action:
         return final
 
     async def benchmark(
-        self, operation: Matrix | Handoff, prepared: Prepared
+        self,
+        operation: Matrix | Handoff | GraphDraft,
+        prepared: Prepared,
+        *,
+        target_reason: str | None = None,
     ) -> tuple[ReviewEntry, tuple[Trial, ...]]:
         access = self.access
         preview = prepared.preview
@@ -322,6 +332,14 @@ class Action:
                         failed=after.source.status == "failed",
                     ),
                 )
+                if (
+                    target_reason
+                    and pair == operation.cases[0]
+                    and (
+                        answers[1].check != "fail" or answers[1].reason != target_reason
+                    )
+                ):
+                    raise Refused()
                 rows += trials(prepared, pair, repeat, answers)
                 updated = ReviewEntry.model_validate(
                     {**current.model_dump(), "comparison": report(prepared, rows)}
@@ -331,7 +349,9 @@ class Action:
                 current = updated
         return current, rows
 
-    async def decision(self, operation: Decide | Handoff) -> ReviewEntry:
+    async def decision(
+        self, operation: Decide | Handoff | Propose | GraphDraft
+    ) -> ReviewEntry:
         access = self.access
         handoff = None
         async with access.routes.results.database.read_snapshot(
@@ -362,17 +382,6 @@ class Action:
                     }
                 )
             else:
-                saved = await store.entries(
-                    reader, access.selected.id, access.now, key=operation.benchmark_key
-                )
-                benchmark = unpack(saved[0], access.selected) if saved else None
-                if (
-                    not benchmark
-                    or benchmark.action != "benchmark"
-                    or not benchmark.comparison
-                    or benchmark.comparison.state != "finished"
-                ):
-                    raise Refused()
                 prepared = await prepare(
                     reader,
                     access.namespace,
@@ -381,25 +390,68 @@ class Action:
                     operation.soft_usd,
                     access.now,
                 )
-                if benchmark.comparison.plan_digest != prepared.preview.plan_digest:
-                    raise Refused()
-                plan = prepared.plan
-                evidence = group.review.for_graph_change(
-                    plan.cases[0], plan.cases[1:], plan.checker_sha256
-                )
                 items.extend(record.source for record in prepared.inputs.values())
-                entry = ReviewEntry.model_validate(
-                    {
-                        **self.include(tuple(dict.fromkeys(items))).entry.model_dump(),
-                        "cause_id": operation.cause_id,
-                        "reason": evidence.change,
-                        "benchmark_key": benchmark.key,
-                    }
-                )
-                handoff = (prepared, benchmark.comparison, evidence)
-        if handoff is not None and isinstance(operation, Handoff):
+                base = self.include(tuple(dict.fromkeys(items))).entry
+                if isinstance(operation, Propose):
+                    proposal, _ = await propose(
+                        reader, access.namespace, group, prepared, operation
+                    )
+                    entry = base.model_copy(
+                        update={
+                            "cause_id": operation.cause_id,
+                            "reason": proposal.edit.rule,
+                            "proposal": proposal,
+                        }
+                    )
+                else:
+                    saved = await store.entries(
+                        reader,
+                        access.selected.id,
+                        access.now,
+                        key=operation.benchmark_key,
+                    )
+                    benchmark = unpack(saved[0], access.selected) if saved else None
+                    if (
+                        not benchmark
+                        or benchmark.action != "benchmark"
+                        or not benchmark.comparison
+                        or benchmark.comparison.state != "finished"
+                        or benchmark.comparison.plan_digest
+                        != prepared.preview.plan_digest
+                    ):
+                        raise Refused()
+                    draft = None
+                    if isinstance(operation, GraphDraft):
+                        draft, evidence = await graph_draft(
+                            reader,
+                            access.namespace,
+                            access.selected,
+                            access.now,
+                            group,
+                            prepared,
+                            operation,
+                            base.actor_digest,
+                            benchmark.at,
+                        )
+                    else:
+                        plan = prepared.plan
+                        evidence = group.review.for_graph_change(
+                            plan.cases[0], plan.cases[1:], plan.checker_sha256
+                        )
+                    entry = base.model_copy(
+                        update={
+                            "cause_id": operation.cause_id,
+                            "reason": evidence.change,
+                            "benchmark_key": benchmark.key,
+                            "graph_draft": draft,
+                        }
+                    )
+                    handoff = (prepared, benchmark.comparison, evidence)
+        if handoff is not None and isinstance(operation, (Handoff, GraphDraft)):
             replay, original, proof = handoff
-            checked, rows = await self.benchmark(operation, replay)
+            checked, rows = await self.benchmark(
+                operation, replay, target_reason=proof.observations[0].reason
+            )
             if checked.comparison != original or not proof.ready_for_review(
                 compare(replay.plan, rows), "candidate"
             ):
@@ -471,7 +523,12 @@ class Action:
         access = self.access
         selected = access.selected
         operation = self.command.operation
+        if isinstance(operation, GraphDraft) and not permits(
+            access.principal, access.namespace, NamespaceOperation.APPROVE
+        ):
+            raise Refused(Code.FORBIDDEN)
         prepared = None
+        remark = None
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
@@ -486,6 +543,13 @@ class Action:
                     key=self.entry.key,
                     entry=unpack(saved[0], selected),
                 )
+            if isinstance(operation, Remark):
+                journal, partial_page = await events(
+                    reader, access.namespace, selected.id
+                )
+                if partial_page:
+                    raise Refused()
+                remark = record_remark(self.entry, operation, journal)
             if isinstance(operation, Draft):
                 sample = await fixture(reader, access.namespace, selected)
                 draft = CaseDraft(
@@ -514,7 +578,12 @@ class Action:
                     operation.soft_usd,
                     access.now,
                 )
-        if isinstance(operation, Assess):
+        if isinstance(operation, Remark):
+            if remark is None:
+                raise Refused()
+            await self.store_entry(remark)
+            result = remark
+        elif isinstance(operation, Assess):
             result = await self.assess(operation)
         elif isinstance(operation, Stop):
             result = await self.stop(operation)

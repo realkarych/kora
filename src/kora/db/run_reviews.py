@@ -102,6 +102,8 @@ async def source(
             or_(
                 run.c.idempotency_key.startswith("evaluation "),
                 run.c.idempotency_key.startswith("experiment "),
+                run.c.idempotency_key.startswith("kora/improvement/"),
+                run.c.idempotency_key.startswith("improvement "),
             ),
         )
         .select_from(run)
@@ -118,7 +120,8 @@ async def source(
     elif evaluation or state == "trial":
         origin = "evaluation"
     elif (
-        not rerun
+        graph.name not in ("review_checkout_learning", "improve_ci_decision")
+        and not rerun
         and not reserved
         and state == "active"
         and isinstance(trigger, dict)
@@ -181,7 +184,7 @@ async def entries(
             bounded_text(connection, c.document, 65536),
             c.expires_at,
         )
-        .where(c.run_id == identity, _live(now))
+        .where(c.run_id == identity, ~c.request_key.startswith("!"), _live(now))
         .order_by(c.created_at.desc(), c.request_key.desc())
         .limit(16)
     )
@@ -297,3 +300,27 @@ async def pinned_sample(
         .limit(8)
     )
     return PinnedSample(identity, pinned, tuple((name, at) for name, at in rows))
+
+
+async def claim_improvement(
+    writer: AsyncConnection,
+    selected: ReviewSource,
+    improvement_id: str,
+    stage: Literal["propose", "graph_draft"],
+    now: datetime,
+    expires_at: datetime | None,
+) -> None:
+    marker = "!" + stage + "." + improvement_id[:48]
+    taken = await writer.scalar(
+        select(run_review.c.run_id)
+        .join(run, run.c.id == run_review.c.run_id)
+        .where(
+            run.c.graph_version_id == selected.graph.version_id,
+            run_review.c.request_key == marker,
+            _live(now),
+        )
+        .limit(1)
+    )
+    if taken is not None:
+        raise ValueError("improvement already reserved")
+    await reserve(writer, selected.id, marker, improvement_id, now, expires_at, None)

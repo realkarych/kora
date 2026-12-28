@@ -2418,7 +2418,8 @@ def compose_application(
 
     @evaluations.command(
         name="review",
-        help="Read evidence or use --action with a JSON command on stdin.",
+        help="Read evidence or use --action with a JSON command on stdin "
+        "to assess, remark, propose or review a local graph draft.",
     )
     def review_run(
         run_id: str,
