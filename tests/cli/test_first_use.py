@@ -10,6 +10,7 @@ from kora.cli.demo import SOURCE
 from kora.cli.first_use import Harness, select_harness, service_harness
 from kora.ir.agent_workspace import PersonalHarness
 from kora.models.run_result import RunResult
+from kora.models.run_review import ReviewReceipt, RunReview
 from tests.api.support import storage_dir
 from tests.cli.process import kora
 from tests.cli.test_compile_coding import graph_source
@@ -666,8 +667,10 @@ async def test_personal_judge_requires_opt_in_and_uses_only_checked_ci_evidence(
 
     assert started.code == enabled.code == stopped.code == 0
     assert disabled.code == machine.code == receipt.code == view.code == 0
+    assert b"Personal judge is off." in disabled.stdout
     assert b"KORA_PERSONAL_JUDGE=1" in disabled.stdout
     assert unavailable.code == 0
+    assert b"Personal judge was unavailable." in unavailable.stdout
     assert b"KORA_PERSONAL_JUDGE=1" in unavailable.stdout
     assert not json.loads(machine.stdout)["judge_enabled"]
     assert json.loads(view.stdout)["judge_enabled"]
@@ -677,6 +680,67 @@ async def test_personal_judge_requires_opt_in_and_uses_only_checked_ci_evidence(
     assert (assessment["input_tokens"], assessment["output_tokens"]) == (100, 10)
     assert assessment["needs_human_review"]
     assert b"private-canary" not in receipt.stdout
+
+
+@pytest.mark.asyncio
+async def test_custom_ci_decision_review_omits_personal_judge_hints(
+    storage_dir: Path,
+) -> None:
+    (storage_dir / ".claude").mkdir()
+    executable = storage_dir / "private-claude"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "json.load(sys.stdin)\n"
+        "answer = json.dumps(dict(outcome='custom'))\n"
+        "mode = 'complete'\nkey_source = 'none'\n" + STREAM
+    )
+    executable.chmod(0o700)
+    graph = storage_dir / "graph.py"
+    graph.write_text("""from pydantic import BaseModel
+from kora.graph import PARAMS, Harness, Input, Review, Runtime, graph, node
+
+class Decision(BaseModel):
+    outcome: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL,
+    review=Review(task="ci_decision", step="triage", field="outcome",
+        outcomes=["custom", "hold"], refusals=["hold"], baseline="hold"))
+def ci_decision():
+    decision = node.agent("triage", harness=Harness.CLAUDE, prompt="triage",
+        inputs=[Input("data", PARAMS)], output_schema=Decision)
+""")
+    env = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_PERSONAL_CLAUDE": str(executable),
+    }
+    action = b"""{"key":"custom-1","operation":{"action":"assess",
+        "task_id":"ci_decision","expected":"custom","judge":true}}"""
+
+    try:
+        started = await kora(["setup", "--claude"], env)
+        result = await kora(["run", str(graph), "--json"], env)
+        review = ["eval", "review", RunResult.model_validate_json(result.stdout).run_id]
+        view = await kora(review, env)
+        receipt = await kora([*review, "--action"], env, stdin=action)
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert started.code == result.code == view.code == receipt.code == stopped.code == 0
+    assert b"Personal judge is off." not in view.stdout
+    assert b"Personal judge was unavailable." not in receipt.stdout
+    history = RunReview.model_validate_json(view.stdout)
+    assert history.graph == "ci_decision"
+    assert history.can_review
+    assert not history.judge_enabled
+    assert history.outcomes == ("custom", "hold")
+    entry = ReviewReceipt.model_validate_json(receipt.stdout).entry
+    assert entry is not None
+    assert entry.assessment is not None
+    assert entry.assessment.checker != "ci_decision.v1"
+    assert entry.assessment.judge == "unavailable"
+    assert entry.assessment.model is None
 
 
 @pytest.mark.asyncio
