@@ -33,12 +33,12 @@ Confirm the old ID and schema, then check the control again. On a conflict, miss
 
 ## Five questions for the next review
 
-The last column describes work for `master` after v0.1.3. These plans add to the released tools and offline exercises above. Check the installed release before depending on them.
+The last column summarizes the five capabilities added on `master` after v0.1.3. They are not in the v0.1.3 CLI release yet; live models and judges stay opt-in, and the dogfooding examples run offline without claiming live team savings.
 
-| Question | Try now | Planned after v0.1.3 |
+| Question | Try now in v0.1.3 | Added on `master` |
 | --- | --- | --- |
-| What do we check? | Write the expected action and evidence before reading the answer. | Define universal Review rules versioned with each graph. |
-| Whose judgment do we trust? | Have two people label the same answers independently. Investigate disagreements. | Configure a read-only `AgentConfig` judge and calibrate it against blind human ratings. |
-| Which tasks and models do we compare? | Fix the input set and report missing prices alongside [cost](./runs.md#cost). | Run a multi-model benchmark matrix and inspect the Quality vs Cost scatter plot. |
-| Who proposes and releases a change? | Record a review comment. Have another engineer verify the change and a designated Editor release it. | Connect `remark`, `propose` and `graph_draft` to review and follow up after rollback. |
-| What changed for Kora’s own team? | The [synthetic pilot](./ci-improve.md) had one recurrence and two incomplete prices. It cannot establish team savings. | Document actual work in `examples/dogfooding/`, including review time and failures that return. |
+| What do we check? | Write the expected action and evidence before reading the answer. | Version universal `@Graph(review=Review(...))` rules (`field_equals.v1`) and automatic single `node.evaluate` checks with each graph. |
+| Whose judgment do we trust? | Have two people label the same answers independently. Investigate disagreements. | Configure a read-only `AgentConfig` judge and run `judge_preflight`, `judge` and blind `judge_calibrate` actions. |
+| Which tasks and models do we compare? | Fix the input set and report missing prices alongside [cost](./runs.md#cost). | Run `matrix_preview` and `matrix_run` across models, harnesses and plain code, then inspect the **Quality vs Cost** scatter plot in the Console. |
+| Who proposes and releases a change? | Record a review comment. Have another engineer verify the change and a designated Editor release it. | Record `remark`, `propose` bounded IR edits, build local `graph_draft` changes with replay, and track post-release recurrence and rollback advice. |
+| What changed for Kora’s own team? | The [synthetic pilot](./ci-improve.md) had one recurrence and two incomplete prices. It cannot establish team savings. | Run the offline Personal pilot graphs and paired ledger in `examples/dogfooding/` to record review time and recurring failures before any savings claim. |
