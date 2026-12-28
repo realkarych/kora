@@ -5,19 +5,19 @@ Origin: Kora
 Label: Kora
 Suite: stable
 Codename: stable
-Version: 0.1.2
-Date: Mon, 28 Dec 2026 07:58:43 GMT
+Version: 0.1.3
+Date: Mon, 28 Dec 2026 16:46:13 GMT
 Architectures: amd64 arm64
 Components: main
 SHA256:
- d625a3a18d97e2e4eb9d36de6451aa6e949d6b19c74d59cd30efb7b267c1b057 455 main/binary-amd64/Packages
- f1f8426c7bdeecd17b5dc21828287eef76e9e5676ce6e3fdb5d5ead9548ef41a 345 main/binary-amd64/Packages.gz
- d0d13f1ccf4a274791cac38a639ff5bd4ab400f2e6aa035725b3b780e78f229c 455 main/binary-arm64/Packages
- aa7cb17a73bc3a41c0ea8c8d897655e9bb3b14c8310a9f16208fc5d12a2bab8f 344 main/binary-arm64/Packages.gz
+ dfc88cc4ac44b20be18ab7cf92f8ff0735ef777d23c5e77460c74c8b244cdc9d 455 main/binary-amd64/Packages
+ e198f40a9b53a2a14f50979adf8a58a9f21b753a29aa9c46c0b6d8b5ce5b47bf 346 main/binary-amd64/Packages.gz
+ 7bc04eeec583cedb303c7034cecdb9ddd36c66bcb3c1ab7a2ed4d92ef7bbffcf 455 main/binary-arm64/Packages
+ fe9546bac47bbe27134644a9612f28b312c8e7835fa686f27cf5427032560acd 343 main/binary-arm64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYIAB0WIQQpfSiifd12qWAlU/gTE2VUhqo/PAUCazIbqwAKCRATE2VUhqo/
-PHPVAP4uGM9/wEg5PMthyrrqLrukDUI/GKT0pSsB20pn+MXYnwD/SxFI8NpdDKYh
-wPpzXLFyHqEd4+M/m4mXgkQwg4WPXAU=
-=ykMD
+iHUEARYIAB0WIQQpfSiifd12qWAlU/gTE2VUhqo/PAUCazKimAAKCRATE2VUhqo/
+PObIAP9vUAkQJ7iIPSN9zJ2rPDsdvDfjDyxYsNgoy16OMg+w/QEAhyLaJuo4UExG
+dWVRmEJXrdAdHgDvIT3eUcY8s4l6QQs=
+=w6JI
 -----END PGP SIGNATURE-----
