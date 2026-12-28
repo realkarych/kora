@@ -58,6 +58,12 @@ from kora.engine.graph_version_identity import (
 )
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import Scope, ScopeKind, TransitionLocks
+from kora.engine.personal_recovery import (
+    Interruption,
+    PersonalExit,
+    close_interrupted_attempt,
+    interrupted_attempt,
+)
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.protocols.authentication import Principal
 
@@ -444,13 +450,33 @@ class RunCancellation:
         await self._authorize(reader, False)
         return impact
 
+    async def interruption(self, reader: AsyncConnection) -> Interruption | None:
+        if not self.personal_codex or self.local_team:
+            return None
+        namespace = await self._authorize(reader, False)
+        result = await interrupted_attempt(
+            reader,
+            self.run_id,
+            namespace,
+            self.limits.history,
+            self.limits.worker_bytes,
+        )
+        return result[1] if result is not None else None
+
     async def apply(
-        self, writer: AsyncConnection, revision: str, reason: str | None
+        self,
+        writer: AsyncConnection,
+        revision: str,
+        reason: str | None,
+        *,
+        proof: PersonalExit | None = None,
     ) -> int:
         locks = TransitionLocks(writer)
         await locks.acquire_run(self.run_id)
         namespace = await self._authorize(writer, True)
-        return await self._cancel(writer, locks, namespace, revision, reason)
+        return await self._cancel(
+            writer, locks, namespace, revision, reason, proof=proof
+        )
 
     async def stop_experiment(self, writer: AsyncConnection, namespace: str) -> int:
         locks = TransitionLocks(writer)
@@ -511,6 +537,8 @@ class RunCancellation:
         namespace: str,
         revision: str | None,
         reason: str | None,
+        *,
+        proof: PersonalExit | None = None,
     ) -> int:
         scope, saved, impact = await self._state(writer, namespace, 0, 0)
         if impact.status == "cancelled":
@@ -546,6 +574,8 @@ class RunCancellation:
             candidates.with_only_columns(attempt.c.runtime).distinct().limit(101)
         )
         scopes = tuple(Scope(ScopeKind.RUNTIME, (runtime,)) for runtime in runtimes)
+        if proof is not None and self.personal_codex and not self.local_team:
+            scopes += (Scope(ScopeKind.RUNTIME, ("local",)),)
         if len(scopes) > 100:
             raise StaleCancellation()
         await locks.acquire_scopes(context.capacity_scopes(None) + scopes)
@@ -594,6 +624,10 @@ class RunCancellation:
         check_deadline()
         writer_transaction(writer).before_commit(check_deadline)
         await finish_cancelled_run(context, saved, timeout=False)
+        if proof is not None and self.personal_codex and not self.local_team:
+            await close_interrupted_attempt(
+                context, self.limits.history, self.limits.worker_bytes, proof
+            )
         remaining = candidates
         while True:
             rows = (

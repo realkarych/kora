@@ -155,6 +155,10 @@ def _summary(
         if trace.harness_wrapper_note:
             lines.append(safe_text(trace.harness_wrapper_note))
     if trace.view == "outline":
+        if trace.harness == "claude" and trace.error_class == "config_error":
+            lines.append(
+                "For Personal, check Claude Code sign-in with claude auth status."
+            )
         for name, status in trace.sections.items():
             lines.append(f"{name}: {status.availability}")
         if trace.validation_diagnosis is not None:

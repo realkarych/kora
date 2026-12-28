@@ -405,3 +405,35 @@ def test_occupied_port_identifies_the_requested_address(
     assert code == 78
     assert f"127.0.0.1:{port}" in json.loads(output.out)["error"]["message"]
     assert not (tmp_path / "runtime.json").exists()
+
+
+@pytest.mark.parametrize("agent", ["codex", "pi", "claude"])
+def test_empty_executable_refused_without_launch(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], agent: str
+) -> None:
+    empty = tmp_path / "private-empty"
+    empty.touch(mode=0o700)
+    state = tmp_path / "state"
+    env = {"KORA_STATE_DIR": str(state)}
+    args = [f"--{agent}", str(empty), "--json"]
+
+    try:
+        setup = main(["setup", "--port", "0", *args], env)
+        startup = capfd.readouterr()
+        doctor = main(["doctor", "--personal", *args], env)
+        diagnostics = capfd.readouterr()
+    finally:
+        main(["down"], env)
+        capfd.readouterr()
+
+    assert setup == 78
+    assert startup.err == diagnostics.err == ""
+    error = json.loads(startup.out)["error"]
+    assert error["code"] == "API003"
+    assert "executable is empty" in error["message"]
+    assert doctor == 1
+    checks = {item["check"]: item for item in json.loads(diagnostics.out)["checks"]}
+    assert checks["harness"]["reason"] == "executable_empty"
+    assert "executable is empty" in checks["harness"]["detail"]
+    assert "private-empty" not in startup.out + diagnostics.out
+    assert not (state / "credentials").exists()

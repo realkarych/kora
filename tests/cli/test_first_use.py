@@ -14,7 +14,7 @@ from tests.api.support import storage_dir
 from tests.cli.process import kora
 from tests.cli.test_short_path import start_personal
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
-from tests.plugins.harness.claude.personal_peer import STREAM
+from tests.plugins.harness.claude.personal_peer import STREAM, STREAM_INIT
 
 __all__ = ["storage_dir"]
 
@@ -163,6 +163,8 @@ async def test_demo_retries_the_pinned_start_on_the_running_harness(
     assert started.code == stopped.code == 0
     checks = {item["check"]: item for item in json.loads(doctor.stdout)["checks"]}
     assert checks["service"]["status"] == "passed"
+    assert "Kora API" in checks["service"]["detail"]
+    assert "session verified" not in checks["service"]["detail"]
     assert checks["harness"]["harness"] == agent
     assert setup.code == 0
     assert json.loads(setup.stdout)["started"] is False
@@ -368,7 +370,8 @@ async def test_demo_starts_personal_wrapper_and_records_its_model(
     )
     wrapper.write_text(
         f"#!{sys.executable}\n"
-        "import json, os, sys\n"
+        "import json, os, pwd, sys\n"
+        "assert os.environ['USER'] == pwd.getpwuid(os.getuid()).pw_name\n"
         "request = json.load(sys.stdin)\n"
         "assert request['type'] == 'user'\n"
         "if 'Explicitly classify' in request['message']['content'][0]['text']:\n"
@@ -422,3 +425,57 @@ async def test_demo_starts_personal_wrapper_and_records_its_model(
     assert result.usage[0].model == "custom-model"
     assert state.stat().st_mode & 0o777 == 0o700
     assert (state / "credentials").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.asyncio
+async def test_claude_login_failure_has_safe_diagnostics(storage_dir: Path) -> None:
+    (storage_dir / ".claude").mkdir()
+    wrapper = storage_dir / "claude"
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "json.load(sys.stdin)\n"
+        "mode = 'login'\nkey_source = 'none'\n"
+        + STREAM_INIT
+        + """
+reason = "Not logged in · Please run /login private-provider-detail"
+send("assistant", error="authentication_failed", message=dict(
+    role="assistant", model="<synthetic>", content=[dict(type="text", text=reason)]
+))
+send("result", subtype="success", is_error=True, terminal_reason="api_error",
+    result=reason, modelUsage={})
+print("private-provider-detail", file=sys.stderr)
+sys.exit(1)
+"""
+    )
+    wrapper.chmod(0o700)
+    state = storage_dir / ".local/share/kora/personal"
+    env = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_STATE_DIR": str(state),
+    }
+
+    try:
+        demo = await kora(["demo", "--run", "--claude", "--json"], env)
+        details = json.loads(demo.stdout)["error"]["details"]
+        run_id = details["run_id"]
+        trace = await kora(["trace", run_id, "--json"], env)
+        human = await kora(["trace", run_id], env)
+        events = await kora(["events", run_id, "--json"], env)
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert demo.code == 1
+    assert trace.code == human.code == events.code == stopped.code == 0
+    assert details["failure_reason"] == "config_error"
+    outline = json.loads(trace.stdout)
+    assert outline["error_class"] == "config_error"
+    assert outline["sections"]["raw_output"]["availability"] == "unavailable"
+    assert b"claude auth status" in human.stdout
+    assert b"config_error" in events.stdout
+    log = (state / "service.log").read_bytes()
+    assert b"standalone.claude_login_required" in log
+    assert b"private-provider-detail" not in log
+    for result in (demo, trace, human, events):
+        assert b"private-provider-detail" not in result.stdout + result.stderr

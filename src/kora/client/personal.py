@@ -45,6 +45,7 @@ class PersonalStartupRefusal(StrEnum):
     EXECUTABLE_SYMLINK = "executable_symlink"
     EXECUTABLE_MISSING = "executable_missing"
     EXECUTABLE_NOT_FILE = "executable_not_file"
+    EXECUTABLE_EMPTY = "executable_empty"
     EXECUTABLE_PERMISSION_DENIED = "executable_permission_denied"
     BINARY_MISMATCH = "binary_mismatch"
     CODING_CONFIGURATION = "coding_configuration"
@@ -109,6 +110,8 @@ def executable_refusal(executable: Path | str) -> PersonalStartupRefusal | None:
         return PersonalStartupRefusal.EXECUTABLE_NOT_FILE
     if not os.access(executable, os.X_OK):
         return PersonalStartupRefusal.EXECUTABLE_PERMISSION_DENIED
+    if info.st_size == 0:
+        return PersonalStartupRefusal.EXECUTABLE_EMPTY
     return None
 
 

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import os
+import pwd
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -55,11 +56,18 @@ def test_launch_uses_explicit_native_profile_and_opt_in_mcp(tmp_path: Path) -> N
     workspace = AgentWorkspace.scratch(tmp_path / "workspace", "/bin")
 
     default = claude_launch(binary, home, tmp_path, workspace, output_schema=SCHEMA)
+    team = claude_launch(
+        binary, home, tmp_path, workspace, output_schema=SCHEMA, team=True
+    )
     granted = claude_launch(
         binary, home, tmp_path, replace(workspace, mcp=True), output_schema=SCHEMA
     )
 
     assert VERSIONS["claude"] == CLAUDE_VERSION
+    environment = {item.name: item.value for item in default.environment}
+    assert environment["HOME"] == str(tmp_path)
+    assert environment["USER"] == pwd.getpwuid(os.getuid()).pw_name
+    assert "USER" not in {item.name for item in team.environment}
     assert "--strict-mcp-config" in default.argv
     assert "--mcp-config" not in default.argv
     assert granted.argv == (*default.argv, "--mcp-config", str(config))
@@ -365,6 +373,11 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
     ("change", "expected"),
     [
         ("api_error", "claude_api_error"),
+        ("login", "claude_authentication_failed"),
+        ("login_result", "claude_authentication_failed"),
+        ("unauthorized", "claude_authentication_failed"),
+        ("auth_code", "claude_authentication_failed"),
+        ("team_login", "claude_api_error"),
         ("team_valid", "claude_api_error"),
         ("team_version", "claude_invalid_stream"),
         ("team_model", "claude_invalid_stream"),
@@ -418,7 +431,13 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
     team = change.startswith("team_")
     if team:
         init["apiKeySource"] = "ANTHROPIC_API_KEY"
-    if change == "team_version":
+    if change in ("login", "team_login"):
+        message["content"] = [
+            {"type": "text", "text": "Not logged in · Please run /login"}
+        ]
+    elif change == "unauthorized":
+        result["api_error_status"] = 401
+    elif change == "team_version":
         init["claude_code_version"] = "9.8.7"
     elif change == "team_model":
         init["model"] = "custom-model"
@@ -445,6 +464,11 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
         {"type": "assistant", "session_id": "session", "message": message},
         result,
     ]
+    if change == "auth_code":
+        events[2]["error"] = "authentication_failed"
+    elif change == "login_result":
+        del events[2]
+        result["result"] = "Not logged in · Please run /login"
     if change == "trailing":
         events.append(result)
     elif change == "repeated":
@@ -459,5 +483,24 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
             reader, sink, SCHEMA, workspace, read_only=True, team=team
         )
 
+    assert failure.value.args == (expected,)
+    assert not sink.ledger.rows()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("team", [False, True])
+async def test_plain_sign_in_refusal_before_init_is_private(
+    tmp_path: Path, team: bool
+) -> None:
+    workspace = AgentWorkspace.scratch(tmp_path / "scratch", "/bin")
+    sink = ClaudeUsageSink()
+    reader = asyncio.StreamReader(limit=FRAME_BYTES)
+    reader.feed_data(b"Not logged in. Please run /login private-value\n")
+    reader.feed_eof()
+
+    with pytest.raises(PersonalTurnError) as failure:
+        await read_claude_turn(reader, sink, SCHEMA, workspace, team=team)
+
+    expected = "claude_invalid_stream" if team else "claude_authentication_failed"
     assert failure.value.args == (expected,)
     assert not sink.ledger.rows()
