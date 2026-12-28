@@ -11,11 +11,11 @@ from kora.api.installed_worker import installed_worker_profile
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import run
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.graph_execution_contract import check_detached_execution_contract
 from kora.engine.graph_output_inventory import read_graph_output_inventory
 from kora.engine.readiness import prepare_readiness
 from kora.engine.subgraphs import Work
+from kora.graph import CompiledGraph, compile_graph
 from kora.scheduler.loop import bounded_claim_scheduler
 from kora.scheduler.subgraphs import SubgraphScheduler
 from tests.api.deployment_cases import NAMESPACE, preparer

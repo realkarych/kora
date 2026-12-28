@@ -3,20 +3,18 @@ from typing import Final, Literal, overload
 
 from pydantic import MISSING, BaseModel
 
-from kora.dsl.authoring import (
+from kora.graph.authoring import (
     CompareSets,
     Input,
     Merge,
     PickWinner,
     Project,
-    Retry,
     Schema,
     StructuredOutput,
     VcsRef,
 )
-from kora.dsl.choices import CheckRule, Harness, TriggerRule
-from kora.dsl.harness import Claude, Codex, Pi
-from kora.dsl.references import (
+from kora.graph.choices import CheckRule
+from kora.graph.references import (
     AgentStep,
     CandidateStep,
     Change,
@@ -32,7 +30,9 @@ from kora.dsl.references import (
     TransformStep,
     static_only,
 )
-from kora.dsl.steps import SubgraphBody
+from kora.graph.steps import SubgraphBody
+from kora.harness import Claude, Codex, Harness, Pi
+from kora.policy import Retry, TriggerRule
 
 
 class Nodes:

@@ -35,4 +35,4 @@ Kora records events for each attempt, stores published outputs as artifacts (`ar
 | `classify` | Node ID inside the graph |
 | `att_...` | One execution attempt of a node inside a run |
 | `art_...` | Saved immutable output such as `summary` or `session` |
-| `PARAMS` | The constant you import from `kora.dsl` to read the run’s validated JSON parameters |
+| `PARAMS` | The constant you import from `kora.graph` to read the run’s validated JSON parameters |

@@ -40,7 +40,7 @@ kora doctor --personal
 | --- | --- | --- |
 | `DSL003` | Unassigned `node.agent(...)`, missing input name, invalid path, or cycle | Assign the agent to a local variable and name each input, for example `inputs=[Input("data", PARAMS)]` |
 | `DSL011` | Unknown keyword argument or `retry` set on fixed `feedback_report` | Match the keyword spelling from the hint, remove `retry` from `kora.standalone.feedback_report`, and place retries on the upstream agent |
-| `DSL016` | Invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Group all Kora names in one `from kora.dsl import ...` statement. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
+| `DSL016` | Invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Use one [allowed import](./dsl.md#allowed-imports) per module and list each name once. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
 | `IR018` on `config.harness` | An agent uses a different harness from the running service | Set `harness=Harness.CLAUDE`, `harness=Harness.CODEX` or `harness=Harness.PI` on every agent to match the service and recompile |
 | `IR028` | Disallowed personal option (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, secrets) or invalid `feedback_report` `topic` | Remove unsupported personal fields. For `feedback_report` grouping, restrict `topic` to `billing` and `delivery` via `Literal`, `enum`, or `const`, or use a standalone agent. |
 
@@ -81,7 +81,7 @@ kora artifact art_ID
 | Error or symptom | Cause | Fix |
 | --- | --- | --- |
 | `CLT002` timeout or Ctrl-C | `kora run`, `trigger --wait`, and `result --wait` default to 120 seconds (`--timeout` allows `1` to `600`). Stopping the wait leaves the run active. | Resume with `kora result run_ID --wait --timeout 600`, inspect `kora events run_ID`, or cancel with `kora cancel run_ID --preview` |
-| Step did not retry | The default is one attempt. `provider_limited` stops immediately. A wrong label that fits the schema never triggers `artifact_invalid`. | Add `Retry` to the `kora.dsl` import and set `retry=Retry(max_attempts=2)` on an [eligible step](./retries.md). Inspect `kora events run_ID` and wait before trying again after `provider_limited`. |
+| Step did not retry | The default is one attempt. `provider_limited` stops immediately. A wrong label that fits the schema never triggers `artifact_invalid`. | Import `Retry` from `kora.policy` and set `retry=Retry(max_attempts=2)` on an [eligible step](./retries.md). Inspect `kora events run_ID` and wait before trying again after `provider_limited`. |
 | `worker_shutdown` | Personal service stopped mid-step | Restart with `kora up`, check `kora cost run_ID` for recorded usage, and start a new run |
 | HTTP 503 `API011` on deploy, start, or read | Graph preparation or read wait slots were temporarily busy | `kora deploy` and `kora run` auto-retry deploy up to 3 times. Retry reads directly. For a start, reuse the original key and inputs if supplied. Otherwise check `kora runs` before retrying. |
 

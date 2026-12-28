@@ -5,7 +5,8 @@ from typing import NamedTuple, Never
 
 from pydantic import MISSING
 
-from kora.dsl import CompileFindings, CompileIncomplete, compile_graph
+from kora.errors import CompileIncomplete
+from kora.graph import CompileFindings, compile_graph
 from kora.ir.checked_review import STOP, QuoteUnavailable, checked_review, quote_report
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject, JsonValue

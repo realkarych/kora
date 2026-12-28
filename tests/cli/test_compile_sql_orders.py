@@ -7,7 +7,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir import validate_first_slice_configuration
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
@@ -213,8 +213,8 @@ def test_deployment_profiles_still_refuse_bound_vcs_approval(
             "DSL016",
         ),
         (
-            "from kora.dsl import (",
-            "from kora.dsl import StructuredOutput, VcsRef\nfrom kora.dsl import (",
+            "from kora.graph import (",
+            "from kora.graph import StructuredOutput, VcsRef\nfrom kora.graph import (",
             "DSL016",
         ),
     ],

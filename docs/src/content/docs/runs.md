@@ -123,7 +123,7 @@ kora run graph.py \
 
 ## Retry a step within a run
 
-To retry an eligible step once in the same personal run, include `Retry` in your `kora.dsl` import and set `retry=Retry(max_attempts=2)` on the step. Each attempt gets a new `att_` ID. See [Retries](./retries.md) for the list of errors.
+To retry an eligible step once in the same personal run, import `Retry` from `kora.policy` and set `retry=Retry(max_attempts=2)` on the step. Each attempt gets a new `att_` ID. See [Retries](./retries.md) for the list of errors.
 
 ## Access limits in team installations
 

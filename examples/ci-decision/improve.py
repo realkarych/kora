@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 
 
 class ConfirmedMiss(BaseModel):

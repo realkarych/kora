@@ -53,8 +53,18 @@ SUPERVISOR_PROVIDER_IMPORTS: frozenset[str] = BASE | {"runner", "executor", "pro
 PLAIN_PROVIDER_IMPORTS: frozenset[str] = BASE | {"protocols"}
 ROW_READING_PROVIDER_IMPORTS: frozenset[str] = BASE | {"db", "protocols"}
 
+SDK_LAYERS: dict[str, frozenset[str]] = {
+    "kora": frozenset({"graph", "client"}),
+    "graph": frozenset({"ir", "harness", "policy"}),
+    "harness": frozenset({"ir"}),
+    "policy": frozenset({"ir"}),
+    "eval": frozenset({"protocols"}),
+    "extensions": frozenset({"protocols"}),
+    "errors": frozenset({"ir", "client", "graph"}),
+}
+
 LAYERS: dict[str, frozenset[str]] = {
-    "kora": frozenset(),
+    **SDK_LAYERS,
     "observability": frozenset(),
     "cel": frozenset({"observability"}),
     "ir": frozenset({"cel", "observability"}),
@@ -70,10 +80,10 @@ LAYERS: dict[str, frozenset[str]] = {
     "api": BASE | {"engine", "db", "models", "cel_eval", "cel", "protocols"},
     "scheduler": BASE | {"engine", "db", "cel_eval", "protocols"},
     "worker": BASE | {"client", "executor", "models", "protocols"},
-    "dsl": BASE | {"cel", "protocols"},
-    "cli": BASE | {"client", "models", "dsl", "cel", "protocols"},
+    "cli": BASE | {"client", "models", "graph", "errors", "cel", "protocols"},
     "mcp": BASE | {"client", "models", "protocols"},
-    "mcp.stdio": BASE | {"mcp", "client", "models", "dsl", "cel", "protocols"},
+    "mcp.stdio": BASE
+    | {"mcp", "client", "models", "graph", "errors", "cel", "protocols"},
     "plugins.runtime": SUPERVISOR_PROVIDER_IMPORTS | {"plugins.harness"},
     "plugins.harness": SUPERVISOR_PROVIDER_IMPORTS,
     "plugins.vcs": BASE | {"executor", "protocols"},
@@ -90,6 +100,7 @@ LAYERS: dict[str, frozenset[str]] = {
 
 SERVER_FREE: frozenset[str] = frozenset(
     {
+        *SDK_LAYERS,
         "observability",
         "cel",
         "ir",
@@ -99,7 +110,6 @@ SERVER_FREE: frozenset[str] = frozenset(
         "executor",
         "runner",
         "worker",
-        "dsl",
         "cli",
         "mcp",
         "mcp.stdio",
@@ -127,6 +137,7 @@ SERVER_LIBRARIES: frozenset[str] = frozenset(
 )
 SERVER_LIBRARY_FREE: frozenset[str] = frozenset(
     {
+        *SDK_LAYERS,
         "observability",
         "cel",
         "ir",
@@ -213,22 +224,12 @@ def dynamic_target(node: ast.Call) -> str | None:
     return ".".join([*base, remainder] if remainder else base)
 
 
-def module_level_nodes(tree: ast.Module) -> Iterator[ast.AST]:
-    pending: list[ast.AST] = list(tree.body)
-    while pending:
-        node = pending.pop()
-        yield node
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            pending.extend(ast.iter_child_nodes(node))
-
-
 def imported_modules(
     module: SourceModule, known: frozenset[str]
 ) -> Iterator[ImportedModule]:
     tree = parse_module(module)
     bindings = local_bindings(tree)
-    nodes = module_level_nodes(tree) if module.name == ROOT_PACKAGE else ast.walk(tree)
-    for node in nodes:
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield ImportedModule(node.lineno, alias.name, dynamic=False)
@@ -343,6 +344,8 @@ def import_violation(
         return f"dynamically imports {imported.target}"
     if not is_within(imported.target, ROOT_PACKAGE):
         return third_party_violation(module.name, importer_layer, imported.target)
+    if module.name in NAMESPACE_MODULES and imported.target != ROOT_PACKAGE:
+        return f"namespace package imports {imported.target}"
     return kora_violation(importer_layer, imported.target)
 
 
@@ -527,11 +530,16 @@ def test_control_plane_never_imports_compiler() -> None:
 
     imports = package_import_graph(source_root)
     consumers = {
-        package for package in imports if "dsl" in reachable_packages(imports, package)
+        package
+        for package in imports
+        if "graph" in reachable_packages(imports, package)
     }
 
-    assert consumers == {"cli", "mcp.stdio"}
-    assert "cel_eval" not in reachable_packages(imports, "dsl")
+    assert consumers == {"cli", "mcp.stdio", "kora", "errors"}
+    assert "cel_eval" not in reachable_packages(imports, "graph")
+    assert all(
+        package not in reachable_packages(imports, package) for package in SDK_LAYERS
+    )
 
 
 def test_checker_flags_forbidden_import_forms(tmp_path: Path) -> None:
@@ -697,6 +705,7 @@ def test_checker_resolves_namespace_subpackages_and_root_scope(tmp_path: Path) -
 
     assert describe_all(violations, tmp_path) == [
         "kora/__init__.py:3: kora may not import db (kora.db)",
+        "kora/__init__.py:2: kora may not import db (kora.db)",
         "kora/mcp/tools.py:1: mcp may not import mcp.stdio (kora.mcp.stdio)",
         "kora/runner/__init__.pyi:2: runner may not import db (kora.db)",
     ]

@@ -37,7 +37,7 @@ Health checks at `/healthz` and signed deliveries at `/api/v1/hooks/...` accept 
 
 ## Use the async Python client
 
-`kora.client.KoraClient` ships inside Kora's installed Python environment. The example below uses the source-install path (`$HOME/.local/share/kora/app/bin/python`). On a package install, use `<bundle>/runtime/bin/python3.11` instead (for example `/usr/lib/kora/runtime/bin/python3.11` on APT). Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
+`kora.Client` is the asynchronous `KoraClient` that ships inside Kora's installed Python environment. The example below uses the source-install path (`$HOME/.local/share/kora/app/bin/python`). On a package install, use `<bundle>/runtime/bin/python3.11` instead (for example `/usr/lib/kora/runtime/bin/python3.11` on APT). Pass `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])` when connecting to a private HTTPS CA.
 
 From the same shell with `KORA_URL`, `KORA_TOKEN`, and `run_id` set, read both the saved result and its attempt trace outline.
 
@@ -47,12 +47,13 @@ import asyncio
 import os
 import sys
 
-from kora.client import KoraClient, TraceViews
+from kora import Client
+from kora.client import TraceViews
 
 
 async def main() -> None:
     namespace = os.environ.get("KORA_NAMESPACE", "default")
-    async with KoraClient(os.environ["KORA_URL"], os.environ["KORA_TOKEN"]) as client:
+    async with Client(os.environ["KORA_URL"], os.environ["KORA_TOKEN"]) as client:
         saved = await client.get_run_result(namespace, sys.argv[1])
         trace = await client.attempt_trace(
             namespace, saved.response.run_id, saved.response.attempt_id
@@ -77,7 +78,7 @@ In VS Code, type `client.` to find operations and hover over a method to see its
 | `list_bound_inbox` | `status=BoundApprovalFilters.PENDING` |
 | `get_artifact_lineage` | `direction=LineageDirections.UPSTREAM` |
 
-If a write raises `ClientError` with `error.outcome == Outcome.UNKNOWN`, check the server state before retrying. The write may have succeeded. Import `ClientError` and `Outcome` from `kora.client`.
+If a write raises `ClientError` with `error.outcome == Outcome.UNKNOWN`, check the server state before retrying. The write may have succeeded. Import `ClientError` from `kora.errors` and `Outcome` from `kora.client`.
 
 When you finish these HTTP and Python calls in this terminal, run `unset KORA_URL KORA_TOKEN` (or open a fresh terminal) before returning to personal CLI commands such as `kora setup`, `kora up`, or `kora demo --run`.
 

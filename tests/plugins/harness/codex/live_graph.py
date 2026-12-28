@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from kora.dsl import Harness
+from kora.graph import Harness
 from kora.ir.cost import UsageRow
 from kora.ir.json import JsonObject, parse_json_object
 from kora.models.graphs import DeployResponse

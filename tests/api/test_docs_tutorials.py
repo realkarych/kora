@@ -68,12 +68,15 @@ async def test_ci_tutorial_compiles_one_file_offline(tmp_path: Path) -> None:
 def test_first_tutorial_examples_match_across_languages() -> None:
     english = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
     russian = (GUIDES / "ru/first-graph.md").read_text(encoding="utf-8")
+    reference = (GUIDES / "dsl.md").read_text(encoding="utf-8")
 
     english_blocks = FENCE.findall(english)
     russian_blocks = FENCE.findall(russian)
+    (imports,) = [code for kind, code in FENCE.findall(reference) if kind == "python"]
+    (source,) = [code for kind, code in english_blocks if kind == "python"]
 
     assert english_blocks == russian_blocks
-    assert len([code for kind, code in english_blocks if kind == "python"]) == 1
+    assert imports in source
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,8 @@ from kora.client.errors import (
     local_validation_error,
     validation_findings,
 )
-from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
+from kora.errors import CompileIncomplete
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.diagnostic_collection import DiagnosticCollectionError
 from kora.ir.json import JsonObject
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics

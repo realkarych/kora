@@ -1,3 +1,4 @@
+from enum import Enum
 from typing import Final, Literal
 
 from kora.ir.agent_workspace import HarnessOptions
@@ -21,3 +22,29 @@ class Claude(HarnessOptions):
 
 class Pi(HarnessOptions):
     """Use Pi with optional settings for this agent."""
+
+
+class Harness(Enum):
+    """Agent runner. Match CODEX, PI or CLAUDE to the personal service.
+
+    Use CLAUDE for a Git approval graph. The harness is pinned at deployment.
+    """
+
+    CODEX = "codex"
+    PI = "pi"
+    CLAUDE = "claude"
+
+
+__all__ = [
+    "CLAUDE_SONNET_5_5",
+    "GPT_5_4",
+    "GPT_6_SOL",
+    "HIGH",
+    "LOW",
+    "MEDIUM",
+    "XHIGH",
+    "Claude",
+    "Codex",
+    "Harness",
+    "Pi",
+]

@@ -96,7 +96,7 @@ Try this **handwritten** suggestion. For an actual review use the agent's `resul
 
 ```sh
 uv run --offline --no-sync python -I -B examples/ci-decision/candidate.py \
-  --preview 454bbc5853b74eabf60f77d1cea3408ea2ecdfe8c2b45e1715c21d806438a6aa <<'JSON'
+  --preview 7d12bd0a9b83b8f633e0a70370dc8e55f1a0d64c77e5d4c8f8991ffd5cae2c7d <<'JSON'
 {"hint":"quote_mismatch","quote":"expected 12, got 10"}
 JSON
 ```
@@ -249,9 +249,9 @@ Extend Kora's existing scheduler (`trigger_binding`) so teams can run a small go
 
 Keep the control-plane boundary unchanged: Python graphs still compile locally into static IR and CEL, and the control plane never executes graph-author Python. Improve authoring and multi-repo workflows across four targeted changes:
 
-1. **Implicit data dependencies (`src/kora/dsl/`):** When a node consumes an upstream output (for example `workspace=patch.change` or an explicit input reference), infer the dependency edge automatically and remove the need to declare `verify.after(patch)` in Git approval graphs.
+1. **Implicit data dependencies (`src/kora/graph/`):** When a node consumes an upstream output (for example `workspace=patch.change` or an explicit input reference), infer the dependency edge automatically and remove the need to declare `verify.after(patch)` in Git approval graphs.
 2. **Direct approval bindings and explicit publish step (DSL + IR + runtime):** Replace the explicit `Input` list and separate `ApprovalBindings(vcs_ref=ApprovalTarget.CHANGE, gate_digests=["inputs.gate"])` in Git approval graphs with direct node/output references (`binds=[patch.change, verify]`), disambiguating `VcsRef` vs `CommandResult` by artifact type and rejecting ambiguous multiple `VcsRef` bindings. Adding an explicit post-approval publication step requires a matching IR and runtime/trust-boundary addition (separate publisher container and credentials per [architecture](architecture.md#deployment-choices) and [trust](trust.md#who-can-act-on-a-result)), not just a DSL change.
-3. **Pydantic-to-JSON-Schema lowering (shipped static AST subset):** [src/kora/dsl/pydantic_schema.py](../src/kora/dsl/pydantic_schema.py) lowers declared Pydantic `BaseModel` subclasses for `params` and `output_schema` via purely static AST parsing ([graph definitions](graph.md#author-compile-release)), preserving zero-execution safety for `kora_compile` stdio MCP on untrusted checkouts and deterministically emitting Kora's closed Draft 2020-12 JSON Schema profile. Any future support for runtime Pydantic features outside that static subset must use an explicit opt-in client-side execution mode with a documented trust boundary.
+3. **Pydantic-to-JSON-Schema lowering (shipped static AST subset):** [src/kora/graph/pydantic_schema.py](../src/kora/graph/pydantic_schema.py) lowers declared Pydantic `BaseModel` subclasses for `params` and `output_schema` via purely static AST parsing ([graph definitions](graph.md#author-compile-release)), preserving zero-execution safety for `kora_compile` stdio MCP on untrusted checkouts and deterministically emitting Kora's closed Draft 2020-12 JSON Schema profile. Any future support for runtime Pydantic features outside that static subset must use an explicit opt-in client-side execution mode with a documented trust boundary.
 4. **Parameterized `repo` and `rev` targets (DSL + IR + policy):** Allow graphs to accept `repo` and `rev` from `PARAMS` so one versioned graph can operate across a fleet of repositories. Enforce strict repository URL normalization and namespace allowlists (rejecting `file://`, embedded credentials, and flag injection), and preserve check independence: an untrusted runtime `rev` (such as an external PR head) must never supply the revision used to trust `protected_paths` or verifier checks.
 
 ## 4. Explicit non-goals for this phase

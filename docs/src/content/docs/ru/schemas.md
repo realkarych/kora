@@ -1,15 +1,15 @@
 ---
 title: "Схемы и модели Pydantic"
-description: "Опишите параметры запуска и результаты шагов с помощью моделей Pydantic или Schema и Property из kora.dsl."
+description: "Опишите параметры запуска и результаты шагов с помощью моделей Pydantic или Schema и Property из kora.graph."
 sidebar:
   label: "Схемы"
 ---
 
-Опишите параметры запуска (`params`) и структурированные результаты шагов (`output_schema`) с помощью подкласса `BaseModel` из Pydantic или `Schema` из `kora.dsl`. Kora читает объявления без запуска вашего кода и проверяет данные по подмножеству JSON Schema Draft 2020-12.
+Опишите параметры запуска (`params`) и структурированные результаты шагов (`output_schema`) с помощью подкласса `BaseModel` из Pydantic или `Schema` из `kora.graph`. Kora читает объявления без запуска вашего кода и проверяет данные по подмножеству JSON Schema Draft 2020-12.
 
 ## Где применяются схемы
 
-- В персональном графе без аргумента `params` у `@graph` разрешён любой объект JSON, как при `Schema(type=JsonType.OBJECT)`.
+- В персональном графе без аргумента `params` у `@Graph` разрешён любой объект JSON, как при `Schema(type=JsonType.OBJECT)`.
 - В графе с Git без `params` допустим только пустой объект `{}`. При отборе кандидатов можно явно задать схему `params`. Графы с подтверждением через CLI отклоняют аргумент `params`.
 - Явная схема параметров должна допускать объект в корне. Читатели пространства имён видят сохранённую схему через `kora launchable-graphs`, поэтому не помещайте приватные данные в описания, заголовки и значения по умолчанию.
 - Агентам и встроенным операциям в персональном графе нужен `output_schema`. В корне укажите класс модели или `Schema(type=JsonType.OBJECT)`. При компиляции Kora добавляет в схему результата `"$schema": "https://json-schema.org/draft/2020-12/schema"`.
@@ -18,13 +18,16 @@ sidebar:
 
 ## Подмножество Pydantic BaseModel
 
-Импортируйте только нужные символы через абсолютный `from` без псевдонимов (`from pydantic import BaseModel, ConfigDict, Field` и `from typing import Literal, Optional`). Объявляйте обычные классы верхнего уровня с прямым наследованием от `BaseModel` до функции `@graph`. Внутри тела класса допускаются только типизированные поля, необязательный `model_config` или `pass`.
+Импортируйте только нужные символы через абсолютный `from` без псевдонимов (`from pydantic import BaseModel, ConfigDict, Field` и `from typing import Literal, Optional`). Объявляйте обычные классы верхнего уровня с прямым наследованием от `BaseModel` до функции `@Graph`. Внутри тела класса допускаются только типизированные поля, необязательный `model_config` или `pass`.
 
 ```python title="graph.py"
 from typing import Literal, Optional
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
 from pydantic import BaseModel, ConfigDict, Field
+
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, node
+from kora.harness import Harness
 
 
 class TicketItem(BaseModel):
@@ -44,7 +47,7 @@ class Verdict(BaseModel):
     reason: str | None = Field(default=None, description="Short explanation")
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL, params=TicketBatch)
+@Graph(namespace="default", runtime=Runtime.LOCAL, params=TicketBatch)
 def classify_batch() -> None:
     _triage = node.agent(
         "triage",
@@ -101,7 +104,7 @@ Kora добавляет `"additionalProperties": false` к каждой схем
 
 ## <span id="литеральные-словари-json-schema"></span>Schema и Property
 
-Добавьте `Schema`, `Property` и `JsonType` в существующий импорт из `kora.dsl`. Передайте `Schema(...)` прямо в `params` или `output_schema`. Каждый `Property(name, schema)` описывает одно поле. Список `required` задаёт обязательные поля и сохраняет их порядок.
+Добавьте `Schema`, `Property` и `JsonType` в существующий импорт из `kora.graph`. Передайте `Schema(...)` прямо в `params` или `output_schema`. Каждый `Property(name, schema)` описывает одно поле. Список `required` задаёт обязательные поля и сохраняет их порядок.
 
 Наберите `JsonType.`, чтобы увидеть доступные типы, в том числе `JsonType.NUMBER` для чисел и `JsonType.BOOLEAN` для логических значений. Если поле допускает несколько типов, перечислите их в списке, например `type=[JsonType.INTEGER, JsonType.NULL]`. В `enum` укажите сами допустимые значения, как в примере с двумя темами ниже.
 

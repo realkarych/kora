@@ -2,14 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.contracts import SCHEMA_DIALECT
 from kora.ir.document import GraphDocument
 from kora.ir.export import export_ir
 from tests.cli.test_compile_command import compile_json
 from tests.engine.graph_output_cases import child
 
-IMPLICIT_PARAMS = """from kora.dsl import (
+IMPLICIT_PARAMS = """from kora.graph import (
     PARAMS,
     Harness,
     Input,

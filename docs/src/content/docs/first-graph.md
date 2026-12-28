@@ -24,9 +24,9 @@ Save the example below as `graph.py`.
 <details>
 <summary>Optional editor hints for a Python environment</summary>
 
-In VS Code, choose the environment with `kora` installed using **Python: Select Interpreter**. If you run the offline compiler from source, [configure Pylance for the checkout](./install.md#offline-compiler-on-macos-or-linux). Type `from kora.dsl import` followed by a space and open suggestions to find `Input` and `StructuredOutput`. Hover over either name to read its docstring. Type `node.agent(` to see the arguments and their types.
+In VS Code, choose the environment with `kora` installed using **Python: Select Interpreter**. If you run the offline compiler from source, [configure Pylance for the checkout](./install.md#offline-compiler-on-macos-or-linux). Type `from kora.graph import` followed by a space and open suggestions to find `Input` and `StructuredOutput`. Hover over either name to read its docstring. Type `node.agent(` to see the arguments and their types.
 
-Type `Harness.` to see the choices for `harness`. The example uses `harness=Harness.CODEX`. For Pi, set `harness=Harness.PI`. Write these choices and `PARAMS` without quotes. To use your own defaults, leave the model unspecified. To choose settings for one step, import `harness` from `kora.dsl` and use `harness=harness.Codex(model=harness.GPT_5_4, effort=harness.HIGH, temperature=0.2)`. The same options work with `harness.Claude` and `harness.Pi`. Support for each option depends on the client and model. Keep names such as `"data"` and labels like `"delivery"` in quotes.
+Type `Harness.` to see the choices for `harness`. The example uses `harness=Harness.CODEX`. For Pi, set `harness=Harness.PI`. Write these choices and `PARAMS` without quotes. To use your own defaults, leave the model unspecified. To choose settings for one step, replace `from kora.harness import Harness` with `from kora.harness import GPT_5_4, HIGH, Codex` and use `harness=Codex(model=GPT_5_4, effort=HIGH, temperature=0.2)`. The same options work with `Claude` and `Pi`. Support for each option depends on the client and model. Keep names such as `"data"` and labels like `"delivery"` in quotes.
 
 </details>
 
@@ -35,7 +35,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora import Graph
+from kora.graph import PARAMS, Input, Runtime, StructuredOutput, node
+from kora.harness import Harness
 
 
 class SupportMessage(BaseModel):
@@ -46,7 +48,7 @@ class TopicResult(BaseModel):
     topic: Literal["billing", "delivery", "other"]
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL, params=SupportMessage)
+@Graph(namespace="default", runtime=Runtime.LOCAL, params=SupportMessage)
 def classify_support() -> None:
     _classify = node.agent(
         "classify",

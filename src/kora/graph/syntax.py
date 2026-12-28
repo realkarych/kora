@@ -10,29 +10,25 @@ from typing import Literal, TypeGuard, cast
 
 from pydantic import TypeAdapter, ValidationError
 
-from kora.dsl import harness
-from kora.dsl.authoring import (
+from kora import harness
+from kora.graph.authoring import (
     ApprovalBindings,
     Case,
     Export,
     Input,
-    Retry,
     StructuredOutput,
     VcsRef,
 )
-from kora.dsl.choices import (
+from kora.graph.choices import (
     CHOICE_NAMES,
     ApprovalChannel,
     ApprovalTarget,
     CheckRule,
-    Harness,
     OnExpiry,
-    RetryOn,
     Runtime,
-    TriggerRule,
     Vcs,
 )
-from kora.dsl.constructors import (
+from kora.graph.constructors import (
     CONFIG_NAMES,
     choice,
     config_fields,
@@ -40,14 +36,15 @@ from kora.dsl.constructors import (
     schema_object,
     workspace_options,
 )
-from kora.dsl.pydantic_schema import (
+from kora.graph.pydantic_schema import (
     SUPPORTED_PYDANTIC_IMPORTS,
     SUPPORTED_TYPING_IMPORTS,
     ModelSpec,
     lower_ast_model,
     parse_model_classes,
 )
-from kora.dsl.source import SOURCE_LABEL, SourceRefusal, literal
+from kora.graph.source import SOURCE_LABEL, SourceRefusal, literal
+from kora.harness import Harness
 from kora.ir.agent_workspace import HarnessOptions, pinned_workspace
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
@@ -82,6 +79,7 @@ from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
 from kora.ir.topology import BranchNode
 from kora.ir.transforms import InvalidTransform, path_text
+from kora.policy import Retry, RetryOn, TriggerRule
 
 MAX_TOKENS = 1024
 PREFLIGHT_LIMIT_HINT = (
@@ -727,6 +725,7 @@ def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
     return options
 
 
+_HARNESS_NAMES = frozenset({"Codex", "Claude", "Pi"})
 _HARNESS_CONSTANTS = {
     "LOW": harness.LOW,
     "MEDIUM": harness.MEDIUM,
@@ -741,14 +740,15 @@ _HARNESS_CONSTANTS = {
 def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
     if not isinstance(value, ast.Call):
         return choice(value, Harness), {}
-    if (
-        value.args
-        or not isinstance(value.func, ast.Attribute)
-        or not is_name(value.func.value, "harness")
-        or value.func.attr not in {"Codex", "Claude", "Pi"}
-    ):
+    if isinstance(value.func, ast.Name):
+        name = value.func.id
+    elif isinstance(value.func, ast.Attribute) and is_name(value.func.value, "harness"):
+        name = value.func.attr
+    else:
+        name = ""
+    if value.args or name not in _HARNESS_NAMES:
         raise SourceRefusal(
-            "Use harness.Codex(), harness.Claude() or harness.Pi() with keywords.",
+            "Use Codex(), Claude() or Pi() with keywords.",
             value.lineno,
         )
     options: JsonObject = {}
@@ -761,6 +761,8 @@ def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
             and item.attr in _HARNESS_CONSTANTS
         ):
             options[key] = _HARNESS_CONSTANTS[item.attr]
+        elif isinstance(item, ast.Name) and item.id in _HARNESS_CONSTANTS:
+            options[key] = _HARNESS_CONSTANTS[item.id]
         elif (
             isinstance(item, ast.Constant)
             and isinstance(item.value, str | int | float)
@@ -778,7 +780,7 @@ def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
             "Use a model ID, low/medium/high/xhigh effort and temperature 0 to 2.",
             value.lineno,
         ) from None
-    return value.func.attr.lower(), parsed.model_dump(mode="json")
+    return name.lower(), parsed.model_dump(mode="json")
 
 
 def parameter_agent(
@@ -1526,17 +1528,25 @@ def _model_type_uses(module: ast.Module) -> set[ast.AST]:
 def graph_function(
     module: ast.Module,
 ) -> tuple[ast.FunctionDef, frozenset[str], dict[str, ModelSpec], frozenset[str]]:
-    allowed = {
-        "kora.dsl": CONFIG_NAMES
+    declarations = (
+        CONFIG_NAMES
         | CHOICE_NAMES
         | REFERENCE_NAMES
         | PERSONAL_HELPERS
-        | {"approval", "graph", "node", "harness"},
+        | {"approval", "graph", "node"}
+    )
+    policies = frozenset({"Retry", "RetryOn", "TriggerRule"})
+    allowed = {
+        "kora": frozenset({"Graph", "harness"}),
+        "kora.graph": (declarations - policies) | {"Graph"},
+        "kora.harness": _HARNESS_NAMES | _HARNESS_CONSTANTS.keys() | {"Harness"},
+        "kora.policy": policies,
         "pydantic": SUPPORTED_PYDANTIC_IMPORTS,
         "typing": SUPPORTED_TYPING_IMPORTS,
     }
-    import_hint = "Add the DSL names you use to 'from kora.dsl import graph, node'."
+    import_hint = "Import graph declarations with 'from kora.graph import graph, node'."
     imported: dict[str, frozenset[str]] = {}
+    imports: frozenset[str] = frozenset()
     for statement in module.body:
         if not isinstance(statement, ast.ImportFrom):
             break
@@ -1549,25 +1559,34 @@ def graph_function(
             or module_name in imported
             or len(names) != len(statement.names)
             or not names <= allowed[module_name]
+            or not names.isdisjoint(imports)
         ):
             raise SourceRefusal(
-                "Use only the supported unaliased Python DSL imports.",
+                "Use only the supported unaliased Python graph imports.",
                 statement.lineno,
                 hint=import_hint,
             )
         imported[module_name] = names
-    imports = imported.get("kora.dsl", frozenset())
+        if module_name not in {"pydantic", "typing"}:
+            imports |= names
     used = imports.intersection(
         part.id
         for part in ast.walk(module)
         if isinstance(part, ast.Name) and isinstance(part.ctx, ast.Load)
     )
-    if not {"graph", "node"} <= imports or (
-        "approval" in used
-        and (used & PERSONAL_HELPERS or used.isdisjoint({"StructuredOutput", "VcsRef"}))
+    if (
+        "node" not in imports
+        or imports.isdisjoint({"graph", "Graph"})
+        or (
+            "approval" in used
+            and (
+                used & PERSONAL_HELPERS
+                or used.isdisjoint({"StructuredOutput", "VcsRef"})
+            )
+        )
     ):
         raise SourceRefusal(
-            "Use only the supported unaliased Python DSL imports.",
+            "Use only the supported unaliased Python graph imports.",
             module.body[0].lineno if module.body else None,
             hint=import_hint,
         )
@@ -1593,6 +1612,8 @@ def graph_function(
                 part.id in CHOICE_NAMES
                 or part.id in REFERENCE_NAMES
                 or part.id == "harness"
+                or part.id in _HARNESS_NAMES
+                or part.id in _HARNESS_CONSTANTS
             )
             and not (part.id in model_names and part in type_uses)
         ):
@@ -1600,8 +1621,9 @@ def graph_function(
         else:
             continue
         if symbol.id not in imports:
+            owner = next(name for name, names in allowed.items() if symbol.id in names)
             raise SourceRefusal(
-                f"Import {symbol.id} from kora.dsl before using it.", symbol.lineno
+                f"Import {symbol.id} from {owner} before using it.", symbol.lineno
             )
     body_statements = module.body[len(imported) :]
     if not body_statements:
@@ -1761,7 +1783,8 @@ def graph_syntax(
     decorator = function.decorator_list[0]
     if (
         not isinstance(decorator, ast.Call)
-        or not is_name(decorator.func, "graph")
+        or not isinstance(decorator.func, ast.Name)
+        or decorator.func.id not in {"graph", "Graph"} & used
         or decorator.args
     ):
         raise SourceRefusal(

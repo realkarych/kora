@@ -51,7 +51,7 @@ from os import fstat, listdir, stat
 from pathlib import Path
 from sys import argv
 
-from kora.dsl.compiler import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 
 def descriptors_for(path):
     target = stat(path)

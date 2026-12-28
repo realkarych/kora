@@ -13,7 +13,7 @@ from kora.api.routes import RouteName
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tokens import revoke_token
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.graph_json import TextBudget, render_object
 from kora.ir.json import JsonObject
 from kora.models.errors import ApiErrorCode

@@ -4,7 +4,7 @@ from typing import Literal
 import pytest
 from pydantic import ValidationError
 
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.agent_workspace import RepositoryGrant
 from kora.ir.config import AgentConfig
@@ -31,7 +31,7 @@ def graph_source(harness: str, options: JsonObject | None) -> str:
         declaration = f"\n        {fields},"
     return f"""from pydantic import BaseModel
 
-from kora.dsl import PARAMS, Harness, Input, Runtime, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, graph, node
 
 
 class Status(BaseModel):

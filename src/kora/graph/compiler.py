@@ -2,14 +2,14 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
-from kora.dsl.source import (
+from kora.graph.source import (
     SOURCE_LABEL,
     SourceRefusal,
     decode_source,
     local_source_label,
     read_source,
 )
-from kora.dsl.syntax import (
+from kora.graph.syntax import (
     CandidateGraph,
     DagSyntax,
     GraphSyntax,
@@ -22,6 +22,7 @@ from kora.ir.deployment_checks import check_authored_document, merge_diagnostics
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic, SourceLocation
 from kora.ir.document import GraphDocument
+from kora.ir.errors import GraphError
 from kora.ir.export import export_ir, render_ir_json
 from kora.ir.feedback import feedback_node
 from kora.ir.json import JsonObject
@@ -79,7 +80,7 @@ class CompileFindings:
         return merge_diagnostics((displayed,))
 
 
-class CompileIncomplete(RuntimeError):
+class CompileIncomplete(GraphError, RuntimeError):
     """Raised if validation stops before establishing whether a graph is valid."""
 
     def __init__(self) -> None:

@@ -54,10 +54,10 @@ from kora.db.tables import (
     run,
 )
 from kora.db.team_authentication import TeamDirectory
-from kora.dsl import CompiledGraph, compile_graph
 from kora.engine.graph_accounts import GraphAccounts
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_registration import Registration, register_worker
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.models.candidates import Candidate, CandidateStatus
 from kora.models.team_admin import IdentityAllowlistEntry

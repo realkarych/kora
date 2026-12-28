@@ -15,7 +15,7 @@ In the [weekly report](../examples/weekly-report/graph.py), an agent groups mess
 | What runs where? What should I install? | [Architecture and stack](architecture.md) | [Packages and providers](../pyproject.toml) |
 | How do I install, upgrade or publish Kora? | [Packages and releases](releases.md) | [Build](../.github/workflows/packages.yml) and [publish](../.github/workflows/publish.yml) |
 | Can one package import another? | [Import boundaries](architecture.md#import-boundaries) | [Import checks](../tests/architecture/test_import_layers.py) |
-| How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/dsl/) and [IR](../src/kora/ir/) |
+| How do I change a graph, a condition or a type? | [Graph definitions](graph.md) | [Compiler](../src/kora/graph/) and [IR](../src/kora/ir/) |
 | How do agents and people operate Kora? | [Interfaces](interfaces.md#operating-kora-through-an-agent) | [Routes](../src/kora/api/routes.py) |
 | How does a node run? | [Graph execution](execution.md) | [Engine](../src/kora/engine/) |
 | How do I connect Team users and workers? | [Team tokens](console.md#managing-team-access-tokens) and [HTTPS worker](interfaces.md#team-server-and-decoupled-worker) | [Compose deployment](../deploy/team-server/README.md) and [worker loop](../src/kora/standalone/team_http_worker_loop.py) |
@@ -23,7 +23,7 @@ In the [weekly report](../examples/weekly-report/graph.py), an agent groups mess
 | What did a run produce and cost? | [Data and evidence](data.md) | [Database](../src/kora/db/) |
 | Who may use a tool, see a result or approve an action? | [Trust and permissions](trust.md) | [Provider contracts](../src/kora/protocols/) |
 | What should an operator see and do? | [Console](console.md) | [Web app](../web/src/) |
-| How do skills, MCPs, evals and DSL authoring evolve? | [Capabilities, evals and authoring](evals.md) | [DSL](../src/kora/dsl/) and [IR schema](../knowledge/specs/ir.schema.json) |
+| How do skills, MCPs, evals and DSL authoring evolve? | [Capabilities, evals and authoring](evals.md) | [Graph declarations](../src/kora/graph/) and [IR schema](../knowledge/specs/ir.schema.json) |
 | How can a checked result reach a service? | [Custom publishers](custom-publishers.md) | [Offline adapters](../src/kora/plugins/publisher/offline.py) |
 | How do I verify a change? | [Development and verification](verification.md) | [Continuous integration](../.github/workflows/ci.yml) |
 

@@ -19,7 +19,7 @@ from tests.cli.test_compile_command import compile_json
 from tests.plugins.harness.codex.test_personal import server
 
 GRAPH = """
-from kora.dsl import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
+from kora.graph import PARAMS, Harness, Input, Runtime, StructuredOutput, graph, node
 from pydantic import BaseModel
 
 class Result(BaseModel):

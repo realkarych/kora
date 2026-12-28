@@ -37,7 +37,7 @@ printf 'Authorization: Bearer %s\n' "$KORA_TOKEN" | \
 
 ## Асинхронный Python-клиент
 
-Клиент `kora.client.KoraClient` входит в установленный Python Kora. В примере ниже указан путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` для APT). Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
+Асинхронный клиент `kora.Client` (он же `KoraClient`) входит в установленный Python Kora. В примере ниже указан путь сборки из исходников (`$HOME/.local/share/kora/app/bin/python`). Для пакетной установки замените его на `<bundle>/runtime/bin/python3.11` (например `/usr/lib/kora/runtime/bin/python3.11` для APT). Для приватного HTTPS CA передайте `ca_bundle=Path(os.environ["KORA_CA_BUNDLE"])`.
 
 В том же терминале с заданными `KORA_URL`, `KORA_TOKEN` и `run_id` прочитайте сохранённый результат и обзор трассировки попытки.
 
@@ -47,12 +47,13 @@ import asyncio
 import os
 import sys
 
-from kora.client import KoraClient, TraceViews
+from kora import Client
+from kora.client import TraceViews
 
 
 async def main() -> None:
     namespace = os.environ.get("KORA_NAMESPACE", "default")
-    async with KoraClient(os.environ["KORA_URL"], os.environ["KORA_TOKEN"]) as client:
+    async with Client(os.environ["KORA_URL"], os.environ["KORA_TOKEN"]) as client:
         saved = await client.get_run_result(namespace, sys.argv[1])
         trace = await client.attempt_trace(
             namespace, saved.response.run_id, saved.response.attempt_id
@@ -77,7 +78,7 @@ PY
 | `list_bound_inbox` | `status=BoundApprovalFilters.PENDING` |
 | `get_artifact_lineage` | `direction=LineageDirections.UPSTREAM` |
 
-Если при записи возникла ошибка `ClientError` и `error.outcome == Outcome.UNKNOWN`, проверьте состояние на сервере перед повтором. Запись могла пройти успешно. Импортируйте `ClientError` и `Outcome` из `kora.client`.
+Если при записи возникла ошибка `ClientError` и `error.outcome == Outcome.UNKNOWN`, проверьте состояние на сервере перед повтором. Запись могла пройти успешно. Импортируйте `ClientError` из `kora.errors`, а `Outcome` из `kora.client`.
 
 Когда закончите работу с HTTP и Python в этом терминале, выполните `unset KORA_URL KORA_TOKEN` (или откройте новый терминал), прежде чем возвращаться к локальным командам CLI вроде `kora setup`, `kora up` или `kora demo --run`.
 

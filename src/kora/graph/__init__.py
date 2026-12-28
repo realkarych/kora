@@ -1,10 +1,8 @@
-from kora.dsl import harness
-from kora.dsl.authoring import (
+from kora.graph.authoring import (
     ApprovalBindings,
     Case,
     Coalesce,
     CompareSets,
-    Config,
     Constant,
     Copy,
     Dependency,
@@ -17,38 +15,39 @@ from kora.dsl.authoring import (
     Project,
     Projection,
     Property,
-    Retry,
     Schema,
     StructuredOutput,
     VcsRef,
 )
-from kora.dsl.choices import (
+from kora.graph.choices import (
     FAIL_ATTEMPT,
     PARAMS,
     ApprovalChannel,
     ApprovalTarget,
     CheckRule,
-    Harness,
     JsonType,
     MergeMode,
     OnExpiry,
-    RetryOn,
     Runtime,
-    TriggerRule,
     Vcs,
 )
-from kora.dsl.compiler import (
+from kora.graph.compiler import (
     CompiledGraph,
     CompileFindings,
     CompileIncomplete,
     compile_graph,
 )
-from kora.dsl.nodes import node
-from kora.dsl.pydantic_schema import PydanticSchemaError, lower_pydantic_schema
-from kora.dsl.references import Change, CommandStep, Port, Step, StructuredStep
-from kora.dsl.steps import approval, branch, graph, optional, select, subgraph
+from kora.graph.nodes import node
+from kora.graph.pydantic_schema import PydanticSchemaError, lower_pydantic_schema
+from kora.graph.references import Change, CommandStep, Port, Step, StructuredStep
+from kora.graph.steps import approval, branch, graph, optional, select, subgraph
+from kora.harness import Harness
+from kora.policy.declarations import Config
+
+Graph = graph
 
 __all__ = [
+    "Graph",
     "FAIL_ATTEMPT",
     "PARAMS",
     "ApprovalBindings",
@@ -82,21 +81,17 @@ __all__ = [
     "Projection",
     "Property",
     "PydanticSchemaError",
-    "Retry",
-    "RetryOn",
     "Runtime",
     "Schema",
     "Step",
     "StructuredOutput",
     "StructuredStep",
-    "TriggerRule",
     "Vcs",
     "VcsRef",
     "approval",
     "branch",
     "compile_graph",
     "graph",
-    "harness",
     "lower_pydantic_schema",
     "node",
     "optional",

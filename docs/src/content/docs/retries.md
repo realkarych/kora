@@ -9,7 +9,7 @@ In a personal graph, `Retry` repeats one failed step with the same inputs. Use `
 
 ## Step retries
 
-`node.agent`, `node.transform`, and `node.command(..., op=...)` get one attempt by default. To allow a second attempt in [your first graph](./first-graph.md), add `Retry` and `RetryOn` to the existing `from kora.dsl import ...` statement. Set `retry` on the agent as shown below. This retries only when Kora reports `artifact_invalid`.
+`node.agent`, `node.transform`, and `node.command(..., op=...)` get one attempt by default. To allow a second attempt in [your first graph](./first-graph.md), add `from kora.policy import Retry, RetryOn` alongside the other imports. Set `retry` on the agent as shown below. This retries only when Kora reports `artifact_invalid`.
 
 ```python
 _classify = node.agent(
@@ -53,21 +53,22 @@ Use `retry=Retry(max_attempts=2)` for the default errors. To choose specific err
 Use `@subgraph` with `node.subgraph(...)` to repeat a sequence when a reviewer rejects a draft. Here `seed` extracts facts once. `draft` and `check` run at most twice. When `inputs.check.ok` is `true`, `accept` copies the draft text and `Export` makes it available as `refined.result`.
 
 ```python title="graph.py"
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     FAIL_ATTEMPT,
     PARAMS,
     Copy,
     Export,
-    Harness,
     Input,
     Project,
     Runtime,
     branch,
-    graph,
     node,
     subgraph,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
 
 
 class Note(BaseModel):
@@ -118,7 +119,7 @@ def refine_body() -> Export:
     return Export("result", accept.output)
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def refine_workflow() -> None:
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
     _publish = node.agent(
@@ -132,7 +133,7 @@ def refine_workflow() -> None:
 
 ### Subgraph syntax and rules
 
-- Include `subgraph`, `FAIL_ATTEMPT`, and `Export` in your `kora.dsl` import. Declare a parameterless function with `@subgraph` above `@graph(...)`. Use `-> Export` or let the editor infer the return type.
+- Include `subgraph`, `FAIL_ATTEMPT`, and `Export` in your `kora.graph` import. Declare a parameterless function with `@subgraph` above `@Graph(...)`. Use `-> Export` or let the editor infer the return type.
 - Call each declared `@subgraph` body exactly once via `var = node.subgraph("node_id", body=body_fn, max_attempts=N)` with integer `max_attempts` from `1` through `3`. Nested subgraphs, recursion, and cycles are rejected.
 - The outer graph must contain no `branch(...)` calls when using `@subgraph`.
 - Inside the body, declare exactly one binary `branch(...)` taking one complete `StructuredOutput` input (no `select(...)`). Route one side to `FAIL_ATTEMPT` and the other to a local step leading to the terminal output.

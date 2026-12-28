@@ -5,10 +5,10 @@ from typing import get_overloads, get_type_hints
 
 import pytest
 
-from kora import dsl
-from kora.dsl.choices import CHOICE_NAMES
-from kora.dsl.constructors import CONFIG_NAMES
-from kora.dsl.references import (
+from kora import graph, policy
+from kora.graph.choices import CHOICE_NAMES
+from kora.graph.constructors import CONFIG_NAMES
+from kora.graph.references import (
     AgentStep,
     CandidateStep,
     CheckStep,
@@ -28,8 +28,9 @@ from kora.ir.schema_keywords import SIMPLE_TYPES
 def test_configuration_classes_offer_the_same_fields_as_the_parser() -> None:
     declarations = {
         name: value
-        for name, value in vars(dsl).items()
-        if inspect.isclass(value) and issubclass(value, dsl.Config)
+        for module in (graph, policy)
+        for name, value in vars(module).items()
+        if inspect.isclass(value) and issubclass(value, graph.Config)
     }
     bases = {"Config", "Operation", "Output", "Projection"}
 
@@ -43,28 +44,32 @@ def test_configuration_classes_offer_the_same_fields_as_the_parser() -> None:
             parameter = signature.parameters[field.name]
             assert parameter.annotation is not inspect.Parameter.empty
             assert (parameter.kind == inspect.Parameter.KEYWORD_ONLY) == field.kw_only
-    assert issubclass(dsl.StructuredOutput, dsl.Output)
-    assert issubclass(dsl.VcsRef, dsl.Output)
-    assert issubclass(dsl.Project, dsl.Operation)
-    assert issubclass(dsl.Coalesce, dsl.Projection)
+    assert issubclass(graph.StructuredOutput, graph.Output)
+    assert issubclass(graph.VcsRef, graph.Output)
+    assert issubclass(graph.Project, graph.Operation)
+    assert issubclass(graph.Coalesce, graph.Projection)
 
 
 def test_choice_members_and_default_retry_track_execution_policy() -> None:
-    first = dsl.Retry(max_attempts=2)
-    second = dsl.Retry(max_attempts=3)
+    first = policy.Retry(max_attempts=2)
+    second = policy.Retry(max_attempts=3)
 
-    first.retry_on.append(dsl.RetryOn.COMMAND_FAILED)
+    first.retry_on.append(policy.RetryOn.COMMAND_FAILED)
 
-    assert CHOICE_NAMES <= set(dsl.__all__)
+    assert CHOICE_NAMES <= set(graph.__all__) | set(policy.__all__)
     assert [item.value for item in first.retry_on] == [e.value for e in RETRYABLE]
     assert [item.value for item in second.retry_on] == [e.value for e in DEFAULT_RETRY]
-    assert {item.value for item in dsl.RetryOn} == {e.value for e in RETRYABLE}
-    assert {item.value for item in dsl.TriggerRule} == set(RULES)
-    assert {item.value for item in dsl.JsonType} == SIMPLE_TYPES
+    assert {item.value for item in policy.RetryOn} == {e.value for e in RETRYABLE}
+    assert {item.value for item in policy.TriggerRule} == set(RULES)
+    assert {item.value for item in graph.JsonType} == SIMPLE_TYPES
 
 
 def test_public_dsl_classes_and_output_properties_describe_their_use() -> None:
-    exports = [vars(dsl)[name] for name in dsl.__all__]
+    exports = [vars(graph)[name] for name in graph.__all__] + [
+        policy.Retry,
+        policy.RetryOn,
+        policy.TriggerRule,
+    ]
     steps = (
         AgentStep,
         GitStep,
@@ -81,7 +86,7 @@ def test_public_dsl_classes_and_output_properties_describe_their_use() -> None:
 
     classes = {value for value in exports if inspect.isclass(value)}
     classes.update(steps)
-    classes.update((type(dsl.node), type(dsl.PARAMS), type(dsl.FAIL_ATTEMPT)))
+    classes.update((type(graph.node), type(graph.PARAMS), type(graph.FAIL_ATTEMPT)))
 
     for cls in classes:
         assert cls.__doc__, cls
@@ -101,22 +106,22 @@ def test_public_dsl_classes_and_output_properties_describe_their_use() -> None:
 @pytest.mark.parametrize(
     "declaration",
     [
-        dsl.graph,
-        dsl.subgraph,
-        dsl.branch,
-        dsl.approval,
-        dsl.optional,
-        dsl.select,
-        dsl.node.agent,
-        dsl.node.transform,
-        dsl.node.command,
-        dsl.node.check,
-        dsl.node.human_input,
-        dsl.node.subgraph,
+        graph.graph,
+        graph.subgraph,
+        graph.branch,
+        graph.approval,
+        graph.optional,
+        graph.select,
+        graph.node.agent,
+        graph.node.transform,
+        graph.node.command,
+        graph.node.check,
+        graph.node.human_input,
+        graph.node.subgraph,
         GateStep.after,
-        dsl.compile_graph,
-        dsl.lower_pydantic_schema,
-        dsl.CompileFindings.local_diagnostics,
+        graph.compile_graph,
+        graph.lower_pydantic_schema,
+        graph.CompileFindings.local_diagnostics,
     ],
 )
 def test_public_signatures_are_documented_and_have_no_untyped_options(
@@ -140,9 +145,9 @@ def test_public_signatures_are_documented_and_have_no_untyped_options(
 
 
 def test_static_graph_declarations_fail_clearly_if_executed() -> None:
-    runtime = dsl.Runtime.LOCAL
+    runtime = graph.Runtime.LOCAL
 
     with pytest.raises(RuntimeError, match="kora compile graph.py") as error:
-        dsl.graph(namespace="default", runtime=runtime)
+        graph.graph(namespace="default", runtime=runtime)
 
     assert "static" in str(error.value)

@@ -9,7 +9,7 @@ sidebar:
 
 ## Повторы отдельных шагов
 
-По умолчанию `node.agent`, `node.transform` и `node.command(..., op=...)` получают одну попытку. Чтобы разрешить вторую попытку в [первом графе](./first-graph.md), добавьте `Retry` и `RetryOn` в существующую строку `from kora.dsl import ...`. Задайте `retry` в вызове агента, как в примере ниже. Шаг повторится только при ошибке `artifact_invalid`.
+По умолчанию `node.agent`, `node.transform` и `node.command(..., op=...)` получают одну попытку. Чтобы разрешить вторую попытку в [первом графе](./first-graph.md), добавьте к импортам строку `from kora.policy import Retry, RetryOn`. Задайте `retry` в вызове агента, как в примере ниже. Шаг повторится только при ошибке `artifact_invalid`.
 
 ```python
 _classify = node.agent(
@@ -53,21 +53,22 @@ _classify = node.agent(
 Используйте `@subgraph` вместе с `node.subgraph(...)`, чтобы повторить несколько шагов, если черновик не прошёл проверку. Здесь `seed` извлекает факты один раз. `draft` и `check` выполняются не более двух раз. Если `inputs.check.ok` равно `true`, шаг `accept` копирует текст черновика, а `Export` делает его доступным как `refined.result`.
 
 ```python title="graph.py"
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     FAIL_ATTEMPT,
     PARAMS,
     Copy,
     Export,
-    Harness,
     Input,
     Project,
     Runtime,
     branch,
-    graph,
     node,
     subgraph,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
 
 
 class Note(BaseModel):
@@ -118,7 +119,7 @@ def refine_body() -> Export:
     return Export("result", accept.output)
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def refine_workflow() -> None:
     refined = node.subgraph("refine", body=refine_body, max_attempts=2)
     _publish = node.agent(
@@ -132,7 +133,7 @@ def refine_workflow() -> None:
 
 ### Синтаксис и ограничения подграфа
 
-- Добавьте `subgraph`, `FAIL_ATTEMPT` и `Export` в импорт из `kora.dsl`. Выше `@graph(...)` объявите функцию с декоратором `@subgraph` без параметров. Укажите `-> Export` или оставьте вывод типа редактору.
+- Добавьте `subgraph`, `FAIL_ATTEMPT` и `Export` в импорт из `kora.graph`. Выше `@Graph(...)` объявите функцию с декоратором `@subgraph` без параметров. Укажите `-> Export` или оставьте вывод типа редактору.
 - Вызывайте каждое объявленное тело `@subgraph` ровно один раз через `var = node.subgraph("node_id", body=body_fn, max_attempts=N)` с целым `max_attempts` от `1` до `3`. Вложенные подграфы, рекурсия и циклы запрещены.
 - Во внешнем графе не должно быть вызовов `branch(...)`, если используется `@subgraph`.
 - Внутри тела объявите ровно одно бинарное ветвление `branch(...)` с одним полным входом `StructuredOutput` (без `select(...)`). Одна ветка должна вести в `FAIL_ATTEMPT`, вторая — в локальный узел на пути к возвращаемому результату.

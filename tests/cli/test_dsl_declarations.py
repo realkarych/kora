@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from tests.engine.graph_output_cases import child
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -48,7 +48,8 @@ def test_typed_declarations_preserve_payloads_and_resolve_custom_ports() -> None
 @pytest.mark.parametrize(
     ("before", "after", "code"),
     [
-        ("from kora.dsl import", "from kora import", "DSL016"),
+        ("from kora.graph import", "from kora import", "DSL016"),
+        ("from kora.graph import", "from kora.dsl import", "DSL016"),
         ("Runtime.LOCAL", '"local"', "DSL016"),
         ("Harness.CODEX", '"codex"', "DSL016"),
         ("Harness.CODEX", "Runtime.LOCAL", "DSL016"),
@@ -193,7 +194,7 @@ def test_published_graph_snippets_compile(
     )
     paths: list[Path] = []
     for index, block in enumerate(blocks):
-        if "@graph(" in block:
+        if re.search(r"@[Gg]raph\s*\(", block):
             path = tmp_path / f"graph{index}.py"
             path.write_text(block)
             paths.append(path)
@@ -236,7 +237,7 @@ def test_unused_imports_do_not_select_a_graph_profile(
 def test_cannot_make_a_parameter_selection_optional(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     source = SOURCE.read_text().replace(
-        "from kora.dsl import (", "from kora.dsl import (optional, select,"
+        "from kora.graph import (", "from kora.graph import (optional, select,"
     )
     path.write_text(
         source.replace(INPUT, 'Input("data", optional(select(PARAMS, "message")))')
@@ -322,7 +323,7 @@ def test_unknown_port_suggests_the_declared_output(
 def test_branch_has_no_suggested_port(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     source = SOURCE.read_text().replace(
-        "from kora.dsl import (", "from kora.dsl import (branch,"
+        "from kora.graph import (", "from kora.graph import (branch,"
     )
     source = source.replace(
         "    _finish = node.transform(",
@@ -372,9 +373,9 @@ def test_agent_port_always_refers_to_the_declared_summary(
     ("before", "after", "suggestion"),
     [
         (
-            "from kora.dsl import",
+            "from kora.graph import",
             "from kora import",
-            "from kora.dsl import graph, node",
+            "from kora.graph import graph, node",
         ),
         (f"[{INPUT}]", '{"data": PARAMS}', "Input(name, source)"),
         (RETRY, '{"max_attempts": 2}', "Retry(max_attempts=2, retry_on=[RetryOn."),

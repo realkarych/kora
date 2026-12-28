@@ -13,7 +13,7 @@ from mcp.shared.message import SessionMessage
 
 from kora.client.settings import ClientSettings
 from kora.conformance.capture import captured
-from kora.dsl import CompiledGraph, CompileFindings, compile_graph
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.mcp.results import MCP_COMPONENT
 from kora.mcp.stdio import create_authoring_server
 from kora.observability import LoggingSettings

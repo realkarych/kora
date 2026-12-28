@@ -1,6 +1,9 @@
 from enum import Enum
 from typing import Final
 
+from kora.harness import Harness
+from kora.policy import RetryOn, TriggerRule
+
 
 class Runtime(Enum):
     """Runtime for an authored graph. Use LOCAL on the graph decorator."""
@@ -12,44 +15,6 @@ class Vcs(Enum):
     """Version control provider for a graph that checks out a revision."""
 
     GIT = "git"
-
-
-class Harness(Enum):
-    """Agent runner. Match CODEX, PI or CLAUDE to the personal service.
-
-    Use CLAUDE for a Git approval graph. The harness is pinned at deployment.
-    """
-
-    CODEX = "codex"
-    PI = "pi"
-    CLAUDE = "claude"
-
-
-class RetryOn(Enum):
-    """Failures eligible for a step retry.
-
-    ARTIFACT_INVALID covers output validation errors. ATTEMPT_FAILED covers
-    unsuccessful attempts, TIMEOUT a time limit and HARNESS_ERROR a runner
-    failure. Add COMMAND_FAILED explicitly to retry a failed built-in operation.
-    """
-
-    ATTEMPT_FAILED = "attempt_failed"
-    ARTIFACT_INVALID = "artifact_invalid"
-    TIMEOUT = "timeout"
-    HARNESS_ERROR = "harness_error"
-    COMMAND_FAILED = "command_failed"
-
-
-class TriggerRule(Enum):
-    """Readiness rule for a personal step after its predecessors finish.
-
-    ALL_SUCCESS requires every input. Use NONE_FAILED_MIN_ONE_SUCCESS or
-    ONE_SUCCESS with optional branch inputs. A failed producer blocks the join.
-    """
-
-    ALL_SUCCESS = "all_success"
-    NONE_FAILED_MIN_ONE_SUCCESS = "none_failed_min_one_success"
-    ONE_SUCCESS = "one_success"
 
 
 class MergeMode(Enum):

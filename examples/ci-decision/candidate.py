@@ -9,8 +9,9 @@ from tempfile import TemporaryDirectory
 from pydantic import MISSING
 
 from kora.api.graph_protection import ProtectionRejected, prompt_profile
-from kora.dsl import CompiledGraph, CompileFindings, CompileIncomplete, compile_graph
-from kora.dsl.source import SourceRefusal, read_source
+from kora.errors import CompileIncomplete, SourceRefusal
+from kora.graph import CompiledGraph, CompileFindings, compile_graph
+from kora.graph.source import read_source
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.standard_schema_policy import SchemaDomain

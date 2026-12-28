@@ -13,10 +13,10 @@ sidebar:
 
 | Форма | Значение | Правила |
 | --- | --- | --- |
-| `PARAMS` | Все параметры запуска | Импортируйте `PARAMS` из `kora.dsl`. Его нельзя оборачивать в `optional(...)` или передавать напрямую в `branch`. |
+| `PARAMS` | Все параметры запуска | Импортируйте `PARAMS` из `kora.graph`. Его нельзя оборачивать в `optional(...)` или передавать напрямую в `branch`. |
 | `producer.port` | Весь выход `StructuredOutput` предыдущего узла | Используйте `agent.summary`, `transform.output`, `feedback_report.report` или `search.port`, если указали своё имя выхода в `outputs=[StructuredOutput("matches")]` |
-| `select(ref, "a.b")` | Вложенное поле из `PARAMS` или `producer.port` | Импортируйте `select` из `kora.dsl`. Сегменты соответствуют `[A-Za-z_][A-Za-z0-9_]*`, длина до 4 096 символов. |
-| `optional(ref)` или `optional(select(ref, "a"))` | Вход из одной ветки при слиянии | Импортируйте `optional` из `kora.dsl` и задайте `trigger_rule` на шаге слияния |
+| `select(ref, "a.b")` | Вложенное поле из `PARAMS` или `producer.port` | Импортируйте `select` из `kora.graph`. Сегменты соответствуют `[A-Za-z_][A-Za-z0-9_]*`, длина до 4 096 символов. |
+| `optional(ref)` или `optional(select(ref, "a"))` | Вход из одной ветки при слиянии | Импортируйте `optional` из `kora.graph` и задайте `trigger_rule` на шаге слияния |
 
 Системные порты (`session` у агента и `result` у трансформации) нельзя привязывать как структурированные входы в персональных графах.
 
@@ -33,7 +33,7 @@ sidebar:
 
 ## Сигнатуры ветвлений и цели
 
-Импортируйте `branch` из `kora.dsl`. Для двух веток используйте `when`. Чтобы проверить несколько условий по порядку, добавьте в импорт `Case` и передайте список условий в `cases`.
+Импортируйте `branch` из `kora.graph`. Для двух веток используйте `when`. Чтобы проверить несколько условий по порядку, добавьте в импорт `Case` и передайте список условий в `cases`.
 
 ```python
 branch(
@@ -92,7 +92,7 @@ branch(
 
 ## Слияния, распространение пропусков и итоговый результат
 
-По умолчанию действует `trigger_rule=TriggerRule.ALL_SUCCESS`. Чтобы объединить ветки, из которых выполняется только одна, добавьте `TriggerRule` в импорт из `kora.dsl`. Для `trigger_rule` выберите `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` и оберните входы из этих веток в `optional(...)`.
+По умолчанию действует `trigger_rule=TriggerRule.ALL_SUCCESS`. Чтобы объединить ветки, из которых выполняется только одна, импортируйте `TriggerRule` из `kora.policy`. Для `trigger_rule` выберите `TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS` или `TriggerRule.ONE_SUCCESS` и оберните входы из этих веток в `optional(...)`.
 
 - Пропускаться могут только невыбранные ветки. Перед запуском слияния все его предшественники должны перейти в конечное состояние.
 - Упавший или отмененный производитель блокирует слияние даже при `trigger_rule=TriggerRule.ONE_SUCCESS`, переводя узел в `upstream_failed`.
@@ -106,23 +106,24 @@ branch(
 Этот персональный граф разбирает три случая по числу совпадений от агента и сводит сработавшую ветку в один итоговый объект.
 
 ```python title="graph.py"
-from kora.dsl import (
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import (
     PARAMS,
     Case,
     Coalesce,
     Constant,
-    Harness,
     Input,
     Project,
     Runtime,
-    TriggerRule,
     branch,
-    graph,
     node,
     optional,
     select,
 )
-from pydantic import BaseModel
+from kora.harness import Harness
+from kora.policy import TriggerRule
 
 
 class Matches(BaseModel):
@@ -133,7 +134,7 @@ class Outcome(BaseModel):
     route: str
 
 
-@graph(namespace="default", runtime=Runtime.LOCAL)
+@Graph(namespace="default", runtime=Runtime.LOCAL)
 def triage_matches() -> None:
     search = node.agent(
         "search",

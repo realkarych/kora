@@ -8,8 +8,9 @@ from tempfile import TemporaryDirectory
 
 from pydantic import MISSING
 
-from kora.dsl import CompileFindings, CompileIncomplete, compile_graph
-from kora.dsl.source import SourceRefusal, read_source
+from kora.errors import CompileIncomplete, SourceRefusal
+from kora.graph import CompileFindings, compile_graph
+from kora.graph.source import read_source
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
 from kora.ir.standard_schema_policy import SchemaDomain, domain_limits
@@ -19,7 +20,7 @@ from kora.ir.topology import AgentNode
 
 HERE = Path(__file__).resolve().parent
 TARGET = "examples/flaky-test/review.py"
-BASE = "a10d1d754ab6b6d8129d146fb25942842fcba31f73ab03838c234eb51a4ac3f3"
+BASE = "7dd11b56974173044400da7a6ab9754bc2377dff8ad74ec96b12d825564505ab"
 
 
 Outcome = tuple[str, str, str | None]

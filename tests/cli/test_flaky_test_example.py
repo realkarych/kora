@@ -7,7 +7,7 @@ import pytest
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.standard_schema_policy import SchemaDomain
 from kora.ir.standard_schema_validation import validate_standard_schema

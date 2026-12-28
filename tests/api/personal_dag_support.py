@@ -17,7 +17,7 @@ from kora.client import KoraClient
 from kora.conformance.capture import MAX_CAPTURE_BYTES, Capture, captured
 from kora.db.connection import Database
 from kora.db.tables import node_instance, run
-from kora.dsl import CompiledGraph, compile_graph
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
@@ -43,11 +43,12 @@ __all__ = ["preparer", "storage_dir"]
 RUN_TIMEOUT_SECONDS = 180
 RECORDED_INPUT_TOKENS = 50
 
-HEADER = """from kora.dsl import (
+HEADER = """from kora.graph import (
     PARAMS, Case, Coalesce, CompareSets, Constant, Copy, Harness, Input, JsonType,
     Merge, MergeMode, PickWinner, Project, Property, Runtime, Schema,
-    StructuredOutput, TriggerRule, branch, graph, node, optional, select,
+    StructuredOutput, branch, graph, node, optional, select,
 )
+from kora.policy import TriggerRule
 from pydantic import BaseModel
 
 class Ids(BaseModel):
