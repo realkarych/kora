@@ -29,6 +29,31 @@ def report_ir() -> JsonObject:
     return compiled.document
 
 
+@pytest.mark.asyncio
+async def test_report_declines_a_custom_command_without_echoing_it(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "warehouse.py"
+    path.write_text(
+        EXAMPLE.read_text().replace(
+            '["python", "-m", "kora.standalone.feedback_report"]',
+            '["pytest", "private-shipment-check"]',
+        )
+    )
+
+    result = await compile_json(path)
+
+    assert result.code == 1
+    assert not result.stdout
+    (error,) = findings_from(result).errors
+    assert error.code == "DSL016"
+    assert "arbitrary commands" in error.message
+    assert error.hint is not None
+    assert "feedback_report" in error.hint
+    assert "node.step" in error.hint
+    assert b"private-shipment-check" not in result.stderr
+
+
 def test_weekly_report_deploys_with_both_required_inputs(report_ir: JsonObject) -> None:
     graph = child(report_ir, "graph")
     agent = child(graph, "nodes", "triage")

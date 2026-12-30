@@ -237,7 +237,7 @@ An agent step specifies the task, available tools and expected outputs. The agen
 | Several independent candidates within one job | Parallel dependencies or bounded `fan_out` |
 | A reusable part of the same workflow | `subgraph` |
 
-In Personal, use a [pinned Python step](../docs/src/content/docs/extensions.md) for a function with declared inputs and a structured output. Install the reviewed module for each deployed version. The worker runs it with the service account’s permissions. `command` is the underlying IR kind (ADR-0012). This does not enable arbitrary shell commands or install a module on Team.
+In Personal, use a [pinned Python step](../docs/src/content/docs/extensions.md) for a function with declared inputs and a structured output. Install the reviewed module for each deployed version. The worker runs it with the service account’s permissions. `command` is the underlying IR kind (ADR-0012). Personal and local Team preflight explain this restriction when rejecting a graph with an arbitrary executable. Only Personal suggests `node.step`. The report syntax also rejects a different executable at compile time. The diagnostics omit command arguments.
 
 Two parallel candidates belong to one run when they compete for one decision. A thousand queries with independent outcomes use a thousand ordinary runs of the same release. Concurrency is bounded separately. A user can cancel one query without invalidating another.
 

@@ -581,7 +581,14 @@ def report_call(
         not isinstance(cmd, ast.List)
         or tuple(literal(item, item.lineno) for item in cmd.elts) != FEEDBACK_COMMAND
     ):
-        raise SourceRefusal("Use the installed feedback report command.", cmd.lineno)
+        raise SourceRefusal(
+            "The report step cannot run arbitrary commands.",
+            cmd.lineno,
+            hint=(
+                "Use the installed feedback_report command. In Personal, use "
+                "node.step with a pinned Python module for a custom check."
+            ),
+        )
     fixed_value(config["output_file"], REPORT_FILE)
     outputs = config["outputs"]
     if not _declares_structured_output(outputs, "report"):

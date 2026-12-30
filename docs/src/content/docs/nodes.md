@@ -191,14 +191,18 @@ _rank = node.command(
 
 It accepts only `cmd`, `inputs`, `outputs=[StructuredOutput("report")]`, and `output_file="report.json"`. Setting `retry` on this command fails compilation with `DSL011` and raw IR deployment with `IR028`, even for `Retry(max_attempts=1)`.
 
+Personal and local Team graphs reject arbitrary executables in `cmd`. For a custom check in Personal, use [a pinned Python function](./extensions.md) with `node.step`. On Team, run such a check separately.
+
 Use one of four sets of input names. Each includes `Input("data", PARAMS)` and complete `.summary` outputs from agents.
 
 | Input names | Mode | Upstream schema requirement |
 | --- | --- | --- |
-| `data`, `groups` | Topic ranking | Agent `output_schema` requires `groups` array whose items require `topic` restricted to `"billing"` and/or `"delivery"` via `enum` or `const` (`IR028` otherwise) |
+| `data`, `groups` | Topic ranking | Agent `output_schema` requires a `groups` array. Each item must require a `topic` with an `enum` or `const` constraint. |
 | `data`, `matches` | Single-match selection | Agent `output_schema` requires `ids` array of strings |
 | `data`, `suggestions` | Review list | Agent `output_schema` requires `ids` array of strings |
 | `data`, `left`, `right` | Two-agent comparison | Two independent agents (each on 1 attempt, no dependency between them) with `ids` array of strings |
+
+In Kora 0.1.3, use only `billing` and `delivery` for grouping. On `master`, the [weekly report](./examples.md#weekly-report-with-customer-deduplication) can use up to 128 topic IDs declared in the pinned schema. Console shows up to 100 topics in a table. Open **Output JSON** for larger reports.
 
 Validation failures exit with fixed codes mapped to failure reasons without printing private message text.
 

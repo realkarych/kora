@@ -57,6 +57,29 @@ def test_deployment_checks_accept_the_skeleton_chain() -> None:
     assert result.diagnostics.errors_omitted == 0
 
 
+@pytest.mark.parametrize("team", [False, True])
+def test_local_profiles_explain_the_limit_on_executable_commands(team: bool) -> None:
+    nodes = installable_chain_nodes()
+    config(nodes, "gate")["cmd"] = ["pytest", "private-shipment-check"]
+    document = chain_document(nodes)
+    selected = DeploymentSelection(
+        "claude", UNENFORCED, personal=not team, team_agent=team, local_team=team
+    )
+
+    result = check_deployment_document(document, selected, DEFAULT_POLICY)
+
+    assert not result.deployable
+    (refusal,) = [
+        error
+        for error in result.diagnostics.errors
+        if error.code == "IR028" and error.path == ("graph", "nodes")
+    ]
+    assert refusal.hint is not None
+    assert "arbitrary commands" in refusal.hint
+    assert ("node.step" in refusal.hint) is not team
+    assert "private-shipment-check" not in str(result.diagnostics)
+
+
 def test_deployment_checks_collect_findings_from_every_pass() -> None:
     nodes = installable_chain_nodes()
     nodes["gate"]["inputs"] = {
