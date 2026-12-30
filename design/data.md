@@ -185,6 +185,14 @@ Each actor can save one current preference per published graph version. The prim
 
 The API validates the private JSON document containing the settings and question. Keep run data and instructions out of it. Store its UTF-8 bytes in a SQLite BLOB or PostgreSQL `bytea` so the 4,096-byte limit also holds for UTF-16 SQLite databases. Reading or saving a preference grants no permission to access evidence or execute a judge.
 
+Revision [`attempt_patches_0047`](../src/kora/db/migrations/versions/0047_attempt_patches.py) adds two empty [patch tables](../src/kora/db/attempt_patches_v1.py). Stop previous writers before upgrading. SQLite and PostgreSQL use the same leases as `0046`, check the catalogs through `judge_preference` and verify the new tables and indexes before advancing the revision. Restore a compatible backup to downgrade.
+
+Each `attempt_patch` row belongs to one successful attempt. The publication transaction records the base Git revision (40 or 64 lowercase hex characters), byte count (0 through 8,388,608), SHA-256 digest and whether the server stored the bytes. The [store](../src/kora/db/attempt_patches.py) checks the run and namespace keys against the attempt's node and run. Reads use the `(run_id, attempt_id)` index and return up to 512 records in ascending attempt ID order. An extra record causes the read to fail.
+
+The optional `attempt_patch_payload` row holds the bytes and a sequence of 32-byte SHA-256 hashes as SQLite BLOBs or PostgreSQL `bytea`. Each attempt has its own copy. The server verifies the whole digest before storing bytes. Each read selects one 196,608-byte page or the shorter final page and checks its hash. A stored empty patch has one empty page at offset zero. Removing the payload leaves the metadata intact.
+
+The `ix_attempt_patch_due` index orders checks within a namespace by `next_check_at`, then `attempt_id`. Each pass takes up to 16 due records and checks the run's frozen retention policy before deleting bytes. Unfinished runs and unreadable policies get another check later. For finished runs, the earlier transcript or artifact deadline applies. Two indefinite periods require no further checks.
+
 #### Personal SQLite backups and upgrades
 
 On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Protect the backup like the original private state. Upgrade in place with the original state directory, ownership and permissions intact.

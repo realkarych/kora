@@ -3,7 +3,19 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import bindparam, case, delete, exists, func, insert, select, update
+from sqlalchemy import (
+    and_,
+    bindparam,
+    case,
+    delete,
+    exists,
+    func,
+    insert,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.attempt_patches_v1 import CHUNK_BYTES, HASH_BYTES, PATCH_BYTES
@@ -18,7 +30,7 @@ from kora.db.tables import (
     run,
 )
 from kora.db.transactions import writer_transaction
-from kora.db.types import normalise_timestamp
+from kora.db.types import POSTGRESQL, normalise_timestamp
 
 PATCH_LIMIT = 512
 EXPIRY_BATCH = 16
@@ -119,15 +131,16 @@ async def save_patch(
         .where(
             attempt.c.id == attempt_id,
             attempt.c.status == "succeeded",
-            ~exists().where(_PATCH.attempt_id == attempt_id),
         )
         .with_for_update(of=attempt)
     )
     scope = (await connection.execute(query)).one_or_none()
     if scope is None:
         raise ValueError("attempt cannot accept a patch")
-    await connection.execute(
-        insert(attempt_patch).values(
+    create = postgres_insert if connection.dialect.name == POSTGRESQL else sqlite_insert
+    statement = (
+        create(attempt_patch)
+        .values(
             attempt_id=attempt_id,
             run_id=_identity(scope[0]),
             namespace_id=_identity(scope[1]),
@@ -137,7 +150,11 @@ async def save_patch(
             stored=payload is not None,
             next_check_at=now if payload is not None else None,
         )
+        .on_conflict_do_nothing()
+        .returning(_PATCH.attempt_id)
     )
+    if await connection.scalar(statement) != attempt_id:
+        raise ValueError("attempt cannot accept a second patch")
     if payload is not None:
         await connection.execute(
             insert(attempt_patch_payload).values(
@@ -163,11 +180,10 @@ async def read_patches(
             case((_PATCH.size_bytes.between(0, PATCH_BYTES), _PATCH.size_bytes)),
             case((func.octet_length(_PATCH.sha256) <= 128, _PATCH.sha256)),
             case((_PATCH.stored.in_((True, False)), _PATCH.stored)),
-            exists().where(_DATA.attempt_id == _PATCH.attempt_id),
+            exists(1).where(_DATA.attempt_id == _PATCH.attempt_id),
         )
-        .select_from(attempt_patch.join(_ATTEMPTS, attempt.c.id == _PATCH.attempt_id))
+        .select_from(attempt_patch.join(_ATTEMPTS, and_(*_OWNER)))
         .where(
-            *_OWNER,
             _PATCH.namespace_id == _identity(namespace_id),
             _PATCH.run_id == _identity(run_id),
         )
@@ -207,7 +223,7 @@ async def read_patch_chunk(
             _PATCH.size_bytes == record.size_bytes,
             _PATCH.sha256 == record.sha256,
             _PATCH.stored.is_(True),
-            exists()
+            exists(1)
             .select_from(_ATTEMPTS)
             .where(*_OWNER, node_instance.c.node_path == record.node_path),
             func.length(_DATA.payload) == record.size_bytes,
@@ -267,7 +283,7 @@ async def expire_patches(
         select(
             case((func.octet_length(_PATCH.attempt_id) <= 52, _PATCH.attempt_id)),
             case((func.octet_length(_PATCH.run_id) <= 52, _PATCH.run_id)),
-            exists().select_from(_ATTEMPTS).where(*_OWNER),
+            exists(1).select_from(_ATTEMPTS).where(*_OWNER),
         )
         .where(
             _PATCH.namespace_id == _identity(namespace_id),
