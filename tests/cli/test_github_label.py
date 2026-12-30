@@ -711,3 +711,38 @@ async def test_product_job_and_inputs_come_only_from_private_settings(
         for call in peer.calls
         if call.payload is not None
     )
+
+
+@pytest.mark.asyncio
+async def test_product_usage_and_refusal_are_content_free_and_offline(
+    peer: Fixture,
+) -> None:
+    raw = event()
+    settings = peer.directory / "settings.json"
+    config = parse_json_object(json.loads(settings.read_bytes()))
+    settings.write_bytes(canonical_bytes({**config, "product": PRODUCT}))
+    env = environment(raw) | {
+        "KORA_TEAM_REPAIR": json.dumps(product_repair(raw)),
+        "HOME": str(peer.directory),
+        "PATH": "",
+    }
+
+    def invoke(*args: Path) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", AUDITED, SCRIPT, *args],
+            cwd=peer.directory,
+            input=raw + b" ",
+            env=env,
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+
+    usage = invoke()
+    refused = invoke(peer.directory)
+
+    assert usage.returncode == refused.returncode == 1
+    assert usage.stdout == refused.stdout == b""
+    assert usage.stderr == b"Usage: github_label.py PRIVATE_DIRECTORY\n"
+    assert refused.stderr == b"Cannot confirm the repair delivery.\n"
+    assert not peer.calls

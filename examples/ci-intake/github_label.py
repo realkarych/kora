@@ -413,6 +413,14 @@ def handle(
     return forward()
 
 
+def refusal_message(settings: str) -> str:
+    try:
+        repair(record(settings.encode()))
+    except ValueError:
+        return "Cannot confirm the repair delivery."
+    return "Cannot confirm the checkout repair delivery."
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("Usage: github_label.py PRIVATE_DIRECTORY")
@@ -428,4 +436,6 @@ if __name__ == "__main__":
         github_http.GitHubTransportError,
         httpx.HTTPError,
     ):
-        raise SystemExit("Cannot confirm the checkout repair delivery.") from None
+        raise SystemExit(
+            refusal_message(os.environ.get("KORA_TEAM_REPAIR", ""))
+        ) from None
