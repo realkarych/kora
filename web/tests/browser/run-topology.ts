@@ -826,6 +826,7 @@ export async function runTopologyChecks(output: string) {
     }
     diagnostics.check()
   }, true, true)
+  await checkJudgeSettings(output)
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
@@ -1553,4 +1554,87 @@ export async function checkFirstScreen(output: string) {
     assert.equal(await page.locator('.step-outcome .run-state').innerText(), 'Failed')
     diagnostics.check()
   }, true, true, true)
+}
+
+export async function checkJudgeSettings(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const toggle = page.getByRole('switch', { name: 'AI judge' })
+    const settings = { enabled: false, include_output: false, include_input: false, criterion: null,
+      allow_input: true, allow_output: true, revision: 'c'.repeat(64), criterion_from_graph: false,
+      step: 'route', destination: 'Local model' }
+    const question = 'Did the response follow the routing rule?'
+    const updated = { ...settings, enabled: true, include_input: true, criterion: question, revision: 'd'.repeat(64) }
+    let policy: unknown = settings
+    const commands: unknown[] = []
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', async route => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ json: { run_id: run, version_id: pin.graph_version_id, graph: pin.graph, sample: [run],
+          elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+          known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], entries: [], causes: [],
+          can_review: true, outcomes: ['hold', 'process'], judge_settings: policy } })
+        return
+      }
+      const { key, operation } = route.request().postDataJSON() as { key: string; operation: unknown }
+      commands.push(operation)
+      policy = updated
+      await route.fulfill({ json: { run_id: run, key, ...(commands.length === 1 ? { judge_settings: policy }
+        : { entry: { run_id: run, version_id: pin.graph_version_id } }) } })
+    })
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+    await page.getByText('Evaluate this run or prepare a case').press('Enter')
+
+    await toggle.press('Space')
+
+    assert(await page.getByLabel('Step output', { exact: true }).isChecked())
+    assert(!(await page.getByLabel('Step inputs', { exact: true }).isChecked()))
+    assert(await button('Assess').isDisabled())
+    assert(await button('Save AI judge').isDisabled())
+
+    await page.getByRole('textbox', { name: /Judge question/u }).fill(question)
+    await page.getByLabel('Step output', { exact: true }).press('Space')
+
+    assert(await button('Save AI judge').isDisabled())
+
+    await page.getByLabel('Step inputs', { exact: true }).press('Space')
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.setViewportSize({ width: colorScheme === 'light' ? 1280 : 320, height: 900 })
+      const form = page.locator('.judge-settings')
+
+      assert(await form.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+      await form.screenshot({ path: join(output, 'judge-' + colorScheme + '.png') })
+    }
+    await button('Save AI judge').press('Enter')
+    await page.getByText('AI judge settings saved.').waitFor()
+
+    assert.deepEqual(commands, [{ action: 'judge_settings', revision: settings.revision, enabled: true,
+      include_output: false, include_input: true, criterion: question }])
+    await checkKeyboardFocus(toggle)
+    assert(await button('Assess').isEnabled())
+
+    await page.locator('.process-review input[name="task"]').first().fill('routing')
+    await button('Assess').press('Enter')
+    await page.getByText('Review saved. Release remains manual.').waitFor()
+
+    assert.deepEqual(commands[1], { action: 'assess', expected: 'hold', task_id: 'routing', judge_revision: updated.revision })
+
+    policy = { ...settings, criterion_from_graph: true, criterion: question, allow_output: false, destination: null }
+    await button('Refresh review').press('Enter')
+    await page.getByText('Evaluate this run or prepare a case').press('Enter')
+    await toggle.press('Space')
+
+    assert(await page.getByText(/Ask an administrator to configure a judge/u).isVisible())
+    assert(await page.getByText(question).isVisible())
+    assert.equal(await page.getByRole('textbox', { name: /Judge question/u }).count(), 0)
+    assert(await page.getByLabel('Step output', { exact: true }).isDisabled())
+    assert(!(await page.getByLabel('Step output', { exact: true }).isChecked()))
+    assert(await button('Save AI judge').isDisabled())
+    assert.deepEqual(diagnostics.events, [])
+  }, false, true)
 }

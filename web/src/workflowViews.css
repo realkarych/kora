@@ -134,6 +134,44 @@
 .process-review textarea { min-height: 10rem; }
 .process-review button { margin: 4px 8px 4px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; }
 
+.process-review .judge-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 72ch;
+  padding: 12px 16px;
+  gap: 8px;
+  border-inline-start: 3px solid var(--selection-line);
+  background: var(--surface);
+}
+.judge-settings p { margin: 0; }
+.judge-settings input:not([type="checkbox"]) { background: var(--canvas); border-color: var(--field); }
+.judge-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.judge-line label { display: flex; align-items: center; min-height: 40px; gap: 8px; }
+.judge-line input { margin: 0; accent-color: var(--accent); width: 18px; height: 18px; }
+.judge-line code, .judge-line label:has(:disabled) { color: var(--muted); }
+.judge-line label:has([role="switch"]) { font-weight: 600; }
+@media (forced-colors: none) {
+  .judge-line input[role="switch"] {
+    appearance: none;
+    width: 36px;
+    height: 20px;
+    border: 0;
+    border-radius: 12px;
+    padding: 3px;
+    background: var(--muted);
+  }
+  .judge-line input[role="switch"]::before {
+    content: "";
+    display: block;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--canvas);
+  }
+  .judge-line input[role="switch"]:checked { background: var(--accent); }
+  .judge-line input[role="switch"]:checked::before { margin-inline-start: auto; }
+}
+
 .benchmark-plot { overflow-x: auto; }
 .benchmark-plot svg { display: block; width: 100%; min-width: 510px; font: 13px var(--font-sans); fill: var(--text); }
 .benchmark-plot [role="button"] { cursor: pointer; }
