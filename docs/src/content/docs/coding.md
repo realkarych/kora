@@ -24,6 +24,8 @@ Set `KORA_TEAM_REPOSITORIES` on both `kora serve-team` and `kora worker --runtim
 
 Replace the example revision with the full commit ID on both hosts and in the graph. Only the worker needs the checkout and permission to create Git worktrees. In Compose, pass the two values through service-specific overrides and mount the project on the worker. Restart both services after changing pins.
 
+To keep two revisions available together, register two JSON keys, such as `rates_current` and `rates_trial`. Give each its own full `rev` and MCP setting on both hosts. Both worker entries can point to the same trusted `path`. Each graph must pair its `repo` with the matching `rev`. Personal accepts the same aliases in its JSON mapping.
+
 To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent. Review the worker's private `mcp.toml` (Codex) or `mcp.json` (Claude Code or Pi) in `KORA_WORKER_AGENT_DIR`. A Claude Code attempt with MCP enabled requires this file. The worker copies it to a fresh profile and accepts only servers from that configuration. The token used to operate Kora through MCP stays with the external client.
 
 ## <span id="register-a-personal-project"></span>How to connect a project in Personal
