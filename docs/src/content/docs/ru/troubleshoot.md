@@ -137,4 +137,15 @@ tail -n 50 "$HOME/.local/share/kora/personal/service.log"
 - `standalone.personal_artifact_invalid` связывает `attempt_id` с точным правилом `artifact_invalid` без вывода отклонённых значений.
 - `engine.branch.failed` показывает сработавший лимит `values_limit_256` или `bytes_limit_4096`.
 
+На `master` после v0.1.3 при сбое Pi или Codex в Personal в журнале может появиться запись `standalone.personal_harness_failed`. Сверьте `run_id` и `attempt_id`, затем посмотрите поле `stage`.
+
+| Стадия | Что произошло |
+| --- | --- |
+| `stream_incomplete` | Поток данных клиента оборвался до получения полного ответа. |
+| `protocol_item_invalid` | Kora отклонила элемент ответа Codex. |
+| `protocol_response_invalid` | Kora не смогла прочитать сообщение, получила неожиданное событие или отклонила сообщение о завершении. |
+| `turn_failed` | Ход прервался по другой причине, например во время проверки списка инструментов. |
+
+По одной стадии нельзя установить причину сбоя. Это поле есть только в журнале службы. Даже неудачная попытка может расходовать квоту. Перед повтором проверьте [расходы запуска](./runs.md#cost).
+
 При ручном запуске `kora api` в терминале эти логи идут в stderr, а `KORA_TOKEN` и `KORA_MCP_TOKEN` печатаются в stdout один раз при первом старте. Храните `credentials` и `service.log` приватными.

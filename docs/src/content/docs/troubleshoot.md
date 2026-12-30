@@ -137,4 +137,15 @@ Useful log event names to filter on.
 - `standalone.personal_artifact_invalid` maps `attempt_id` to the exact `artifact_invalid` rule without logging rejected values.
 - `engine.branch.failed` reports `values_limit_256` or `bytes_limit_4096`.
 
+On `master` after v0.1.3, a failed Personal Pi or Codex attempt can also log `standalone.personal_harness_failed`. Match both `run_id` and `attempt_id` before reading `stage`.
+
+| Stage | Observation |
+| --- | --- |
+| `stream_incomplete` | The client stream ended before a complete response arrived. |
+| `protocol_item_invalid` | Kora rejected an item in the Codex response. |
+| `protocol_response_invalid` | Kora could not read a frame, received an unexpected event or rejected the completion. |
+| `turn_failed` | Another failure interrupted the turn, for example during a tool inventory check. |
+
+The stage alone cannot identify the underlying cause. It appears only in the service log. A failed attempt can still have recorded usage. Check [run cost](./runs.md#cost) before deciding whether to retry.
+
 Manual foreground `kora api` writes these logs to stderr and prints `KORA_TOKEN` and `KORA_MCP_TOKEN` to stdout once on first start. Keep `credentials` and `service.log` private.
