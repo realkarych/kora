@@ -522,3 +522,48 @@ def run_reviews_available(connection: Connection, *, previous: bool = False) -> 
         return connection.execute(_REVIEW_SQLITE).one() == (count, count, 0)
     absent, exact = connection.execute(_REVIEW_POSTGRES).one()
     return (absent if previous else exact) is True
+
+
+_PREFERENCE = metadata.tables["judge_preference"]
+_PREFERENCE_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=(
+            (
+                _PREFERENCE.name,
+                str(CreateTable(_PREFERENCE).compile(dialect=sqlite_dialect())).strip(),
+            ),
+        ),
+    )
+)
+_PREFERENCE_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam("names", expanding=True, value=(_PREFERENCE.name,)),
+    owner_index="",
+    objects=1,
+    indexes=1,
+    special=0,
+    columns=_columns((_PREFERENCE,)),
+    constraints=(
+        "ck_judge_preference_actor_digest_domain:CHECK "
+        "(octet_length(actor_digest::text) = 64 "
+        "AND actor_digest::text !~ '[^0-9a-f]'::text)",
+        "ck_judge_preference_document_size:CHECK (octet_length(document::text) "
+        ">= 1 AND octet_length(document::text) <= 4096)",
+        "ck_judge_preference_revision_domain:CHECK (octet_length(revision::text) "
+        "= 64 AND revision::text !~ '[^0-9a-f]'::text)",
+        "fk_judge_preference_graph_version_id_graph_version:FOREIGN KEY "
+        "(graph_version_id) REFERENCES graph_version(id)",
+        "pk_judge_preference:PRIMARY KEY (graph_version_id, actor_digest)",
+    ),
+)
+
+
+def judge_preferences_available(
+    connection: Connection, *, previous: bool = False
+) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else 1
+        return connection.execute(_PREFERENCE_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_PREFERENCE_POSTGRES).one()
+    return (absent if previous else exact) is True
