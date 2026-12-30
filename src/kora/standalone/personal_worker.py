@@ -31,6 +31,7 @@ from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
+    TurnStage,
     run_personal_turn,
 )
 from kora.plugins.harness.codex.personal_result import (
@@ -53,6 +54,7 @@ from kora.standalone.personal_diagnostics import (
     ArtifactIssue,
     log_artifact_issue,
     log_claude_login_required,
+    log_harness_failure,
     projection_issue,
 )
 from kora.standalone.personal_exchange import (
@@ -271,6 +273,7 @@ class PersonalWorker:
         sink = None
         reason = None
         diagnosis = None
+        stage = None
         if isinstance(self.channel.draft, UnavailableDraft):
             await complete(asyncio.to_thread(self._unstarted, closure))
             outcome = ErrorClass.HARNESS_ERROR
@@ -428,6 +431,11 @@ class PersonalWorker:
                     log_claude_login_required(claim)
                 elif failure.args == ("server_failed",):
                     reason = ExecutionFailureReason.NONZERO_EXIT
+                elif harness in ("codex", "pi") and failure.args not in (
+                    ("turn_stopped",),
+                    ("turn_stop_before_start",),
+                ):
+                    stage = failure.stage
             except PersonalResultError as failure:
                 outcome = failure.error_class
                 diagnosis = failure.diagnosis
@@ -441,7 +449,7 @@ class PersonalWorker:
             diagnosis,
             capture.finish() if capture else None,
         )
-        await self._finish(client, claim, payload, closure, delivery, sink)
+        await self._finish(client, claim, payload, closure, delivery, sink, stage)
 
     async def _close_unstarted(
         self,
@@ -484,6 +492,7 @@ class PersonalWorker:
         closure: PersonalClosure,
         delivery: TurnDelivery,
         sink: PersonalUsageSink | None,
+        stage: TurnStage | None = None,
     ) -> None:
         attempt = claim.attempt_id
         grant = claim.current_grant
@@ -518,5 +527,8 @@ class PersonalWorker:
             if not cancelled_completion(error):
                 raise
             self.channel.retire(claim)
+        else:
+            if stage is not None:
+                log_harness_failure(claim, stage)
         finally:
             self.channel.delivery = None

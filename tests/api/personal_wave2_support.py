@@ -232,6 +232,7 @@ class Workflow:
         pause_at: str = "",
         until_swept: bool = False,
         pair: RecordedPair | None = None,
+        frames: bytes | None = None,
     ) -> AsyncGenerator[tuple[KoraClient, Database], None]:
         if not source:
             restarted = await asyncio.to_thread(
@@ -285,6 +286,8 @@ class Workflow:
             harness=self.harness,
             slots=self.slots,
             pair=pair,
+            codex_frames=frames if self.harness == "codex" else None,
+            pi_frames=frames if self.harness == "pi" else None,
         )
         app = service.application(self.preparer)
         self.application = app

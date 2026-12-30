@@ -5,7 +5,15 @@ from kora.ir.json import JsonObject
 from kora.ir.parameter_issue import ParameterRule
 from kora.ir.transforms import InvalidTransform, project, references
 from kora.models.worker_claims import WorkerClaim
-from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
+from kora.observability import (
+    CATALOG,
+    ComponentLogger,
+    EventSpec,
+    FieldKind,
+    Level,
+    current_diagnostics,
+)
+from kora.plugins.harness.codex.personal import TurnStage
 
 COMPONENT = CATALOG.register_component("standalone")
 CLAUDE_LOGIN = CATALOG.register(
@@ -15,6 +23,15 @@ CLAUDE_LOGIN = CATALOG.register(
         Level.WARNING,
         "Check Claude Code sign-in with claude auth status.",
         {},
+    )
+)
+HARNESS_FAILED = CATALOG.register(
+    EventSpec(
+        "standalone.personal_harness_failed",
+        COMPONENT,
+        Level.WARNING,
+        "personal agent turn failed",
+        {"stage": FieldKind.STRING},
     )
 )
 ARTIFACT_INVALID = CATALOG.register(
@@ -77,27 +94,32 @@ def projection_issue(document: JsonObject) -> ArtifactIssue | None:
     return None
 
 
-def log_artifact_issue(claim: WorkerClaim, issue: ArtifactIssue) -> None:
+def _claim_logger(claim: WorkerClaim) -> ComponentLogger | None:
     diagnostics = current_diagnostics()
     if (
         diagnostics is None
         or not is_identifier(claim.run_id)
         or not is_identifier(claim.attempt_id)
-        or type(issue) is not ArtifactIssue
     ):
-        return
-    diagnostics.logger(COMPONENT).bind(
+        return None
+    return diagnostics.logger(COMPONENT).bind(
         run_id="run_" + claim.run_id, attempt_id="att_" + claim.attempt_id
-    ).emit(ARTIFACT_INVALID, reason=issue.value)
+    )
+
+
+def log_harness_failure(claim: WorkerClaim, stage: TurnStage) -> None:
+    logger = _claim_logger(claim)
+    if logger is not None and type(stage) is TurnStage:
+        logger.emit(HARNESS_FAILED, stage=stage.value)
+
+
+def log_artifact_issue(claim: WorkerClaim, issue: ArtifactIssue) -> None:
+    logger = _claim_logger(claim)
+    if logger is not None and type(issue) is ArtifactIssue:
+        logger.emit(ARTIFACT_INVALID, reason=issue.value)
 
 
 def log_claude_login_required(claim: WorkerClaim) -> None:
-    diagnostics = current_diagnostics()
-    if (
-        diagnostics is not None
-        and is_identifier(claim.run_id)
-        and is_identifier(claim.attempt_id)
-    ):
-        diagnostics.logger(COMPONENT).bind(
-            run_id="run_" + claim.run_id, attempt_id="att_" + claim.attempt_id
-        ).emit(CLAUDE_LOGIN)
+    logger = _claim_logger(claim)
+    if logger is not None:
+        logger.emit(CLAUDE_LOGIN)

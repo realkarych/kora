@@ -310,6 +310,10 @@ The separate [workspace transfer](../src/kora/plugins/runtime/docker/transfer.py
 
 ### Diagnostics
 
+After the control plane accepts a failed Personal Pi or Codex attempt, the [worker](../src/kora/standalone/personal_worker.py) can emit one `standalone.personal_harness_failed` warning. The [catalog](../src/kora/standalone/personal_diagnostics.py) allows only `stage` alongside the verified run and attempt IDs. An interrupted exchange gives `stream_incomplete`. A malformed or unrecognized Codex item gives `protocol_item_invalid`. An invalid frame, unexpected Pi event or malformed Codex completion gives `protocol_response_invalid`. Other turn exceptions use `turn_failed`, including tool inventory refusals. These stages describe observations and cannot establish a provider or network cause. Client values and exception details stay out of the warning. The stage stays out of stored events and API responses.
+
+Run `KORA_TEST_DATABASES=sqlite uv run --no-sync pytest tests/api/test_personal_graph_diagnostics.py tests/api/test_coding_scenario.py::test_cancelling_a_running_coding_step_closes_it_without_a_finished_patch` for [privacy, retries and successful turns](../tests/api/test_personal_graph_diagnostics.py) and [cancellation](../tests/api/test_coding_scenario.py).
+
 The team credentials provider emits `authentication.team.outcome` at DEBUG with the operation and a bounded outcome. Login identifiers, token values and digests stay out of the event. The [OIDC tests](../tests/plugins/authentication/test_oidc.py) and [session tests](../tests/api/test_team_sessions.py) run with `uv run --no-sync pytest tests/plugins/authentication/test_oidc.py tests/api/test_team_sessions.py`.
 
 [Issue #91](https://github.com/realkarych/kora/issues/91) owns unassigned rows of the [component activation inventory](https://github.com/realkarych/kora/blob/1b5483f73145fff73cd55ca650e1f77c3555a534/knowledge/specs/observability.md#7-component-coverage-and-activation). The implementing change owns its component’s row and adds one for a new component. Record the event catalog, safe fields, commands and named tests. Ship diagnostics and their evidence with the component.

@@ -17,7 +17,11 @@ from kora.ir.structured_json import (
 )
 from kora.ir.validation_diagnosis import root_object_mismatch
 from kora.observability.errors import raise_safe
-from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
+from kora.plugins.harness.codex.personal import (
+    FRAME_BYTES,
+    PersonalTurnError,
+    TurnStage,
+)
 from kora.plugins.harness.codex.personal_result import (
     CodexUsageSink,
     PersonalResultError,
@@ -192,9 +196,15 @@ class PiStream:
         line = await self.reader.readline()
         self.remaining -= len(line)
         self.events -= 1
-        _require(self.remaining >= 0 and self.events >= 0 and line.endswith(b"\n"))
-        event = _object(decode_json(line, max_bytes=FRAME_BYTES))
-        _require(event.get("type") in kinds)
+        _require(self.remaining >= 0 and self.events >= 0)
+        if not line.endswith(b"\n"):
+            raise PersonalTurnError(_INVALID, stage=TurnStage.STREAM_INCOMPLETE)
+        try:
+            event = decode_json(line, max_bytes=FRAME_BYTES)
+        except StructuredOutputValidationError:
+            raise_safe(PersonalTurnError(_INVALID, stage=TurnStage.RESPONSE_INVALID))
+        if not isinstance(event, dict) or event.get("type") not in kinds:
+            raise PersonalTurnError(_INVALID, stage=TurnStage.RESPONSE_INVALID)
         observe_stdout(line)
         return event
 

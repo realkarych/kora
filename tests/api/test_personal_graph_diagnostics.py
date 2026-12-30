@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 import pytest
 
@@ -7,14 +8,24 @@ from kora.conformance.capture import captured
 from kora.ir.json import JsonObject
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import LoggingSettings
+from kora.observability.catalog import RESERVED_KEYS
+from kora.plugins.harness.codex.personal import TurnStage
 from kora.protocols.time import SystemClock
-from kora.standalone.personal_diagnostics import ArtifactIssue, log_artifact_issue
+from kora.standalone.personal_diagnostics import (
+    ArtifactIssue,
+    log_artifact_issue,
+    log_harness_failure,
+)
 from tests.api.personal_dag_support import preparer, running_scenario, storage_dir
+from tests.api.personal_wave2_support import SINGLE_RETRY, Workflow
+from tests.plugins.harness.codex.test_app_server_output import terminal_frame
+from tests.plugins.harness.codex.test_coding import observed
 
 __all__ = ["preparer", "storage_dir"]
 
 MARKER = "private_graph_marker"
 ISSUE = "standalone.personal_artifact_invalid"
+HARNESS = "standalone.personal_harness_failed"
 
 MISSING = """
     link = node.transform(
@@ -213,3 +224,82 @@ def test_artifact_warning_rejects_bad_context_and_masks_registered_text() -> Non
     assert warning["reason"] == "[redacted]"
     assert MARKER.encode() not in capture.reader.data
     assert ArtifactIssue.ENUM.value.encode() not in capture.reader.data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("harness", "frames", "stage"),
+    [
+        ("pi", b"", "stream_incomplete"),
+        ("pi", b'{"type":"message_end","message":', "stream_incomplete"),
+        ("pi", b'{"type":"private_graph_marker"}\n', "protocol_response_invalid"),
+        (
+            "codex",
+            observed({"type": MARKER, "id": MARKER, "text": MARKER}, started=True),
+            "protocol_item_invalid",
+        ),
+        ("codex", observed({"type": "sleep", "id": MARKER}), "protocol_item_invalid"),
+        (
+            "codex",
+            observed({"type": "mcpToolCall", "server": MARKER, "tool": MARKER}),
+            "turn_failed",
+        ),
+        ("codex", terminal_frame({"turn": MARKER}), "protocol_response_invalid"),
+        ("codex", None, None),
+        ("pi", None, None),
+    ],
+)
+async def test_personal_harness_stage_is_private_and_once_per_failed_attempt(
+    storage_dir: Path,
+    preparer: DeploymentPreparer,
+    harness: Literal["codex", "pi"],
+    frames: bytes | None,
+    stage: str | None,
+) -> None:
+    source = SINGLE_RETRY.replace(
+        "Harness.CODEX", f"Harness.{harness.upper()}"
+    ).replace('prompt="b"', 'prompt="Check the shipment manifest"')
+    answers: dict[str, list[JsonObject]] = {
+        "Check the shipment manifest": [{"text": MARKER}, {"text": MARKER}]
+    }
+    with captured("api", LoggingSettings(), "graph-test", SystemClock().now) as capture:
+        flow = Workflow(storage_dir, capture, preparer, answers, harness=harness)
+
+        async with flow.serve(source, frames=frames) as (client, database):
+            states = await flow.finished(database)
+            page = (await client.list_run_events("default", flow.run_id)).response
+        records = capture.finish()
+
+    warnings = [record for record in records if record["event"] == HARNESS]
+    failures = [item for item in reversed(page.items) if item.kind == "attempt.failed"]
+    assert MARKER.encode() not in capture.reader.data
+    assert MARKER not in page.model_dump_json()
+    if stage is None:
+        assert states == {"b": ("succeeded", 1)}
+        assert not warnings
+        assert not failures
+        return
+    assert states == {"b": ("failed", 2)}
+    assert [item.reason for item in failures] == ["harness_error", "harness_error"]
+    assert stage not in page.model_dump_json()
+    assert [(r["run_id"], r["attempt_id"], r["stage"]) for r in warnings] == [
+        (flow.run_id, item.attempt_id, stage) for item in failures
+    ]
+    assert all(
+        record.keys() == RESERVED_KEYS | {"run_id", "attempt_id", "stage"}
+        for record in warnings
+    )
+
+
+def test_harness_warning_requires_valid_claim_identifiers() -> None:
+    run, attempt = "1" * 26, "0" * 26
+    invalid_run = WorkerClaim.model_construct(run_id=MARKER, attempt_id=attempt)
+    invalid_attempt = WorkerClaim.model_construct(run_id=run, attempt_id=MARKER)
+
+    with captured("api", LoggingSettings(), "graph-test", SystemClock().now) as capture:
+        log_harness_failure(invalid_run, TurnStage.TURN_FAILED)
+        log_harness_failure(invalid_attempt, TurnStage.TURN_FAILED)
+        records = capture.finish()
+
+    assert not any(record["event"] == HARNESS for record in records)
+    assert MARKER.encode() not in capture.reader.data

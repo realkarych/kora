@@ -26,7 +26,7 @@ from kora.models.run_cancellation import (
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import LoggingSettings
-from kora.plugins.harness.codex.personal import PersonalClosure
+from kora.plugins.harness.codex.personal import PersonalClosure, TurnStage
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.protocols.evidence import EvidenceScope
 from kora.protocols.history import GrantHistorySnapshot
@@ -149,12 +149,13 @@ class RegisteredWorker(PersonalWorker):
         closure: PersonalClosure,
         delivery: TurnDelivery,
         sink: PersonalUsageSink | None,
+        stage: TurnStage | None = None,
     ) -> None:
         if claim.node_path == "step1":
             assert closure.evidence is not None
             await pause(claim, self.stop)
             return
-        await super()._finish(client, claim, payload, closure, delivery, sink)
+        await super()._finish(client, claim, payload, closure, delivery, sink, stage)
 
 
 class RegisteredService(PersonalService):
