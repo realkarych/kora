@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { buffer } from 'node:stream/consumers'
 import { pipeline } from 'node:stream/promises'
 import type { Page } from 'playwright'
 import { holdDeniedTraceBody } from './attempt-trace.ts'
@@ -41,11 +42,16 @@ function part(offset: number, data = bytes) {
 
 async function checkDownload(output: string) {
   await journey('disabled', async (page, diagnostics) => {
-    const items = [patch, unchanged, ...['worker_only', 'expired', 'restricted'].map((availability, index) =>
-      ({ ...patch, availability, node_path: 'fix@' + String(4 + index) + '.edit', attempt_id: 'att_' + String(2 + index).repeat(26) }))]
+    const items = [patch, unchanged, ...['worker_only', 'expired', 'restricted'].flatMap((availability, index) =>
+      [patch, unchanged].map((item, variant) => {
+        const number = 2 + index * 2 + variant
+        return { ...item, availability, node_path: 'fix@' + String(number + 2) + '.edit', attempt_id: 'att_' + String(number).repeat(26) }
+      }))]
     const calls: string[] = []
     const region = page.getByRole('region', { name: 'Git patches' })
-    const button = download(page)
+    const rows = region.getByRole('listitem')
+    const button = rows.first().getByRole('button', { name: 'Download patch' })
+    const emptyQuery = '?attempt_id=' + unchanged.attempt_id + '&offset=0'
     let corrupt = false
     let downloads = 0
     page.on('download', () => { downloads++ })
@@ -66,6 +72,10 @@ async function checkDownload(output: string) {
       assert.equal(await request.headerValue('referer'), null)
       assert.equal(request.postData(), null)
       calls.push(search)
+      if (search === emptyQuery) {
+        await route.fulfill({ json: { ...envelope, items: [unchanged], chunk: { offset: 0, data_base64: '', next_offset: null } } })
+        return
+      }
       const offset = search === query + '0' ? 0 : pageSize
       await route.fulfill({ json: search ? part(offset, corrupt ? Buffer.alloc(bytes.length) : bytes) : { ...envelope, items } })
     })
@@ -74,10 +84,15 @@ async function checkDownload(output: string) {
     await button.waitFor()
     await page.evaluate(async () => { await document.fonts.ready })
 
-    assert.equal(await button.count(), 1)
+    assert.equal(await download(page).count(), 2)
     assert(await page.getByText('No saved result.').isVisible())
-    for (const label of ['No changes', 'Worker only', 'Expired', 'Transcript access required', '196,610 bytes']) {
-      assert(await region.getByText(label, { exact: true }).first().isVisible())
+    for (const [index, item] of items.entries()) {
+      const row = rows.nth(index)
+      const label = item.availability === 'available' ? 'Download patch' : item.availability === 'worker_only'
+        ? 'Worker only' : item.availability === 'expired' ? 'Expired' : 'Transcript access required'
+      assert(await row.getByText(item.empty ? 'No changes' : 'Changes', { exact: true }).isVisible())
+      assert(await row.getByText(item.empty ? '0 bytes' : '196,610 bytes', { exact: true }).isVisible())
+      assert(await row.getByText(label, { exact: true }).isVisible())
     }
     const details = region.locator('summary').first()
     await details.press('Enter')
@@ -121,6 +136,19 @@ async function checkDownload(output: string) {
 
     assert.equal(downloads, 1)
     assert.equal(await page.locator('a[download]').count(), 0)
+    const emptyButton = rows.nth(1).getByRole('button', { name: 'Download patch' })
+
+    const [emptyFile] = await Promise.all([page.waitForEvent('download'), emptyButton.press('Enter')])
+    await rows.nth(1).getByText(/SHA-256 verified/u).waitFor()
+    const content = await buffer(await emptyFile.createReadStream())
+
+    assert.equal(downloads, 2)
+    assert.equal(emptyFile.suggestedFilename(), 'kora-' + unchanged.attempt_id.slice(4) + '.patch')
+    assert.equal(content.length, 0)
+    assert.equal(hash(content), unchanged.sha256)
+    assert.deepEqual(calls, ['', query + '0', query + String(pageSize), query + '0', query + String(pageSize), emptyQuery])
+    assert(await emptyButton.evaluate(el => el === document.activeElement))
+    await emptyFile.delete()
     diagnostics.check()
   })
 }
@@ -333,7 +361,8 @@ async function checkUpdates() {
     await page.getByText('No changes').waitFor()
 
     assert.equal(reads, 2)
-    assert(await download(page).isVisible())
+    assert.equal(await download(page).count(), 2)
+    assert(await page.getByText('Changes', { exact: true }).isVisible())
     diagnostics.check()
   })
   for (const personal of [true, false]) {

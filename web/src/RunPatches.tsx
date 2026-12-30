@@ -99,29 +99,33 @@ export default function RunPatches({ scope, result, attempt, allowed, deny }: Pr
   </p>
   const items = attempt ? result.value.filter(item => item.attempt_id === attempt) : result.value
   if (!items.length) return null
-  const downloadable = allowed && items.some(item => !item.empty && item.availability === 'available')
+  const review = allowed && items.some(item => !item.empty && item.availability === 'available')
   return <section className="run-patches" aria-label="Git patches" ref={panel}>
     <div className="patch-heading">
       <h2><Icon name="commit" />Git patches</h2>
-      {downloadable && <p id={hint}>Review each patch before applying it manually.</p>}
+      {review && <p id={hint}>Review each patch before applying it manually.</p>}
     </div>
     <ul role="list">
       {items.map(patch => {
         const availability = !allowed && patch.availability === 'available' ? 'restricted' : patch.availability
         const id = hint + patch.attempt_id
+        const change = id + '-change'
         return <li key={patch.attempt_id}>
           <div id={id}><strong>{patch.node_path}</strong><code>{patch.attempt_id}</code></div>
           <div>
-            <span>{patch.size_bytes.toLocaleString('en-US')} {patch.size_bytes === 1 ? 'byte' : 'bytes'}</span>
+            <div className="patch-change" id={change}>
+              <strong>{patch.empty ? 'No changes' : 'Changes'}</strong>
+              <span>{patch.size_bytes.toLocaleString('en-US')} {patch.size_bytes === 1 ? 'byte' : 'bytes'}</span>
+            </div>
             <details>
               <summary>SHA-256 <code>{patch.sha256.slice(0, 12)}…</code></summary>
               <code>{patch.sha256}</code>
               Base revision<code>{patch.base_rev}</code>
             </details>
           </div>
-          {patch.empty ? <strong>No changes</strong> : availability === 'available'
+          {availability === 'available'
             ? <Download key={[patch.sha256, patch.base_rev, patch.node_path, patch.size_bytes].join('/')}
-              scope={scope} patch={patch} description={id + ' ' + hint} deny={deny} />
+              scope={scope} patch={patch} description={id + ' ' + change + (patch.empty ? '' : ' ' + hint)} deny={deny} />
             : <span>{unavailable[availability]}</span>}
         </li>
       })}

@@ -26,6 +26,8 @@
 .run-patches li + li { border-top: 1px solid var(--faint); }
 .run-patches li:last-child { padding-bottom: 0; }
 .run-patches li > :last-child { justify-self: end; }
+.patch-change { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.patch-change span { color: var(--muted); }
 .run-patches summary { width: fit-content; cursor: pointer; color: var(--accent); }
 .run-patches summary code { display: inline; color: inherit; }
 .run-patches details > code { margin-block: 4px; }
