@@ -237,7 +237,7 @@ An agent step specifies the task, available tools and expected outputs. The agen
 | Several independent candidates within one job | Parallel dependencies or bounded `fan_out` |
 | A reusable part of the same workflow | `subgraph` |
 
-For a Python task, use a `command` node to run a script or module that calls the function in the worker environment (ADR-0012). Declare its inputs and outputs on the node. The scheduler dispatches the command and the worker runs the Python code.
+In Personal, use a [pinned Python step](../docs/src/content/docs/extensions.md) for a function with declared inputs and a structured output. Install the reviewed module for each deployed version. The worker runs it with the service account’s permissions. `command` is the underlying IR kind (ADR-0012). This does not enable arbitrary shell commands or install a module on Team.
 
 Two parallel candidates belong to one run when they compete for one decision. A thousand queries with independent outcomes use a thousand ordinary runs of the same release. Concurrency is bounded separately. A user can cancel one query without invalidating another.
 

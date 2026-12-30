@@ -161,6 +161,10 @@ Have the teammate verify access with `kora session --json`. Revoke access later 
 
 ## Run Claude Code, Codex or Pi on the local worker
 
+The standard local HTTPS worker handles one attempt at a time. A long task can delay another run. For a waiting agent, check **Events**, dependencies, the graph account and worker registration. Look up the original run before trying again.
+
+The Team profile pins the model. Codex and Pi use `gpt-5.4`, Pi uses `low` effort, and Claude Code uses `claude-sonnet-5-5`. Omit `model` and `effort` in graphs for this profile. Confirm model access on the selected account before starting. For Git work, arrange a [private patch handoff](./coding.md#patch) with the worker operator first.
+
 Use a dedicated worker account for trusted jobs. In a Compose override, set `KORA_WORKER_AGENT_DIR` on the worker and mount that private directory read-only. It must belong to UID 10001 with mode `0700`. Supply a dedicated provider key in `api-key` and the pinned Linux amd64 executables for Claude Code 2.1.302 (`claude`), Codex 0.179.0 (`codex` and `codex-code-mode-host`) or Pi 1.10.0 (`pi`). Give each binary a sibling `<binary>.sha256` containing its trusted lowercase SHA-256 digest. Protect the key and digest files with mode `0600`.
 
 For Claude Code, use an Anthropic API key in `api-key`. Compose sets `KORA_TEAM_WORKER_HARNESS=claude` on the server when you select `KORA_WORKER_HARNESS=claude`. For a standalone worker, you can also select Claude with `kora worker --runtime local --claude`. Set `KORA_WORKER_EXECUTABLE` to override the executable path or use `KORA_PERSONAL_CLAUDE` as a fallback. Use an absolute path and keep `claude.sha256` and `api-key` in the private worker directory. Each attempt gets a fresh profile. The worker does not use your personal Claude login.

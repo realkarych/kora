@@ -77,10 +77,10 @@ function Overview({ list, item, layout, evidence, choose, historical, finished, 
   const others = incoming.filter(edge => edge !== route)
   const reason = latest && failureReason(latest, data.events)
   const [authMode] = useState(readAuthMode)
-  const personalWait = authMode === 'local' && !historical && !finished && !data?.review
+  const unexplainedWait = !historical && !finished && !data?.review
     && (node.kind === 'agent' || node.kind === 'command') && latest?.kind === 'node.waiting'
     && latest.attempt_id === null && !reason
-  const waitEvent = personalWait && data?.events.find(event => event.id > latest.id && event.kind.startsWith('wait.'))
+  const waitEvent = unexplainedWait && data?.events.find(event => event.id > latest.id && event.kind.startsWith('wait.'))
   const [readable, setReadable] = useState(true)
   useLayoutEffect(() => {
     const card = document.getElementById('map-' + node.id)
@@ -131,8 +131,11 @@ function Overview({ list, item, layout, evidence, choose, historical, finished, 
       {!readable && <NodeStatus data={data} />}
       {reason && reason !== 'artifact_invalid' && <code>{reason}</code>}
       {waitEvent && waitEvent.kind === 'wait.opened' && <p>This step opened an event wait. Check Events for a signal or timeout.</p>}
-      {personalWait && !waitEvent && <p>Personal runs one attempt at a time across runs. Another step may be using the worker.
+      {unexplainedWait && !waitEvent && authMode === 'local' && <p>Personal runs one attempt at a time across runs. Another step may be using the worker.
         Check Events for progress before starting another run.</p>}
+      {unexplainedWait && !waitEvent && authMode === 'oidc' && node.kind === 'agent' && <p>
+        Check Events for unfinished dependencies. If the step is ready, ask the operator to check worker availability.
+        The local Team worker handles one attempt at a time.</p>}
       {historical && <p>Earlier page · recorded state only</p>}
       {!data && <p>{data === null ? 'Check individual instances in Events.' : 'No update for this step on this page.'}</p>}
       {data && !latest && <p>No node state was recorded on this page.</p>}

@@ -55,7 +55,7 @@ Click a run to open the exact version of the graph that ran. Active runs refresh
 
 *A completed `route_ticket` run with the `choose` panel open, `link` succeeded, and `review` skipped.*
 
-For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A step can also wait for the worker because a Personal service runs one attempt at a time. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
+For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A Personal service runs one attempt at a time. On Team, check dependencies and ask the operator to check the worker. The standard local HTTPS worker also handles one attempt at a time. The waiting event alone cannot identify the cause. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
 
 In the step panel, click **Inspect step and attempts** (sometimes shortened to **Inspect**). Pick an attempt and click **Show attempt trace**. If available, **Show validation diagnosis** opens **Validation diagnosis** and **Show prompt & inputs** opens **Rendered Kora prompt** and **Resolved inputs**.
 

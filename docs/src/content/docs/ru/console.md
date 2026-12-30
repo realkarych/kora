@@ -55,7 +55,7 @@ kora open run_ID
 
 *Завершённый граф `route_ticket` с открытой панелью `choose`, где шаг `link` выполнен, а `review` пропущен.*
 
-Если шаг показывает **Waiting · reason unknown**, откройте **Events** и проверьте события этого шага. После `wait.opened` ищите `wait.resolved` или `wait.timed_out`. Шаг также может ждать освобождения исполнителя, поскольку один сервис Personal выполняет по одной попытке за раз. При запросе на проверку ищите **Waiting for review**. [Как разобраться в событиях](./runs.md).
+Если шаг показывает **Waiting · reason unknown**, откройте **Events** и проверьте события этого шага. После `wait.opened` ищите `wait.resolved` или `wait.timed_out`. Один сервис Personal выполняет по одной попытке за раз. В Team проверьте зависимости и попросите оператора проверить воркер. Штатный локальный HTTPS-воркер также выполняет по одной попытке. Само событие ожидания не указывает на причину. При запросе на проверку ищите **Waiting for review**. [Как разобраться в событиях](./runs.md).
 
 На панели шага нажмите **Inspect step and attempts** (иногда надпись сокращена до **Inspect**). Выберите попытку и нажмите **Show attempt trace**. Если доступны дополнительные кнопки, **Show validation diagnosis** откроет раздел **Validation diagnosis**, а **Show prompt & inputs** — разделы **Rendered Kora prompt** и **Resolved inputs**.
 

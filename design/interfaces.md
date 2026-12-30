@@ -218,13 +218,13 @@ Verify `unprotected` and a higher revision before removing the setting. Deactiva
 
 ### Evaluate a recorded team candidate
 
-The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected `support_topic` graph and a recorded Codex worker. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.
+The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected graph and a recorded Codex worker. Resolve its name from the protected namespace and graph ID. The example calls it `support_topic`. Another compatible graph can have its own name. Checker identities and evidence requirements stay fixed. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.
 
 A [checked pair](evals.md#paired-staging-evaluations) uses the same routes with `rules.check` set to `support_topic.quote.v1`. Its observations include the typed topic and quote plus verified `evidence` on complete answers. A candidate can block release with `wrong_topic`, `unmatched_quote` or both. The API rereads the original sources at decision time.
 
 Reports contain one pair per case in suite order for each repeat, up to eight pairs. Clients check each completed answer against the checker and bind quote evidence to the original case message and the corresponding version’s prompt and execution contract. Topic-only answers omit evidence. Unavailable results retain their status without an answer or evidence.
 
-Use the following operations under `/api/v1/namespaces/{ns}/graphs/support_topic`. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
+Use the following operations under `/api/v1/namespaces/{ns}/graphs/{graph}`. Substitute the protected graph name for `support_topic` in the CLI examples. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
 
 | HTTP | CLI | Operating MCP | Python client |
 | --- | --- | --- | --- |
@@ -251,7 +251,7 @@ Each successful action returns HTTP 200 with a staging receipt, actor, action, t
 
 ### Run a synthetic experiment
 
-The [recorded queue](experiments.md) uses the same graph path and authorization as paired staging. Use `/api/v1/namespaces/{ns}/graphs/support_topic` as the prefix. The Console uses the session equivalent with same-origin and CSRF checks.
+The [recorded queue](experiments.md) uses the same graph path and authorization as paired staging. Use `/api/v1/namespaces/{ns}/graphs/{graph}` as the prefix with the same protected name. The Console uses the session equivalent with same-origin and CSRF checks.
 
 | HTTP | CLI | Operating MCP | Python client |
 | --- | --- | --- | --- |

@@ -780,6 +780,7 @@ export async function runTopologyChecks(output: string) {
 
       assert.match(await page.locator('#map-assemble').innerText(), /Waiting · reason unknown/u)
       assert.equal((await details.innerText()).includes('Another step may be using the worker.'), personal)
+      assert.equal((await details.innerText()).includes('The local Team worker handles one attempt at a time.'), !personal)
       diagnostics.check()
     }, personal, true)
   }
