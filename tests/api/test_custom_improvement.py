@@ -18,6 +18,7 @@ from kora.db.tables import (
     node_instance,
     run,
     run_inputs,
+    run_review,
 )
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.graph import CompiledGraph, compile_graph
@@ -515,7 +516,57 @@ async def test_replay_rechecks_an_assessed_repeat_outside_the_sample(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["before_proposal", "before_draft", "at_limit"])
+@pytest.mark.parametrize("retained", [14, 15, 16])
+async def test_proposal_requires_room_for_both_receipts_before_reserving(
+    database: Database, api_capture: Capture, tmp_path: Path, retained: int
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", "insurance_claim")
+    clock = AuthorityClock()
+    pairs = saved.request.cases
+    anchor = pairs[0].baseline_run_id
+    path = PATH.format(run=anchor)
+    async with client_for(application(saved, api_capture, clock)) as client:
+        for index in range(retained - 1):
+            await assess(client, anchor, "T1", key=f"mark-{index}")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        clock.moment += timedelta(seconds=1)
+        proposal, benchmark, draft, _ = await proposal_commands(
+            client, saved, "property"
+        )
+        before = await client.get(path, headers=HEADERS)
+
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        clock.moment += timedelta(seconds=1)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+    async with database.read_snapshot() as reader:
+        keys = tuple(
+            await reader.scalars(
+                select(run_review.c.request_key).where(
+                    run_review.c.run_id == anchor[4:]
+                )
+            )
+        )
+
+    assert len(before.json()["entries"]) == retained
+    assert compared.status_code == 200, compared.text
+    if retained == 14:
+        assert proposed.status_code == reviewed.status_code == 200, reviewed.text
+        assert any(key.startswith("!propose.") for key in keys)
+    else:
+        assert (proposed.status_code, reviewed.status_code) == (422, 422)
+        [finding] = proposed.json()["error"]["details"]["errors"]
+        assert finding["path"] == ["operation", "cases", 0]
+        assert "14 retained entries" in finding["message"]
+        assert "proposal" not in keys
+        assert all(not key.startswith("!") for key in keys)
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "when", ["before_proposal", "before_draft", "at_limit", "unreadable"]
+)
 async def test_remarks_cannot_hide_an_assessed_target_repeat(
     database: Database, api_capture: Capture, tmp_path: Path, when: str
 ) -> None:
@@ -545,6 +596,16 @@ async def test_remarks_cannot_hide_an_assessed_target_repeat(
                 repeat_path, json=note | {"key": f"note-{index}"}, headers=HEADERS
             )
             assert added.status_code == 200, added.text
+        if when == "unreadable":
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(run_review)
+                    .where(
+                        run_review.c.run_id == repeat[4:],
+                        run_review.c.request_key == "note-1",
+                    )
+                    .values(document="é" * 32769)
+                )
 
         if proposed is None:
             proposed = await client.post(path, json=proposal, headers=HEADERS)
@@ -552,12 +613,14 @@ async def test_remarks_cannot_hide_an_assessed_target_repeat(
         reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
         history = await client.get(repeat_path, headers=HEADERS)
 
-    assert len(history.json()["entries"]) == 16
+    assert len(history.json()["entries"]) == (15 if when == "unreadable" else 16)
     assert compared.status_code == 200, compared.text
-    assert proposed.status_code == (422 if when == "before_proposal" else 200)
+    assert proposed.status_code == (
+        422 if when in ("before_proposal", "unreadable") else 200
+    )
     assert reviewed.status_code == (200 if when == "at_limit" else 422)
     if when != "at_limit":
-        refusal = proposed if when == "before_proposal" else reviewed
+        refusal = reviewed if when == "before_draft" else proposed
         [finding] = refusal.json()["error"]["details"]["errors"]
         assert finding["path"] == ["operation", "cases", 0]
         assert "16 retained entries" in finding["message"]

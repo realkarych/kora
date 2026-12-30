@@ -267,11 +267,12 @@ class ImprovementVerification:
                     entries = sampled.get(name)
                     if entries is None:
                         entries = await _entries(writer, source, now)
-                    full = len(entries) == store.ENTRY_LIMIT
-                    if full and await store.history_truncated(writer, source.id, now):
+                    if await store.history_truncated(
+                        writer, source.id, now, len(entries)
+                    ):
                         raise ReviewInputError(
                             ("operation", "cases", index),
-                            "Verification requires complete review history. "
+                            "Review history must be complete and readable. "
                             "Choose recordings with at most "
                             f"{store.ENTRY_LIMIT} retained entries.",
                         )
@@ -330,6 +331,13 @@ async def guard_review(
         raise ValueError("cause is no longer confirmed")
     if verification is None:
         raise ValueError("missing verification evidence")
+    if entry.action == "propose" and len(sampled[entry.run_id]) + 2 > store.ENTRY_LIMIT:
+        raise ReviewInputError(
+            ("operation", "cases", 0),
+            "The target run needs room for both the proposal and benchmark. "
+            f"Choose a confirmed target with at most {store.ENTRY_LIMIT - 2} "
+            "retained entries and preview the plan again.",
+        )
     await verification.check_recordings(writer, ns, latest, sources, sampled, now)
     if entry.action in ("propose", "graph_draft"):
         proposal = entry.graph_draft.proposal if entry.graph_draft else entry.proposal

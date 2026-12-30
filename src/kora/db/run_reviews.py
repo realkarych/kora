@@ -188,13 +188,13 @@ def _visible() -> ColumnElement[bool]:
 
 
 async def history_truncated(
-    connection: AsyncConnection, identity: str, now: datetime
+    connection: AsyncConnection, identity: str, now: datetime, decoded: int
 ) -> bool:
     c = run_review.c
     extra = await connection.scalar(
-        select(c.request_key)
+        select(1)
         .where(c.run_id == identity, _live(now), _visible())
-        .offset(ENTRY_LIMIT)
+        .offset(decoded)
         .limit(1)
     )
     return extra is not None
