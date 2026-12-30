@@ -55,6 +55,7 @@ def invalid_path_id(field: PathField, value: object) -> ArgumentIssue | None:
     return None
 
 
+LABEL_CHOICES = "the blind queue's outcomes or, if absent, the choices in instructions"
 LABEL_EXPECTED = {
     "key": (
         "1-64 ASCII letters, digits, dots, underscores or hyphens "
@@ -62,8 +63,8 @@ LABEL_EXPECTED = {
     ),
     "item": "a 26-character ULID from the blind queue",
     "revision": "the current queue revision (integer from 0 to 2)",
-    "label": "an object with only topic from the blind queue's outcomes",
-    "label.topic": "an outcome from the blind queue",
+    "label": f"an object with only topic chosen from {LABEL_CHOICES}",
+    "label.topic": f"a value from {LABEL_CHOICES}",
 }
 
 

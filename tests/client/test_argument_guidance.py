@@ -279,6 +279,9 @@ async def test_label_errors_identify_only_declared_fields() -> None:
         assert details["field_path"] == field
         assert details["rule"] == rule
         assert expectation in str(details["expected"])
+        if field in ("label", "label.topic"):
+            assert "outcomes" in str(details["expected"])
+            assert "instructions" in str(details["expected"])
         assert field in str(error["message"])
         assert expectation in str(error["message"])
 
@@ -298,3 +301,5 @@ async def test_discovery_describes_optional_routes_without_probing_service() -> 
     assert "team installation" in descriptions["kora_candidates"]
     assert "kora serve-team" in descriptions["kora_inbox"]
     assert "label with topic" in descriptions["kora_experiment_action"]
+    assert "outcomes" in descriptions["kora_experiment_action"]
+    assert "instructions" in descriptions["kora_experiment_action"]

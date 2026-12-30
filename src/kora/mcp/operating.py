@@ -43,7 +43,12 @@ from kora.client.transport import (
     TriggeredRun,
     WebhookResult,
 )
-from kora.client.validation import ArgumentIssue, invalid_label, invalid_path_id
+from kora.client.validation import (
+    LABEL_CHOICES,
+    ArgumentIssue,
+    invalid_label,
+    invalid_path_id,
+)
 from kora.ir.json import JsonObject
 from kora.ir.parameter_issue import ParameterRule
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
@@ -489,8 +494,8 @@ class OperatingTools:
                     description=(
                         "Submit a staging action. Authorization and labels require "
                         "explicit human decisions. For label, pass key, item, the "
-                        "current revision and label with topic chosen from the blind "
-                        "queue's outcomes. Reuse the same key on retry."
+                        "current revision and label with topic chosen from "
+                        f"{LABEL_CHOICES}. Reuse the same key on retry."
                     )
                     + OPTIONAL_ROUTE,
                     input_schema=ExperimentActionArguments.model_json_schema(),
