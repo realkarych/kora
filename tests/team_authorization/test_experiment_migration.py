@@ -9,6 +9,7 @@ from kora.api.evaluation_plan import checked_plan
 from kora.api.evaluation_report import compare
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db import evaluations, tables
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.connection import (
     Database,
     DatabaseSettings,
@@ -17,7 +18,6 @@ from kora.db.connection import (
 )
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.db.experiments_v1 import EXPERIMENTS_REVISION
-from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.protection_v1 import PROTECTION_REVISION
@@ -139,11 +139,11 @@ async def test_experiment_upgrade_preserves_paired_evidence_and_outstanding_job(
         await refuse(
             after,
             EVALUATIONS_REVISION,
-            "^restore a compatible backup to downgrade judge preferences$",
+            "^restore a compatible backup to downgrade attempt patches$",
         )
         ready = await database_is_at_head(after)
         async with after.read_snapshot() as reader:
-            assert await reader.run_sync(current_revision) == JUDGE_PREFERENCES_REVISION
+            assert await reader.run_sync(current_revision) == ATTEMPT_PATCHES_REVISION
             assert await reader.run_sync(experiments_available)
             actual = await snapshot(reader)
             job, plan = await checked_plan(reader, graph, proposal.plan_id[3:])
@@ -173,8 +173,8 @@ async def test_experiment_upgrade_preserves_paired_evidence_and_outstanding_job(
 
     assert (upgrade.from_revision, upgrade.to_revision, upgrade.steps) == (
         EVALUATIONS_REVISION,
-        JUDGE_PREFERENCES_REVISION,
-        4,
+        ATTEMPT_PATCHES_REVISION,
+        5,
     )
     assert ready
     assert actual == expected
