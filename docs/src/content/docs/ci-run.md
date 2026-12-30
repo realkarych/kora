@@ -77,4 +77,6 @@ In **Runs**, check the version ID and open the result.
 
 In a real run, look for `node_path` equal to `triage` and read `output`. Here `inspect_test` tells us to check the test first. Your agent may quote a different part of the log. [Does it support the choice?](./ci-check.md)
 
+If you [assess this saved answer](./compare.md#assess-a-saved-run) in v0.1.3, the full quote passes the check. Kora filters what it can send to the optional judge. For this quote, a request with `judge=true` can return `insufficient_evidence` before the judge runs. Keep the original quote and check it against the log yourself.
+
 [Wrong answer](./runs.md#wrong) · [No response](./runs.md#lost) · [403 API005](./troubleshoot.md#access)
