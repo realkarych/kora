@@ -296,19 +296,7 @@ class EvaluationRoutes:
                             confirmed, instant_wire(env.routes.clock.now()), revision
                         )
             if can_propose and not any(row.revision == record.revision for row in rows):
-                try:
-                    baseline, _ = await target(
-                        reader,
-                        env,
-                        GraphResourceScope(
-                            settings.namespace_id, graph, record.baseline_id
-                        ),
-                        "active",
-                    )
-                except Conflict:
-                    can_propose = False
-                else:
-                    can_propose = baseline.deployment_digest == record.baseline_digest
+                can_propose = await env.supports_proposal(reader, record, version)
             items = tuple(
                 EvaluationSummary(
                     plan_id="ev_" + row.id,

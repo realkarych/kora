@@ -259,3 +259,92 @@ async def test_other_topic_vocabulary_cannot_create_trials(
         assert not Evaluations.model_validate_json(listing.content).can_propose
         assert refused.status_code == 409
         assert versions == ["active"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("baseline", "compatible"),
+    [(SOURCE, True), (SOURCE.replace('"billing"', '"returns"'), False)],
+    ids=("supported", "foreign-enum"),
+)
+async def test_first_listing_while_deployment_owns_preparer(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+    baseline: str,
+    compatible: bool,
+) -> None:
+    async with open_pilot(
+        case, directory, client, preparer, tmp_path, ONE, name=NAME, baseline=baseline
+    ) as pilot:
+        path = pilot.path + "/evals"
+
+        async with preparer.hold():
+            response = await pilot.browser.get(path, headers=pilot.author)
+
+        assert response.status_code == 200, response.text
+        listing = Evaluations.model_validate_json(response.content)
+        assert listing.can_propose is compatible
+        assert listing.available
+        assert listing.can_read
+        assert listing.selected == pilot.settings.expected_graph_version
+        assert listing.items == ()
+        assert listing.report is None
+        assert not preparer.read_would_wait
+
+
+@pytest.mark.asyncio
+async def test_new_selection_keeps_history_and_checks_saved_identity(
+    case: TeamCase,
+    directory: TeamDirectory,
+    client: OidcClient,
+    preparer: DeploymentPreparer,
+    tmp_path: Path,
+) -> None:
+    async with open_pilot(
+        case, directory, client, preparer, tmp_path, ONE, name=NAME
+    ) as pilot:
+        proposal, report = await short_evaluation(pilot)
+        released = await pilot.submit(pilot.maker, command(proposal, "release", report))
+        path = pilot.path + "/evals"
+        selected = update(graph_version).where(
+            graph_version.c.id == released.selected[3:]
+        )
+
+        async with preparer.hold():
+            listing = await pilot.browser.get(path, headers=pilot.maker)
+            history = await pilot.report(proposal)
+
+        current = Evaluations.model_validate_json(listing.content)
+        assert current.can_propose
+        assert current.selected == released.selected
+        assert current.rollback is not None
+        assert current.rollback.can_rollback
+        assert [item.plan_id for item in current.items] == [proposal.plan_id]
+        assert history.state == "released"
+        assert history.plan == report.plan
+
+        async with case.service.database.transaction() as writer:
+            await writer.execute(selected.values(ir_digest="0" * 64))
+
+        damaged = await pilot.browser.get(path, headers=pilot.maker)
+
+        assert damaged.status_code == 409
+        assert "items" not in damaged.json()
+
+        async with case.service.database.transaction() as writer:
+            await writer.execute(
+                selected.values(
+                    ir_digest=report.plan.trial.ir_digest,
+                    execution_contract="x" * 262145,
+                )
+            )
+
+        oversized = await pilot.browser.get(path, headers=pilot.maker)
+
+        limited = Evaluations.model_validate_json(oversized.content)
+        assert not limited.can_propose
+        assert limited.items == current.items
+        assert limited.rollback == current.rollback

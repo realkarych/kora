@@ -17,16 +17,24 @@ from kora.api.launchable_graphs import CheckedDetails, describe
 from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
 from kora.db import evaluations as storage
 from kora.db.graph_deployment_reads import active_version_by_deployment_digest
-from kora.db.graph_value_json import ObjectReader
+from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, ObjectReader
+from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import Randomness
 from kora.db.namespace_reads import read_namespace_secret_policy
 from kora.db.protection import Protection, protection
+from kora.db.protection_v1 import CANDIDATE_BYTES
 from kora.db.retention import resolve_retention_snapshot
 from kora.db.team_authentication import CandidateAccess, TeamDirectory
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
+from kora.engine.graph_version_identity import (
+    GraphVersionIdentityLimits,
+    GraphVersionPin,
+    graph_version_read_hash_bytes,
+    read_graph_version_identity,
+)
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
 from kora.ir.checked_review import ANSWER_SCHEMA, TOPICS, valid_params
 from kora.ir.json import JsonObject
@@ -48,6 +56,9 @@ QUOTE_CHECKER = sha256(
     b"kora.support_topic.quote.v1:classify.summary.topic:quote_in_input.v1:all-repeats"
 ).hexdigest()
 
+PROPOSAL_LIMITS = GraphVersionIdentityLimits(
+    2 * CANDIDATE_BYTES, graph_version_read_hash_bytes(2 * CANDIDATE_BYTES)
+)
 
 OUTPUT: JsonObject = {
     "type": "object",
@@ -253,6 +264,43 @@ class Environment:
         ):
             raise Conflict()
         return record
+
+    async def supports_proposal(
+        self, connection: AsyncConnection, record: Protection, version: storage.Version
+    ) -> bool:
+        try:
+            saved = await acquire_graph_version(
+                connection,
+                record.namespace_id,
+                record.graph_id,
+                record.baseline_id,
+                max_encoded_bytes=PROPOSAL_LIMITS.max_encoded_bytes,
+            )
+            if saved is None:
+                return False
+            pin = GraphVersionPin(
+                record.graph_id,
+                record.baseline_id,
+                saved.digests[1].decode(saved.encoding),
+            )
+            checked = read_graph_version_identity(saved, pin, limits=PROPOSAL_LIMITS)
+        except GraphValueRejected as error:
+            if error.reason is GraphValueFailure.BUDGET:
+                return False
+            raise
+        profile = prompt_profile(checked.canonical_ir, "codex")
+        if (
+            saved.digests[2].decode(saved.encoding) != record.baseline_digest
+            or profile.source != version.source_digest
+            or profile.shape != record.shape_digest
+            or profile.prompt != record.prompt_digest
+        ):
+            raise Conflict()
+        return (
+            not profile.checked or self.services.selection.recorded_codex
+        ) and compatible(
+            checked.canonical_ir, self.ns, self.graph_name, checked=profile.checked
+        )
 
     async def plan(
         self, connection: AsyncConnection, identity: str
