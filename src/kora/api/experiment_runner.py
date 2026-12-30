@@ -73,8 +73,7 @@ async def coverage(
     for side, status in ((plan.baseline, "active"), (plan.trial, "trial")):
         checked, ir = await target(
             writer,
-            env.services,
-            env.ns,
+            env,
             GraphResourceScope(plan.namespace_id, plan.graph_id, side.version[3:]),
             status,
         )

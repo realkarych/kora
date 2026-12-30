@@ -6,7 +6,7 @@ import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
 
 export async function experimentChecks(output: string) {
   await journey('disabled', async (page, diagnostics) => {
-    const graph = 'support_topic'
+    const graph = 'return_routing'
     const version = { graph, number: 1, graph_version_id: 'gv_' + '0'.repeat(26) }
     const url = origin + root + 'graphs/' + graph + '/experiments'
     const plan_id = 'ev_' + '1'.repeat(26)
@@ -66,7 +66,7 @@ export async function experimentChecks(output: string) {
 
     await page.goto(session)
     await page.getByRole('button', { name: 'default' }).press('Enter')
-    await page.getByRole('button', { name: 'support_topic Version 1' }).press('Enter')
+    await page.getByRole('button', { name: graph + ' Version 1' }).press('Enter')
     const intake = page.getByRole('button', { name: 'Experiments', exact: true })
     const dialog = page.getByRole('dialog')
     async function reopen(name: 'Experiments' | 'Blind labels') {

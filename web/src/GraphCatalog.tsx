@@ -275,7 +275,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       </div>
     </div>}
     {unconfirmedEvaluation && <div role="alert">
-      <p>Evaluation action unconfirmed. Check the saved report and live version before retrying.</p>
+      <p>Evaluation action unconfirmed. Check the saved report and staging default before retrying.</p>
       <button type="button" onClick={() => { setUnconfirmedEvaluation(false) }}>Dismiss evaluation notice</button>
     </div>}
     {unconfirmedTrial && <div role="alert">
@@ -330,8 +330,9 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       </details>
       {view.access === 'denied' && <p role="status">You need Operator access to start a run.</p>}
       {view.access === 'unavailable' && <p role="status">Starts are unavailable on this installation.</p>}
-      {view.experiments && view.details.graph === 'support_topic' && !locked &&
-        <Experiments namespace={namespace} marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
+      {view.experiments && !locked &&
+        <Experiments key={view.details.graph_version_id} graph={view.details.graph} namespace={namespace}
+          marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
       <div className="graph-inputs">
         <div>
           <GraphParameters details={view.details} draft={draft} locked={locked} canStart={view.access === 'request'}
@@ -360,8 +361,9 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
             <pre role="region" tabIndex={0} aria-label="Published input schema">{view.schema}</pre></details>
         </aside>
       </div>
-      {view.details.graph === 'support_topic' && document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
-        && <EvaluationPanel experiments={!!view.experiments} key={view.details.graph_version_id} namespace={namespace} version={view.details.graph_version_id}
+      {document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
+        && <EvaluationPanel experiments={!!view.experiments} key={view.details.graph_version_id} graph={view.details.graph}
+          namespace={namespace} version={view.details.graph_version_id}
           marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
     </>}
   </section>

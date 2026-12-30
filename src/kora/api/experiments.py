@@ -9,7 +9,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.candidates import Access
-from kora.api.evaluation_plan import GRAPH, OUTPUT, Conflict, named
+from kora.api.evaluation_plan import Conflict, compatible, named
 from kora.api.evaluations import EvaluationRoutes, recorded_response
 from kora.api.experiment_report import (
     binding,
@@ -31,7 +31,6 @@ from kora.api.graph_deployment_route import read_bytes, read_json_body
 from kora.api.routes import RouteName
 from kora.api.run_trigger_limits import START_READ_SECONDS
 from kora.db.experiments import Saved, SeriesRow, Store
-from kora.db.graph_value_json import ObjectReader
 from kora.db.protection import lock_protection_graph
 from kora.db.team_admin_queries import insert_team_audit_event
 from kora.db.team_authentication import (
@@ -122,16 +121,10 @@ class ExperimentRoutes:
         return ExperimentRunner(self.evaluations)
 
     def supports(self, graph: str, ir: str) -> bool:
-        if graph != self.runner.env.settings.graph_id:
-            return False
-        node = ObjectReader(ir).object()
-        for key in ("graph", "nodes", "classify", "config"):
-            if not isinstance(value := node.get(key), dict):
-                return False
-            if key == "nodes" and set(value) != {"classify"}:
-                return False
-            node = value
-        return node.get("harness") == "codex" and node.get("output_schema") == OUTPUT
+        env = self.runner.env
+        return graph == env.settings.graph_id and compatible(
+            ir, env.ns, env.graph_name, checked=False
+        )
 
     async def reviewer(
         self, connection: AsyncConnection, access: Access, series: Series, *, lock: bool
@@ -162,6 +155,7 @@ class ExperimentRoutes:
             authority = await access.current(reader, ns, env.routes.clock, lock=False)
             if not authority.viewer and not authority.operator:
                 raise TeamAuthorityInvalid()
+            record = await env.current(reader)
             store = Store(reader, graph)
             row = await store.series()
             if row is None:
@@ -172,10 +166,7 @@ class ExperimentRoutes:
             if labels:
                 await self.reviewer(reader, access, series, lock=False)
             now = env.routes.clock.now()
-            if (
-                now >= series.expires_at
-                or (await env.current(reader)).revision > series.selection_revision
-            ):
+            if now >= series.expires_at or record.revision > series.selection_revision:
                 if labels or not await retire_previous(store, row, env, commit=False):
                     raise Conflict()
                 return ExperimentView()
@@ -364,7 +355,7 @@ class ExperimentRoutes:
                 deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
             )
             if (
-                await lock_protection_graph(writer, ns, graph) != GRAPH
+                await lock_protection_graph(writer, ns, graph) != env.graph_name
                 or not await writer.run_sync(experiments_available)
                 or not await writer.run_sync(evaluations_available)
                 or not await writer.run_sync(protection_available)

@@ -1,6 +1,7 @@
 import { hash, integer } from './candidates'
 import { csrfToken, sessionRequest } from './currentSession'
-import { allowedBrowserOrigin, exactMatch, hasExactKeys, instant, isRecord, namespacePattern, prefixedId, readResponse, runBudget } from './runEvents'
+import { stagingRoot } from './evaluations'
+import { allowedBrowserOrigin, hasExactKeys, instant, isRecord, prefixedId, readResponse, runBudget } from './runEvents'
 
 type Source = { item: string; source: { message: string }; revision: number; deadline: string }
 export type Queue = { instructions: string; items: Source[] }
@@ -74,12 +75,14 @@ export function confirms(value: unknown, request: unknown) {
     && (request.action === 'authorize' || value.digest === request.digest)
 }
 
-export type Session = { namespace: string; marker: string; expire: () => void }
-export async function exchange({ namespace, marker, expire }: Session, signal: AbortSignal, path: string, body?: string) {
-  if (!allowedBrowserOrigin(location.origin) || !exactMatch(namespacePattern, namespace) || csrfToken() !== marker) {
+export type Session = { namespace: string; graph: string; marker: string; expire: () => void }
+export async function exchange({ namespace, graph, marker, expire }: Session, signal: AbortSignal,
+  path: 'experiments' | 'experiments?queue=labels', body?: string) {
+  if (!allowedBrowserOrigin(location.origin) || csrfToken() !== marker) {
     expire()
     throw new Error()
   }
+  const root = stagingRoot(namespace, graph)
   const budget = runBudget(signal, 30000)
   try {
     const headers = new Headers({ Accept: 'application/json' })
@@ -87,7 +90,7 @@ export async function exchange({ namespace, marker, expire }: Session, signal: A
       headers.set('Content-Type', 'application/json')
       headers.set('X-CSRF-Token', marker)
     }
-    const response = await readResponse(() => window.fetch('/console/api/v1/namespaces/' + namespace + '/graphs/support_topic/' + path,
+    const response = await readResponse(() => window.fetch(root + path,
       { ...sessionRequest(body ? 'POST' : 'GET'), signal: budget.signal, headers, body }), budget.check,
     { requestId: null, errorText: null, session: { marker, expire, signal } }, marker, false, 262144)
     if (!response.ok) throw new Error(String(response.status))

@@ -17,10 +17,8 @@ from kora.api.errors import (
     dependency_unavailable,
 )
 from kora.api.evaluation_plan import (
-    GRAPH,
     Conflict,
     Environment,
-    checked_plan,
     independent,
     named,
     target,
@@ -105,7 +103,7 @@ class EvaluationRoutes:
         if row is None:
             return None
         receipt = EvaluationReceipt.model_validate_json(row)
-        job, plan = await checked_plan(connection, record.graph_id, identity)
+        job, plan = await self.env.plan(connection, identity)
         if (
             job.state != "released"
             or receipt.plan_digest != job.digest
@@ -179,7 +177,7 @@ class EvaluationRoutes:
         lock: bool,
     ) -> EvaluationReport:
         env = self.env
-        job, plan = await checked_plan(connection, record.graph_id, identity)
+        job, plan = await self.env.plan(connection, identity)
         now = env.routes.clock.now()
         if now >= plan.expires_at:
             raise Conflict()
@@ -274,25 +272,43 @@ class EvaluationRoutes:
             available = env.team.confirmed() and await env.team.available_for(
                 reader, settings.namespace_id, lock=False
             )
+            can_propose = available and authority.editor and authority.transcripts
             busy = await store.active_plan() if authority.operator else None
             starts: frozenset[str] = frozenset()
-            if authority.operator and available and busy is None:
-                confirmed = tuple(
-                    row.id
-                    for row in rows
-                    if row.state == "confirmed" and row.revision == record.revision
-                )
-                if confirmed:
-                    try:
-                        revision = await GraphAccounts().require_for_skip(
-                            reader, settings.namespace_id, graph, lock=False
-                        )
-                    except GraphAccountRejected:
-                        starts = frozenset()
-                    else:
+            confirmed = tuple(
+                row.id
+                for row in rows
+                if row.state == "confirmed" and row.revision == record.revision
+            )
+            can_start = (
+                authority.operator and available and busy is None and bool(confirmed)
+            )
+            if can_start or can_propose:
+                try:
+                    revision = await GraphAccounts().require_for_skip(
+                        reader, settings.namespace_id, graph, lock=False
+                    )
+                except GraphAccountRejected:
+                    can_propose = False
+                else:
+                    if can_start:
                         starts = await store.startable(
                             confirmed, instant_wire(env.routes.clock.now()), revision
                         )
+            if can_propose and not any(row.revision == record.revision for row in rows):
+                try:
+                    baseline, _ = await target(
+                        reader,
+                        env,
+                        GraphResourceScope(
+                            settings.namespace_id, graph, record.baseline_id
+                        ),
+                        "active",
+                    )
+                except Conflict:
+                    can_propose = False
+                else:
+                    can_propose = baseline.deployment_digest == record.baseline_digest
             items = tuple(
                 EvaluationSummary(
                     plan_id="ev_" + row.id,
@@ -338,7 +354,7 @@ class EvaluationRoutes:
             selected="gv_" + record.baseline_id,
             selected_number=selected,
             can_read=authority.transcripts,
-            can_propose=available and authority.editor and authority.transcripts,
+            can_propose=can_propose,
             available=available,
             rollback=rollback,
             items=items,
@@ -361,7 +377,7 @@ class EvaluationRoutes:
                 deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
             )
             if (
-                await lock_protection_graph(writer, namespace, graph) != GRAPH
+                await lock_protection_graph(writer, namespace, graph) != env.graph_name
                 or not await writer.run_sync(evaluations_available)
                 or not await writer.run_sync(experiments_available)
                 or not await writer.run_sync(protection_available)
@@ -407,7 +423,7 @@ class EvaluationRoutes:
                 if not command.plan_id:
                     raise Conflict()
                 identity = command.plan_id[3:]
-                job, plan = await checked_plan(writer, graph, identity)
+                job, plan = await env.plan(writer, identity)
                 if job.digest != command.plan_digest:
                     raise Conflict()
                 if action in ("confirm", "reject", "release") and not independent(
@@ -426,8 +442,7 @@ class EvaluationRoutes:
                     expected = plan.baseline
                     checked, _ = await target(
                         writer,
-                        env.services,
-                        env.ns,
+                        env,
                         GraphResourceScope(namespace, graph, expected.version[3:]),
                         "active",
                     )
@@ -564,7 +579,7 @@ class EvaluationRoutes:
                 != self.env.settings.namespace_id
             ):
                 return Code.FORBIDDEN
-        if graph != GRAPH or ns != self.env.ns:
+        if graph != self.env.graph_name or ns != self.env.ns:
             return Code.NOT_FOUND
         return access
 
