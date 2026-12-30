@@ -94,6 +94,8 @@ The [Git adapter](../src/kora/plugins/vcs/git/personal.py) creates `kora-<attemp
 
 After a successful native turn, the worker checks the worktree, repository and branch. A private alternate Git index captures tracked changes and non-ignored new files against the pinned revision. The worker writes the sibling `kora-<attempt>.patch` with mode 0600, never overwrites it and rejects patches larger than 8 MiB. No changes produce an empty file. A cancelled or failed turn may leave a partial worktree. The worktree, branch and patch remain local for manual review and cleanup. They are outside artifact retention. The service neither applies edits to the original checkout nor invokes a publisher.
 
+For an authorized handoff, the [offline patch checker](../examples/local-coding/README.md#verify-a-private-patch-offline) works on a separate trusted clone per operator. Match the successful attempt, project and revision against the run and registration. Inspect on the worker and verify the unchanged file against the expected SHA-256 on the receiving side. Compare the resulting tree IDs. The temporary Git index and object store leave both clones unchanged. The digest establishes byte equality only. An empty patch carries no edit. Review the actual diff and repeat the project checks independently.
+
 ### Offline checkout repair
 
 The [flaky checkout exercise](../examples/flaky-test/README.md) separates a

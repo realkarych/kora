@@ -162,6 +162,8 @@ else
 fi
 ```
 
+`git apply --check` tests whether the patch fits the current files. It can pass on a different commit. For a handoff, use the [offline checker in the Kora source tree](https://github.com/realkarych/kora/tree/master/examples/local-coding#verify-a-private-patch-offline) and a matching Python environment. On `master` after v0.1.3, `inspect` checks a separate clone’s `HEAD` against the full revision in the graph and prints the patch SHA-256 and resulting tree ID. The recipient runs `verify` on their own copy with the expected digest. Compare the project, attempt, revision and tree ID over a trusted channel. Share only the authorized patch. Keep the worktree and service profile on the worker.
+
 A successful step saves a private patch up to 8 MiB, including new non-ignored files. An empty file means there is no diff. Review the patch and repeat the checks independently. Kora validates the JSON answer. A successful answer alone does not prove the tests passed. After failure or cancellation a partial worktree may remain. Kora keeps worktrees and branches for inspection and does not automatically apply, push or open a pull request.
 
 In Personal, stop the service when finished. This preserves run history. Remove reviewed worktrees with `git worktree remove "$worktree"` after saving your edits. Git refuses to remove a dirty worktree by default.
