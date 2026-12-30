@@ -227,15 +227,29 @@ def test_mixed_inventory_must_match(
     assert reason in str(error.value)
 
 
-def test_future_export_cannot_support_earlier_snapshot(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "as_of",
+    [
+        "2026-10-20T12:00:00Z",
+        "2026-10-20T15:00:00+03:00",
+        "2026-10-20T05:00:00-07:00",
+        "2026-10-21T02:00:00+14:00",
+    ],
+)
+def test_export_cutoff_uses_the_utc_instant(tmp_path: Path, as_of: str) -> None:
     tree = zero_tree()
     exports = worksheet(tmp_path, tree)
-    (exports / "cost.json").write_text(tree.model_dump_json())
-    cutoff = instant("2026-10-20T11:59:59Z")
+    stamp = "2026-10-20T12:00:00Z"
+    document = tree.model_dump_json().replace(stamp, as_of)
+    (exports / "cost.json").write_text(document)
+    earlier = instant("2026-10-20T11:59:59Z")
 
+    report = evaluate(tmp_path, "pilot", instant(stamp), terminal_costs=exports)
     with pytest.raises(Invalid) as error:
-        evaluate(tmp_path, "pilot", cutoff, terminal_costs=exports)
+        evaluate(tmp_path, "pilot", earlier, terminal_costs=exports)
 
+    assert as_of in document
+    assert report["kora_cost_exports_checked"] == 1
     assert str(error.value) == "cost outside worksheet interval"
 
 
