@@ -28,7 +28,11 @@ from kora.engine.eval_causes import (
     after_release,
     recurring_causes,
 )
-from kora.engine.improvement_proposals import allowed_edits, editable_agent
+from kora.engine.improvement_proposals import (
+    allowed_edits,
+    editable_agent,
+    improvement_id,
+)
 from kora.engine.run_analytics import (
     JournalOrderError,
     RunJournal,
@@ -180,22 +184,22 @@ def cause_groups(
         if len(checkers) > 1:
             raise ValueError("inconsistent assessment checkers")
         sources = tuple(sorted({run for row in contributing for run in row.sources}))
-        proposals = [
-            item for item in entries if item.cause_id == digest and item.proposal
-        ]
+        identity = improvement_id(task, group.key.version_id, group.key.step, reason)
+        verification_runs: set[str] = set()
+        control_tasks: set[str] = set()
+        for item in entries:
+            proposal = item.graph_draft.proposal if item.graph_draft else item.proposal
+            if proposal and proposal.improvement_id == identity:
+                verification_runs.update(item.sources)
+                control_tasks.update(proposal.control_tasks)
         groups[digest] = Group(
             view,
             review,
             rule,
             next(iter(checkers), None),
             sources,
-            frozenset(run for item in proposals for run in item.sources),
-            frozenset(
-                task_id
-                for item in proposals
-                if item.proposal
-                for task_id in item.proposal.control_tasks
-            ),
+            frozenset(verification_runs),
+            frozenset(control_tasks),
         )
     return groups
 

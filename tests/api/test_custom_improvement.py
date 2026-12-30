@@ -198,6 +198,9 @@ async def test_checked_prompt_change_for_a_published_rule(
         await pin_candidate(database)
         await assess(client, pairs[0].candidate_run_id, "renamed")
         reused = await client.get(path, headers=HEADERS)
+        await assess(client, pairs[1].baseline_run_id, "T1")
+        await assess(client, pairs[4].candidate_run_id, "control")
+        changed = await client.get(path, headers=HEADERS)
         await assess(client, pairs[5].candidate_run_id, "fresh")
         fresh = await client.get(path, headers=HEADERS)
 
@@ -219,7 +222,13 @@ async def test_checked_prompt_change_for_a_published_rule(
     assert change.checker_sha256 == compared.json()["entry"]["comparison"]["checker"]
     assert change.repeats == 2
     assert reused.json()["causes"][0]["follow_up"]["status"] == "no_observations"
+    (revised,) = changed.json()["causes"]
+    assert revised["cause_id"] != cause.cause_id
+    assert revised["status"] == "hypothesis"
+    assert revised["follow_up"]["status"] == "no_observations"
+    assert revised["follow_up"]["checked"] == 0
     assert fresh.json()["causes"][0]["follow_up"]["status"] == "not_seen"
+    assert fresh.json()["causes"][0]["follow_up"]["checked"] == 1
     assert INSTRUCTION not in fresh.text + str(api_capture.finish())
     assert database.units_in_flight() == 0
 
