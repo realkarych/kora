@@ -1,6 +1,5 @@
 import hmac
 import json
-import re
 import sys
 from collections.abc import Callable
 from hashlib import sha256
@@ -9,11 +8,12 @@ from runpy import run_path
 from uuid import UUID
 
 from kora.db.identifiers import is_identifier
+from kora.engine.repair_plan import legacy_product
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.structured_output import same_descriptor
 from kora.ir.vcs_ref_json import decode_strict_json
-from kora.plugins.vcs.git.plans import is_object_id
-from kora.standalone.local_repair import repair_key
+from kora.plugins.vcs.git.local_candidate import validate_candidate_target
+from kora.standalone.local_repair import RepairLabel, RepairSettings, repair_key
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rehearse import CurrentIssue, FailedJob, issue_request
@@ -33,40 +33,27 @@ def record(path: str) -> JsonObject:
     return value
 
 
-def repair(config: JsonObject) -> tuple[str, str, str]:
-    version = config.get("graph_version")
-    base = config.get("base_commit")
-    digest = config.get("check_sha256")
-    endpoint = config.get("check_socket")
+def repair(
+    config: JsonObject, label: RepairLabel | None = None
+) -> tuple[str, str, str]:
+    settings = RepairSettings.model_validate(config)
+    version, base = settings.graph_version, settings.base_commit
+    repo, path = settings.repo, settings.path
+    validate_candidate_target(repo, base, path)
     if (
-        config.keys()
-        != {
-            "graph_version",
-            "repo",
-            "path",
-            "base_commit",
-            "check_sha256",
-            "check_socket",
-        }
-        or config["repo"] != "checkout"
-        or config["path"] != "tests/test_checkout.py"
-        or not isinstance(version, str)
-        or not version.startswith("gv_")
+        not version.startswith("gv_")
         or not is_identifier(version[3:])
-        or not isinstance(base, str)
-        or not is_object_id(base)
-        or not base.strip("0")
-        or not isinstance(digest, str)
-        or not re.fullmatch("[0-9a-f]{64}", digest)
-        or not isinstance(endpoint, str)
-        or not Path(endpoint).is_absolute()
+        or not Path(settings.check_socket).is_absolute()
+        or "intake" in config
+        and settings.intake is None
     ):
-        raise ValueError
-    return (
-        version,
-        base,
-        repair_key(version, "checkout", base, "tests/test_checkout.py", digest),
-    )
+        raise ValueError("invalid repair settings")
+    if label is None:
+        if settings.intake is not None or not legacy_product(repo, path):
+            raise ValueError("invalid repair settings")
+    elif not settings.admits_label(label) or len(base) != 40:
+        raise ValueError("invalid repair settings")
+    return version, base, repair_key(version, repo, base, path, settings.check_sha256)
 
 
 def params() -> JsonObject:

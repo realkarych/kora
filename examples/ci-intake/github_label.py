@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import hmac
+import json
 import os
 import ssl
 import sys
@@ -13,13 +14,22 @@ from uuid import UUID
 
 import certifi
 import httpx
-from pydantic import Field, StrictInt, StrictStr
+from pydantic import MISSING, Field, StrictInt, StrictStr
 
 from kora.db.identifiers import is_identifier
-from kora.ir.json import JsonObject, JsonValue
+from kora.ir.json import JsonObject, JsonObjectField, JsonValue
 from kora.ir.structured_output import same_descriptor
-from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
+from kora.ir.vcs_ref_json import (
+    canonical_bytes,
+    decode_strict_json,
+    lexical_depth_valid,
+    parameter_float,
+    refuse_constant,
+    unique_object,
+    valid_scalars,
+)
 from kora.models.runs import AcceptedRun
+from kora.models.webhooks import WebhookTarget
 from kora.plugins.secrets.file import read_file
 from kora.plugins.vcs.git import github_app, github_http
 from kora.plugins.vcs.git.github_model import (
@@ -42,13 +52,21 @@ from label import params, repair
 sys.path.pop(0)
 
 PROJECT = Path(__file__).resolve().parents[2]
-HOOK = "/api/v1/hooks/default/review_checkout_repair/checkout_issue"
 LIMIT = 256 * 1024
 DELIVERY_SECONDS = 25.0
 READ: JsonObject = {"metadata": "read", "actions": "read", "issues": "read"}
 Exchange = Callable[
     [str, ssl.SSLContext, str], AbstractAsyncContextManager[github_http.GitHubExchange]
 ]
+
+
+class Product(WebhookTarget):
+    job: StrictStr
+    params: JsonObjectField = Field(repr=False)
+
+    @property
+    def hook(self) -> str:
+        return f"/api/v1/hooks/{self.namespace}/{self.graph}/{self.trigger_name}"
 
 
 class Settings(BoundaryModel):
@@ -58,6 +76,7 @@ class Settings(BoundaryModel):
     client_id: StrictStr
     installation_id: HostId
     port: Annotated[StrictInt, Field(ge=1, le=65535)]
+    product: Product | MISSING = MISSING
 
 
 def private(directory: Path, name: str) -> str:
@@ -65,6 +84,21 @@ def private(directory: Path, name: str) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("delivery_refused")
     return value
+
+
+def read_settings(directory: Path) -> Settings:
+    raw = private(directory, "settings.json")
+    if not lexical_depth_valid(raw.encode(), 32):
+        raise ValueError("delivery_refused")
+    value: object = json.loads(
+        raw,
+        object_pairs_hook=unique_object,
+        parse_constant=refuse_constant,
+        parse_float=parameter_float,
+    )
+    if not valid_scalars(value):
+        raise ValueError("delivery_refused")
+    return Settings.model_validate(value)
 
 
 def fields(value: JsonValue, **expected: JsonValue) -> JsonObject:
@@ -194,6 +228,7 @@ async def confirm(
     login: str,
     tag_id: int,
     base: str,
+    job_name: str,
 ) -> None:
     full_name = f"{config.owner}/{config.repository}"
     repo = "/repos/" + full_name
@@ -225,7 +260,7 @@ async def confirm(
     if not isinstance(items, list) or len(items) > 100:
         raise ValueError("delivery_refused")
     fields(jobs, total_count=len(items))
-    matches = [item for item in items if fields(item).get("name") == "e2e-checkout"]
+    matches = [item for item in items if fields(item).get("name") == job_name]
     if len(matches) != 1:
         raise ValueError("delivery_refused")
     job = fields(matches[0], run_id=label.run_id, **failure)
@@ -256,10 +291,11 @@ async def send(
     secret: bytes,
     delivery: str,
     version: str,
+    product: Product,
     transport: httpx.ASGITransport | None,
     clock: Clock,
 ) -> AcceptedRun:
-    body = canonical_bytes(params())
+    body = canonical_bytes(product.params)
     stamp = str(int(clock.now().timestamp()))
     signed = f"{delivery}.{stamp}.".encode() + body
     signature = base64.b64encode(hmac.digest(secret, signed, "sha256")).decode()
@@ -279,7 +315,10 @@ async def send(
             transport=transport,
         ) as client,
         client.stream(
-            "POST", f"https://127.0.0.1:{port}{HOOK}", content=body, headers=headers
+            "POST",
+            f"https://127.0.0.1:{port}{product.hook}",
+            content=body,
+            headers=headers,
         ) as result,
     ):
         if result.status_code not in (200, 201) or "content-encoding" in result.headers:
@@ -310,23 +349,33 @@ def handle(
         or directory.is_relative_to(PROJECT)
     ):
         raise ValueError("delivery_refused")
-    config = Settings.model_validate(
-        record(private(directory, "settings.json").encode())
-    )
+    config = read_settings(directory)
     label = read_label(env.get("KORA_TEAM_REPAIR_LABEL", ""))
-    version, base, key = repair(record(env.get("KORA_TEAM_REPAIR", "").encode()))
+    settings = record(env.get("KORA_TEAM_REPAIR", "").encode())
+    version, base, key = repair(settings, label)
+    product = config.product
     if (
         not LOGIN.fullmatch(config.owner)
         or "[" in config.owner
         or not OBJECT_NAME.fullmatch(config.repository)
         or config.repository in (".", "..")
         or not github_app.CLIENT_ID.fullmatch(config.client_id)
-        or len(base) != 40
+        or ("intake" in settings) != (product is not MISSING)
     ):
         raise ValueError("delivery_refused")
     login, tag_id = verify_event(
         raw, env, private(directory, "GITHUB_WEBHOOK"), config, label
     )
+    if product is MISSING:
+        product = Product(
+            namespace="default",
+            graph="review_checkout_repair",
+            trigger_name="checkout_issue",
+            job="e2e-checkout",
+            params=JsonObjectField(params()),
+        )
+    if not product.job.strip() or not product.job.isprintable():
+        raise ValueError("delivery_refused")
     encoded = private(directory, "WEBHOOK_" + label.binding_id)
     secret = base64.b64decode(encoded.removeprefix("whsec_"), validate=True)
     if (
@@ -349,13 +398,14 @@ def handle(
                 exchange,
             )
             async with exchange(API_ORIGIN, tls, token) as api:
-                await confirm(api, config, label, login, tag_id, base)
+                await confirm(api, config, label, login, tag_id, base, product.job)
             return await send(
                 config.port,
                 team,
                 secret,
                 label_delivery(key, label),
                 version,
+                product,
                 transport,
                 delivery_clock if delivery_clock is not None else SystemClock(),
             )
