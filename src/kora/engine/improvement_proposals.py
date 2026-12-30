@@ -146,7 +146,9 @@ def _instruction(config: JsonObject, candidate: JsonObject) -> GraphEdit:
     ):
         raise ValueError("expected a new literal instruction")
     config["prompt"] = revised
-    return INSTRUCTION.model_copy(update={"value": sha256(line.encode()).hexdigest()})
+    return GraphEdit.model_validate(
+        INSTRUCTION.model_dump() | {"value": sha256(line.encode()).hexdigest()}
+    )
 
 
 def check_graph_edit(
