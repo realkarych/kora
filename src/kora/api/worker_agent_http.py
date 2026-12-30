@@ -156,7 +156,11 @@ class LocalPreparation:
 
 class LocalRecords(Protocol):
     async def prepare(
-        self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
+        self,
+        claim: WorkerClaim,
+        descriptor: ClaimRequestDescriptor | None = None,
+        *,
+        seal_digest: str | None = None,
     ) -> LocalPreparation: ...
 
     async def save_command(
@@ -726,13 +730,15 @@ class WorkerAgentHttpRoute:
             )
         try:
             loaded = await self._load_attempt(attempt_id, principal, body, sealed=False)
+            digest = "sha256:" + body.request_digest
             if self.local is not None:
-                payload = (await self.local.prepare(loaded.claim)).payload
+                payload = (
+                    await self.local.prepare(loaded.claim, seal_digest=digest)
+                ).payload
             elif self.prepare_request is not None:
                 payload = self.prepare_request(loaded.claim)
             else:
                 raise AgentExecutionRefused()
-            digest = "sha256:" + body.request_digest
             if sha256(payload).hexdigest() != body.request_digest:
                 return self._conflict(request.method)
             if self.team.confirmed() is not True:

@@ -146,17 +146,29 @@ class ReportRequest:
             "topics": [list(row) for row in (*topics.prefix, topics.items)],
         }
 
+    @property
+    def supports_legacy_report(self) -> bool:
+        if self.builtin:
+            return False
+        topics = self.source.topics
+        if topics is not None:
+            return topics.legacy and self.summaries.keys() == {"groups"}
+        return self.summaries.keys() in (
+            {"matches"},
+            {"suggestions"},
+            {"left", "right"},
+        )
+
     def stdin(self) -> bytes:
         if self.resolved is not None:
             return canonical_bytes(self.resolved)
+        if self.source.topics is not None and self.source.topics.legacy:
+            return canonical_bytes(self.document())
         return canonical_bytes(self._worker_input())
 
     def verify_saved(self, value: JsonObject, revision: str) -> None:
-        topics = self.source.topics
         if revision != self.revision and (
-            self.builtin
-            or revision != LEGACY_FEEDBACK_REVISION
-            or (topics is not None and not topics.legacy)
+            revision != LEGACY_FEEDBACK_REVISION or not self.supports_legacy_report
         ):
             raise FeedbackInvalid()
         self.verify(value)
@@ -193,9 +205,13 @@ class ReportResult:
     payload: bytes
     duration_ms: int
 
-    def checked(self, request: ReportRequest) -> tuple[JsonObject, JsonObject]:
+    def checked(
+        self, request: ReportRequest, *, revision: str | None = None
+    ) -> tuple[JsonObject, JsonObject]:
         value = parse_json_object(
             parse_structured_output_json(self.payload).value, max_bytes=1024 * 1024
         )
-        request.verify(value)
-        return value, command_receipt(request.revision, self.duration_ms)
+        if revision is None:
+            revision = request.revision
+        request.verify_saved(value, revision)
+        return value, command_receipt(revision, self.duration_ms)

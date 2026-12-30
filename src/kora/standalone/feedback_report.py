@@ -256,7 +256,7 @@ def _main() -> int:
         if type(document) is not dict:
             raise FeedbackInvalid()
         request = cast(dict[str, object], document)
-        if sys.flags.isolated and sys.argv == ["-c"]:
+        if sys.argv == ["-c", "--kora-worker"]:
             report = worker_report(request)
         else:
             report = checked_report(request)

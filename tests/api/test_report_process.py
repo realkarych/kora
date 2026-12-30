@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -22,6 +23,7 @@ from kora.runner.registry import FirstClosureRecord
 from kora.standalone import feedback_report
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.report_process import (
+    LEGACY_FEEDBACK_REVISION,
     ReportInvalid,
     ReportProcessError,
     report_launch,
@@ -67,6 +69,7 @@ def test_only_the_pinned_code_is_supplied_to_the_isolated_interpreter(
         "-B",
         "-c",
         script.decode("ascii"),
+        *(() if builtin else ("--kora-worker",)),
     )
 
 
@@ -338,10 +341,51 @@ async def test_pinned_report_enforces_each_group_position(
     assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
 
 
-def test_old_report_revision_is_read_only_and_requires_the_old_vocabulary() -> None:
+@pytest.mark.parametrize("args", [(), ("--kora-worker",)])
+def test_public_module_rejects_worker_vocabulary(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    request = _rank_request({"const": "damage"}, ("damage",))
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-m", "kora.standalone.feedback_report", *args],
+        input=request.stdin(),
+        cwd=tmp_path,
+        env={},
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert result.returncode == feedback_report.ReportFailure.INVALID_REPORT_INPUT
+    assert not (tmp_path / "report.json").exists()
+
+
+@pytest.mark.parametrize("revision", [LEGACY_FEEDBACK_REVISION, report_revision()])
+def test_legacy_stdin_preserves_server_checks_for_each_position(revision: str) -> None:
+    request = _rank_request(
+        {"const": "billing"}, ("billing", "delivery"), first={"const": "delivery"}
+    )
+    stdin = json.loads(request.stdin())
+    result = ReportResult(json.dumps(feedback_report.checked_report(stdin)).encode(), 5)
+
+    with pytest.raises(FeedbackInvalid) as error:
+        result.checked(request, revision=revision)
+
+    assert stdin == request.document()
+    assert error.value.reason == "invalid_topic"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"enum": ["billing", "returns"]},
+        {"enum": ["billing", "returns"], "const": "billing"},
+    ],
+)
+def test_old_report_revision_requires_the_old_vocabulary(rule: JsonObject) -> None:
     prior = "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
     old = _rank_request({"enum": ["billing", "delivery"]}, ("billing",))
-    overlap = _rank_request({"enum": ["billing", "returns"]}, ("billing",))
+    overlap = _rank_request(rule, ("billing",))
     new = _rank_request({"const": "damage"}, ("damage",))
     original: JsonObject = {
         "topics": [{"topic": "billing", "customers": 1, "message_ids": ["0"]}]

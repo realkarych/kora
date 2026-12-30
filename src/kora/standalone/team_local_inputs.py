@@ -1,4 +1,5 @@
 from dataclasses import dataclass, replace
+from hashlib import sha256
 
 from kora.api.run_result_route import RunResultUnavailable
 from kora.api.worker_agent_http import LocalPreparation
@@ -28,8 +29,8 @@ from kora.protocols.first_agent import FirstAgentMismatch
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
 from kora.standalone.agent_records import AgentRecords
 from kora.standalone.feedback_report import FeedbackInvalid
-from kora.standalone.report_process import report_revision
-from kora.standalone.report_result import ReportResult, UnavailableReport
+from kora.standalone.report_process import LEGACY_FEEDBACK_REVISION, report_revision
+from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 from kora.standalone.team_harness import TEAM_HARNESS_VERSIONS, TeamHarness
 
 
@@ -142,8 +143,26 @@ class LocalTeamRecords:
     harness: TeamHarness
     projects: tuple[RepositoryGrant, ...]
 
+    def _sealed_report(
+        self, claim: WorkerClaim, request: ReportRequest, digest: str | None
+    ) -> tuple[bytes, str]:
+        current = request.sealed(claim, self.installation)
+        if digest is None or digest == "sha256:" + sha256(current).hexdigest():
+            return current, request.revision
+        if request.supports_legacy_report:
+            previous = request.source.report_request(
+                claim.attempt_id, LEGACY_FEEDBACK_REVISION
+            )
+            if digest == "sha256:" + sha256(previous).hexdigest():
+                return previous, LEGACY_FEEDBACK_REVISION
+        raise FirstAgentMismatch()
+
     async def prepare(
-        self, claim: WorkerClaim, descriptor: ClaimRequestDescriptor | None = None
+        self,
+        claim: WorkerClaim,
+        descriptor: ClaimRequestDescriptor | None = None,
+        *,
+        seal_digest: str | None = None,
     ) -> LocalPreparation:
         source = None
         inputs = WorkerInputs(
@@ -167,9 +186,10 @@ class LocalTeamRecords:
                     references=source.inputs,
                     data=data.decode(),
                 )
-                return LocalPreparation(
-                    inputs, report.sealed(claim, self.installation), source
+                payload, _ = self._sealed_report(
+                    claim, report, descriptor.digest if descriptor else seal_digest
                 )
+                return LocalPreparation(inputs, payload, source)
             draft, source = await self.records.prepare_draft(claim, descriptor)
             if draft is not None:
                 if source is None:
@@ -206,12 +226,15 @@ class LocalTeamRecords:
     ) -> tuple[AgentArtifact, AgentArtifact]:
         try:
             request = await self.records.prepare_report(claim)
-            if request.sealed(claim, self.installation) != prepared.payload:
+            if ctx.request_digest is None:
+                raise FirstAgentMismatch()
+            payload, revision = self._sealed_report(claim, request, ctx.request_digest)
+            if payload != prepared.payload or request.source != prepared.source:
                 raise FirstAgentMismatch()
             result = ReportResult(command.output.encode(), command.duration_ms)
-            report, receipt = result.checked(request)
+            report, receipt = result.checked(request, revision=revision)
             artifacts = await self.records.storage.save_report(
-                ctx, claim, report, receipt, request.revision
+                ctx, claim, report, receipt, revision
             )
             return replace(artifacts[0], draft_source=request.source), artifacts[1]
         except (
