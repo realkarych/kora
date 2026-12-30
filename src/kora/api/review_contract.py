@@ -72,11 +72,15 @@ def _implicit(graph: Graph) -> Contract | None:
     return None
 
 
-async def contract(
+def graph_contract(graph: Graph) -> Contract | None:
+    return graph.review if graph.review is not MISSING else _implicit(graph)
+
+
+async def read_contract(
     reader: AsyncConnection, ns: str, item: ReviewSource
-) -> Contract | None:
+) -> tuple[Contract | None, Graph | None]:
     if item.legacy_encoding:
-        return _legacy(item.graph.name)
+        return _legacy(item.graph.name), None
     pin = GraphVersionPin(
         item.graph.graph_id, item.graph.version_id, item.contract_digest
     )
@@ -91,4 +95,11 @@ async def contract(
         raise ValueError("missing graph version")
     checked = read_graph_version_identity(version, pin, limits=IDENTITY)
     graph = GraphDocument.model_validate(checked.values.ir).graph
-    return graph.review if graph.review is not MISSING else _implicit(graph)
+    return graph_contract(graph), graph
+
+
+async def contract(
+    reader: AsyncConnection, ns: str, item: ReviewSource
+) -> Contract | None:
+    rule, _ = await read_contract(reader, ns, item)
+    return rule

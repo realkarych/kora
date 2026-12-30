@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 
 from pydantic import ValidationError
@@ -47,6 +47,7 @@ class Fixture:
     ci: CiObservation | None
     review: ReviewRule | None = None
     checkout: JsonObject | None = None
+    params: JsonObject | None = field(default=None, repr=False)
 
     @property
     def checker(self) -> str:
@@ -92,7 +93,7 @@ async def fixture(
     params = decode_run_input_value(data, max_bytes=16384)
     digest = sha256(data).hexdigest()
     if isinstance(rule, ReviewRule):
-        return Fixture(rule.task, digest, None, rule)
+        return Fixture(rule.task, digest, None, rule, params=params)
     if rule is Legacy.CI:
         try:
             observation = CiObservation.model_validate(params)
