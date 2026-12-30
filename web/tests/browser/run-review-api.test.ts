@@ -189,3 +189,62 @@ await test('recorded pairs keep measured zero separate from effort missing for g
   assert.deepEqual(view.comparisons[0].effort, { code: '0', graph: '0', candidate: null })
   assert.match(view.finished[0]?.gap ?? '', /needs human minutes/u)
 })
+
+const { module: { judgeCommand, validQuestion } } = await runnerImport<typeof import('../../src/api/judgeSettings.ts')>('./src/api/judgeSettings.ts')
+const settings = {
+  revision: 'c'.repeat(64), step: 'triage', destination: null, enabled: false, criterion: null,
+  include_input: false, include_output: false, allow_input: true, allow_output: true, criterion_from_graph: false,
+}
+
+await test('judge settings belong to an operator and supersede only the built-in CI opt-in', () => {
+  const ci = { ...report, can_review: true, judge_enabled: true }
+  const configured = { ...ci, judge_settings: settings }
+
+  const view = parseReview(scope, configured)
+  const restricted = parseReview(scope, { ...configured, can_review: false })
+
+  assert.deepEqual(view.settings, settings)
+  assert.equal(view.judge, false)
+  assert.equal(restricted.settings, null)
+  assert.equal(parseReview(scope, ci).judge, true)
+  assert.equal(parseReview(scope, { ...ci, graph: 'flaky_test' }).judge, false)
+  assert.equal(parseReview(scope, { ...ci, outcomes: ['pay'] }).judge, false)
+})
+
+await test('the verified checker follows a renamed CI graph and overrides tutorial names', () => {
+  const ci = { ...report, can_review: true, judge_enabled: true, graph: 'shipment_check',
+    checker: 'ci_decision.v1', outcomes: ['inspect_test', 'inspect_runner', 'get_upstream_log'] }
+
+  const renamed = parseReview(scope, ci)
+  const unrelated = parseReview(scope, { ...report, can_review: true, checker: 'd'.repeat(64) })
+
+  assert.equal(renamed.judge, true)
+  assert.deepEqual(renamed.choices.map(choice => choice.value), ci.outcomes)
+  assert.equal(unrelated.judge, false)
+  assert.equal(unrelated.operator, false)
+})
+
+await test('a malformed policy cannot silently restore the one-shot judge', () => {
+  const enabled = { ...settings, enabled: true, destination: 'router', include_output: true, criterion: 'Is it supported?' }
+  const malformed = [null, { ...enabled, destination: null }, { ...enabled, revision: 'x'.repeat(64) }, { ...enabled, allow_output: false },
+    { ...enabled, include_output: false }, { ...enabled, criterion: null }, { ...enabled, destination: 42 },
+    { ...enabled, include_input: 'false' }, { ...enabled, evidence: 'private' }]
+
+  const attempts = malformed.map(judge_settings => () => parseReview(scope, { ...report, can_review: true, judge_enabled: true, judge_settings }))
+
+  for (const attempt of attempts) assert.throws(attempt)
+})
+
+await test('judge questions count printable code points and commands clear inactive fields', () => {
+  const question = '🧭'.repeat(512)
+  const graph = { ...settings, enabled: true, include_input: true, criterion: question, criterion_from_graph: true }
+
+  const enabled = judgeCommand(graph)
+  const disabled = judgeCommand({ ...graph, enabled: false, criterion_from_graph: false })
+
+  assert.equal(validQuestion(question), true)
+  for (const value of ['  ', 'a\nb', 'a\u202eb', 'a\u00a0b', question + '?']) assert.equal(validQuestion(value), false)
+  assert.deepEqual(enabled, { action: 'judge_settings', revision: settings.revision, enabled: true,
+    include_output: false, include_input: true, criterion: null })
+  assert.deepEqual(disabled, { ...enabled, enabled: false, include_input: false })
+})

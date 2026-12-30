@@ -2,6 +2,8 @@ import json
 import sys
 from collections.abc import Mapping
 
+from pydantic import MISSING
+
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, check_path_id
 from kora.cli.first_use import local_only
@@ -76,8 +78,12 @@ def review_command(
             return text
         if (
             isinstance(view, RunReview)
-            and view.graph == "ci_decision"
-            and not view.outcomes
+            and (
+                view.checker == "ci_decision.v1"
+                or view.checker is MISSING
+                and view.graph == "ci_decision"
+                and not view.outcomes
+            )
             and view.can_review
             and not view.judge_enabled
         ):

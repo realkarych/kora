@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { join } from 'node:path'
 import { checkedInbox, quoteFacts } from './checked-review.ts'
 import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
 import { checkKeyboardFocus } from './page.ts'
@@ -22,6 +23,7 @@ const evidence = {
 
 export async function evaluationChecks(output: string) {
   await checkedInbox(output)
+  await graphEvaluationChecks(output)
   await journey('disabled', async (page, diagnostics) => {
     const url = origin + root + 'graphs/' + graph + '/evals'
     const base = { environment, revision: 1, selected: baseline.version, selected_number: 1, can_propose: false, available: true, rollback: null }
@@ -380,5 +382,77 @@ export async function evaluationChecks(output: string) {
       { kind: 'http', detail: '403' },
       { kind: 'console', detail: 'Failed to load resource: the server responded with a status of 403 (Forbidden)' },
     ])
+  })
+}
+
+export async function graphEvaluationChecks(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const check = 'review.exact.v1'
+    const example = { id: 'returns', expected: { topic: 'hold' }, params: { message: 'Wrong size' }, rule: 'Wait for pickup.' }
+    const response = { ...evidence, output: example.expected }
+    const item = { plan_id: plan, candidate_id: candidate, plan_digest: digest, number: 1, revision: 1, state: 'finished', operator_action: null }
+    const base = { environment, revision: 1, selected: baseline.version, selected_number: 1, can_propose: false, can_read: true,
+      available: true, rollback: null, items: [item] }
+    const outcomes = ['hold', 'ship', 'refund']
+    let critical: unknown = undefined
+    const url = origin + root + 'graphs/' + graph + '/evals'
+    await page.route(origin + root + 'launchable-graphs?**', route => route.fulfill({ json: { items: [version], next_cursor: null } }))
+    await page.route(origin + root + 'launchable-graphs/' + graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request', 'X-Kora-Evaluations': 'recorded', 'X-Kora-Experiments': 'recorded' },
+      json: { ...version, params_schema: {} },
+    }))
+    await page.route(url + '**', route => route.fulfill({ json: { ...base, report: route.request().url() === url ? null : {
+      plan: { id: plan, namespace: 'default', namespace_id: '4'.repeat(26), graph_id: '3'.repeat(26), outcomes, critical,
+        revision: 1, baseline, trial, environment, max_runs: 2, expires_at: at, suite: { name: 'returns', cases: [example] },
+        candidate: { graph, number: 1, candidate_id: candidate }, rules: { check, repeats: 1, seconds: 300, require_price: false } },
+      scores: { planned: 1, complete: 1, fixed: 0, regressions: 0, baseline: 1, candidate: 1, baseline_paired: 1,
+        candidate_paired: 1, baseline_cost: cost, candidate_cost: cost },
+      pairs: [{ repeat: 1, case_id: example.id, baseline: response, candidate: response, change: 'still_passing' }],
+      history: [], blockers: [], eligible: true, actions: ['release'], state: 'finished', report_digest: digest,
+    } } }))
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const dialog = page.getByRole('dialog')
+    await page.goto(session)
+    await button('default').press('Enter')
+    await button(graph + ' Version 1').press('Enter')
+
+    await page.getByText('Evaluations and decisions').press('Enter')
+    await page.getByText(/Paired evaluations only/u).waitFor()
+
+    assert.equal(await button('Plan experiment').count(), 0)
+    assert(await button('Release candidate').isVisible())
+
+    critical = [{ expected: 'hold', observed: 'ship' }, { expected: 'refund', observed: 'hold' }]
+    await button('Refresh evaluations').press('Enter')
+    await button('Plan experiment').press('Enter')
+    await dialog.getByText('Expected hold, observed ship').waitFor()
+
+    assert(await dialog.getByText('Expected refund, observed hold').isVisible())
+    assert.doesNotMatch(await dialog.innerText(), /billing|delivery/u)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+      await page.setViewportSize({ width: colorScheme === 'light' ? 1280 : 320, height: 844 })
+      await button('Authorize series').scrollIntoViewIfNeeded()
+
+      assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth))
+      await page.screenshot({ path: join(output, 'evaluation-graph-' + colorScheme + '.png') })
+    }
+    await page.keyboard.press('Escape')
+
+    await button('Release candidate').press('Enter')
+    await page.getByLabel('Decision reason').fill('Reviewed critical outcomes')
+    critical = [{ expected: 'ship', observed: 'hold' }]
+    await button('Confirm · Release candidate').press('Enter')
+
+    await page.getByText(/Evidence, selection or access changed/u).waitFor()
+    assert.equal(await button('Confirm · Release candidate').count(), 0)
+
+    critical = [{ expected: 'hold', observed: 'billing' }]
+    await button('Refresh evaluations').press('Enter')
+    await page.getByText(/Could not verify this evaluation/u).waitFor()
+
+    assert.equal(await button('Plan experiment').count(), 0)
+    assert.equal(await button('Release candidate').count(), 0)
+    diagnostics.check()
   })
 }

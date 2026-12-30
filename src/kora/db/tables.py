@@ -86,6 +86,7 @@ from kora.db.graph_version_resource_owner_v1 import (
 from kora.db.graph_version_resource_owner_v1 import (
     graph_version_resource_owner_elements_v1,
 )
+from kora.db.judge_preferences_v1 import judge_preference_elements
 from kora.db.promotion_admission_v1 import TABLE_NAME as PROMOTION_ADMISSION_TABLE
 from kora.db.promotion_admission_v1 import promotion_admission_elements
 from kora.db.protection_v1 import candidate_elements, protection_elements
@@ -480,6 +481,10 @@ trigger_binding: Table = Table(
     webhook_name_column(),
     Index("ix_trigger_binding_next_fire_at", "next_fire_at"),
     Index(WEBHOOK_NAME_INDEX, "graph_id", "webhook_name", unique=True),
+)
+
+judge_preference: Table = Table(
+    "judge_preference", metadata, *judge_preference_elements()
 )
 
 run_review: Table = Table("run_review", metadata, *run_review_elements())

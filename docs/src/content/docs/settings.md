@@ -58,6 +58,13 @@ Kora checks that every managed state directory is owned by your user with mode `
 
 Keep state directories outside Git repositories and agent workspaces. Use `KORA_TOKEN` in your CLI shell and pass only `KORA_MCP_TOKEN` to local MCP clients. Keep personal Claude and ChatGPT profiles (`~/.claude`, `~/.codex`, `~/.pi/agent/auth.json`) separate from team API keys.
 
+## Choose a judge
+
+On `master` after v0.1.3, [AI judge](./improve.md#set-up-an-ai-judge) starts off for each operator and graph version. Enabling the service makes the switch available. The operator still selects what to send.
+
+- In Personal, stop your service with `kora down` and restart with `KORA_PERSONAL_JUDGE=1 kora setup` and the usual client selector. The primary client uses your subscription and retains its local permissions. Enable it only on a trusted installation.
+- In Team, ask the administrator which destination and data classes the namespace allows. For a configured judge worker, `step_output` and `step_input` are separate grants. For the HTTPS adapter, `KORA_REVIEW_JUDGE_STEP_DATA` accepts `none` (default), `output`, `input` or `both`. Use one installation mode. See [judge configuration](https://github.com/realkarych/kora/blob/master/design/evaluators-and-judge.md#step-data-permissions).
+
 ## Run kora api in the foreground
 
 Use `kora api` directly when you want foreground process control, `KORA_API_CONSOLE=0` to turn off the web console, HTTPS on `127.0.0.1`, or [local webhooks](./webhooks.md).

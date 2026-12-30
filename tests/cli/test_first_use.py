@@ -856,3 +856,119 @@ def edit():
     assert "+edited" in worktree.with_suffix(".patch").read_text()
     assert (home / "demo/data").read_text() == "personal change\n"
     assert (state / "worktrees").exists() is not override
+
+
+@pytest.mark.asyncio
+async def test_personal_step_judge_requires_a_quote_from_each_selected_source(
+    storage_dir: Path,
+) -> None:
+    (storage_dir / ".claude").mkdir()
+    executable = storage_dir / "judge-peer"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "prompt = json.load(sys.stdin)['message']['content'][0]['text']\n"
+        "key_source = 'none'\n"
+        "if '--tools' in sys.argv:\n"
+        "    assert 'private-canary' not in prompt and not os.listdir()\n"
+        "    assert 'step_input' in prompt and 'step_output' in prompt\n"
+        "    mode = 'read_only'\n"
+        "    second = 'customs' if 'missing citation' in prompt else 'FR'\n"
+        "    answer = json.dumps(dict(label='supports', rationale='International', "
+        "quote='customs', input_quote=second))\n"
+        "else:\n"
+        "    mode = 'complete'\n"
+        "    answer = json.dumps(dict(lane='customs'))\n" + STREAM
+    )
+    executable.chmod(0o700)
+    graph = storage_dir / "shipping.py"
+    graph.write_text("""from pydantic import BaseModel
+from kora.graph import PARAMS, Harness, Input, Review, Runtime, graph, node, select
+
+class Order(BaseModel):
+    country: str
+    tax_id: str
+
+class Route(BaseModel):
+    lane: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Order,
+    review=Review(task="shipping", step="choose", field="lane",
+        outcomes=["customs", "domestic", "hold"], refusals=["hold"], baseline="hold"))
+def routing():
+    result = node.agent("choose", harness=Harness.CLAUDE, prompt="private-canary",
+        inputs=[Input("country", select(PARAMS, "country"))], output_schema=Route)
+""")
+    env = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_PERSONAL_CLAUDE": str(executable),
+        "KORA_PERSONAL_JUDGE": "1",
+    }
+    assess = {"action": "assess", "task_id": "parcel", "expected": "customs"}
+    configure = {
+        "action": "judge_settings",
+        "enabled": True,
+        "include_input": True,
+        "include_output": True,
+    }
+
+    try:
+        started = await kora(["setup", "--claude"], env)
+        result = await kora(
+            [
+                "run",
+                str(graph),
+                "--json",
+                "--param",
+                'country="FR"',
+                "--param",
+                'tax_id="private-canary"',
+            ],
+            env,
+        )
+        assert result.code == 0, (result.stdout, result.stderr)
+        identity = RunResult.model_validate_json(result.stdout).run_id
+        review = ["eval", "review", identity, "--json"]
+
+        async def submit(key: str, operation: dict[str, object]) -> bytes:
+            action = json.dumps({"key": key, "operation": operation}).encode()
+            receipt = await kora([*review, "--action"], env, stdin=action)
+            assert receipt.code == 0, (receipt.stdout, receipt.stderr)
+            return receipt.stdout
+
+        before = json.loads((await kora(review, env)).stdout)["judge_settings"]
+        saved = await submit(
+            "save",
+            {
+                **configure,
+                "revision": before["revision"],
+                "criterion": "Is the cross-border route correct?",
+            },
+        )
+        await kora(["down"], env)
+        reopened = await kora(["setup", "--claude"], env)
+        checked = await submit("verify", {**assess, "judge": True})
+        updated = await submit(
+            "correct",
+            {
+                **configure,
+                "revision": json.loads(saved)["judge_settings"]["revision"],
+                "criterion": "Check for a missing citation.",
+            },
+        )
+        invalid = await submit("incomplete", {**assess})
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert started.code == reopened.code == stopped.code == 0
+    assert before["destination"] == "personal_claude_v1"
+    assert not before["enabled"]
+    assert json.loads(saved)["judge_settings"]["enabled"]
+    assert json.loads(updated)["judge_settings"]["enabled"]
+    assessment = json.loads(checked)["entry"]["assessment"]
+    assert assessment["judge"] == "supports"
+    assert assessment["input_tokens"] == 100
+    assert assessment["output_tokens"] == 10
+    assert json.loads(invalid)["entry"]["assessment"]["judge"] == "error"
+    assert b"private-canary" not in checked + invalid

@@ -25,7 +25,6 @@ from kora.api.run_trigger_limits import START_READ_SECONDS
 from kora.db import evaluations
 from kora.db.connection import DatabaseSnapshotRejected, DatabaseWriterRejected
 from kora.db.experiments import SeriesRow, Store, Ticket
-from kora.db.graph_value_json import ObjectReader
 from kora.db.reads import namespace_outstanding_usage
 from kora.db.team_authentication import TeamAuthorityInvalid, TeamDirectory
 from kora.db.transactions import writer_transaction
@@ -43,7 +42,6 @@ from kora.engine.start_capacity import (
     check_manual_start_capacity,
     manual_start_scopes,
 )
-from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.evaluations import EvaluationPlan, Message, fingerprint
 from kora.models.experiments import ExperimentCommand, Series
 from kora.protocols.authentication import Principal, TeamNamespaceGrant
@@ -71,34 +69,19 @@ async def coverage(
     if not exact_classifier(plan):
         raise Conflict()
     for side, status in ((plan.baseline, "active"), (plan.trial, "trial")):
-        checked, ir = await target(
+        checked, _, contract = await target(
             writer,
             env,
             GraphResourceScope(plan.namespace_id, plan.graph_id, side.version[3:]),
             status,
         )
-        node = ObjectReader(ir).object()
-        for name in ("graph", "nodes", "classify", "config"):
-            if not isinstance(child := node.get(name), dict):
-                raise Conflict()
-            node = child
-        prompt = node.get("prompt")
         if (
             checked != side
-            or not isinstance(prompt, str)
-            or digest(prompt) != side.prompt_digest
+            or not contract.matches(plan)
+            or digest(contract.prompt) != side.prompt_digest
         ):
             raise Conflict()
-        if any(
-            digest(
-                prompt
-                + "\n\nInput data (JSON)\n"
-                + canonical_bytes(item.model_dump()).decode()
-            )
-            not in env.team.recorded_prompts
-            for item in cohort
-        ):
-            raise Conflict()
+        contract.recordings(env.team, cohort, required=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,7 +286,7 @@ class ExperimentRunner:
             [],
         )
         await store.seal(ticket, fingerprint(result))
-        if critical(result, ticket, data.history):
+        if critical(result, ticket, data.history, series):
             return replace(row, state="critical")
         if result.outcome == "limit":
             return halt(row, "limit")

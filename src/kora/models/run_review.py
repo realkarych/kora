@@ -1,6 +1,13 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, ValidationError, model_validator
+from pydantic import (
+    MISSING,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationError,
+    model_validator,
+)
 
 from kora.ir.cost import Money
 from kora.ir.diagnostics import Diagnostic
@@ -18,11 +25,13 @@ from kora.models.improvement import (
 )
 from kora.models.improvement import Recording as Recording
 from kora.models.judge import (
+    ConfigureJudge,
     JudgeCalibrate,
     JudgeOutcome,
     JudgePreflight,
     JudgeReport,
     JudgeRun,
+    JudgeSettings,
 )
 from kora.models.live_benchmark import MatrixProfile, MatrixReport, MatrixRequest
 from kora.models.run_events import RunIdentity
@@ -65,13 +74,16 @@ class Assess(WireRecord):
     action: Literal["assess"]
     task_id: Reference
     expected: Behavior
-    judge: StrictBool = False
+    judge: StrictBool | MISSING = MISSING
+    judge_revision: Sha256 | MISSING = MISSING
     example: ReviewedCase | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
     @model_validator(mode="after")
     def check_example(self) -> Self:
+        if self.judge is not MISSING and self.judge_revision is not MISSING:
+            raise ValueError("select one judge mode")
         if self.example and (
             not self.example.reproducible
             or self.example.task_id != self.task_id
@@ -145,7 +157,7 @@ def _command_error(error: ValidationError) -> ReviewInputError:
                 ("operation", "action"),
                 "Set operation.action to assess, draft, preview, benchmark, "
                 "matrix_preview, matrix_run, stop, confirm, reject, handoff, "
-                "remark, propose, graph_draft, judge_preflight, "
+                "remark, propose, graph_draft, judge_settings, judge_preflight, "
                 "judge or judge_calibrate.",
             )
     if not path:
@@ -187,6 +199,7 @@ class ReviewCommand(WireRecord):
         | Remark
         | Propose
         | GraphDraft
+        | ConfigureJudge
         | JudgeCalibrate
         | JudgePreflight
         | JudgeRun,
@@ -219,6 +232,7 @@ class Assessment(WireRecord):
     evidence: Sha256
     judge: Judgment
     rubric: str
+    judge_revision: Sha256 | MISSING = MISSING
     calibrated: Literal[False] = False
     profile_digest: Sha256 | None = None
     model: str | None = None
@@ -316,6 +330,7 @@ class ReviewEntry(WireRecord):
         "remark",
         "propose",
         "graph_draft",
+        "judge_settings",
         "judge",
         "judge_preflight",
         "judge_calibrate",
@@ -389,10 +404,12 @@ class RunReview(WireRecord):
     causes: tuple[Cause, ...]
     evidence_expires_at: Instant | None
     can_review: bool
+    checker: Reference | MISSING = MISSING
     outcomes: tuple[Behavior, ...] = Field(
         default=(), max_length=32, exclude_if=lambda labels: not labels
     )
     judge_enabled: bool
+    judge_settings: JudgeSettings | MISSING = MISSING
     configurable_judge: bool = False
     matrix_profiles: tuple[MatrixProfile, ...] = ()
 
@@ -400,6 +417,9 @@ class RunReview(WireRecord):
 class ReviewReceipt(WireRecord):
     run_id: RunIdentity
     key: Reference
+    judge_settings: JudgeSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     draft: CaseDraft | None = None
     entry: ReviewEntry | None = None
     judge: JudgeReport | None = Field(
@@ -409,7 +429,11 @@ class ReviewReceipt(WireRecord):
     @model_validator(mode="after")
     def bound(self) -> Self:
         if (
-            sum(item is not None for item in (self.entry, self.draft, self.judge)) != 1
+            sum(
+                item is not None
+                for item in (self.entry, self.draft, self.judge, self.judge_settings)
+            )
+            != 1
             or (
                 self.entry
                 and (self.entry.run_id != self.run_id or self.entry.key != self.key)

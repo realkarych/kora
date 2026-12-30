@@ -265,6 +265,11 @@ POPULATED[Graph] = {
         "outcomes": ["ambiguous", "incomplete"],
         "refusals": ["ambiguous", "incomplete"],
         "baseline": "incomplete",
+        "criterion": "Does the response distinguish missing data from ambiguity?",
+        "critical": [
+            {"expected": "ambiguous", "observed": "incomplete"},
+            {"expected": "incomplete", "observed": "ambiguous"},
+        ],
     },
     "id": "graph",
     "version": "",

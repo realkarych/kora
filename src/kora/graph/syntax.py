@@ -920,8 +920,9 @@ def _review_rule(options: dict[str, ast.expr]) -> ReviewRule | None:
         )
     except ValidationError:
         raise SourceRefusal(
-            "Use non-sensitive review identifiers, distinct outcomes, "
-            "and a baseline and refusals from those outcomes.",
+            "Use distinct non-sensitive outcomes for the baseline, refusals and "
+            "critical errors. Supply a printable criterion of 1 to 512 characters "
+            "or omit it.",
             value.lineno,
             "DSL003",
         ) from None

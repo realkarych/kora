@@ -3,10 +3,11 @@ from typing import Annotated, Literal, Self, TypeAlias
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 from kora.protocols.boundary import BoundaryModel
-from kora.protocols.evaluator import Source
+from kora.protocols.evaluator import Source as EvaluationSource
 from kora.protocols.identity import Identifier
 
 Label: TypeAlias = Literal["supports", "does_not_support", "insufficient_evidence"]
+Source: TypeAlias = EvaluationSource | Literal["step_output", "step_input"]
 Text = Annotated[str, StringConstraints(max_length=512, pattern=r"\S")]
 
 

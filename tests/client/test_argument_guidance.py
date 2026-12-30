@@ -237,10 +237,15 @@ async def test_label_errors_identify_only_declared_fields() -> None:
     missing = {key: value for key, value in LABEL.items() if key != "label"}
     cases: list[tuple[JsonObject, str, str, str]] = [
         (missing, "label", "required", "topic"),
-        ({**LABEL, "label": {"topic": PRIVATE}}, "label.topic", "enum", "billing"),
+        (
+            {**LABEL, "label": {"topic": PRIVATE + "!"}},
+            "label.topic",
+            "enum",
+            "outcome",
+        ),
         ({**LABEL, "item": PRIVATE}, "item", "invalid_id", "ULID"),
         ({**LABEL, "revision": 3}, "revision", "maximum", "0 to 2"),
-        ({**LABEL, "label": {}}, "label.topic", "required", "delivery"),
+        ({**LABEL, "label": {}}, "label.topic", "required", "outcome"),
         ({**LABEL, "label": {PRIVATE: 1}}, "label", "additionalProperties", "topic"),
         ({**LABEL, "revision": True}, "revision", "type", "integer"),
         ({**LABEL, "item": None}, "item", "required", "ULID"),
@@ -274,6 +279,9 @@ async def test_label_errors_identify_only_declared_fields() -> None:
         assert details["field_path"] == field
         assert details["rule"] == rule
         assert expectation in str(details["expected"])
+        if field in ("label", "label.topic"):
+            assert "outcomes" in str(details["expected"])
+            assert "instructions" in str(details["expected"])
         assert field in str(error["message"])
         assert expectation in str(error["message"])
 
@@ -293,3 +301,5 @@ async def test_discovery_describes_optional_routes_without_probing_service() -> 
     assert "team installation" in descriptions["kora_candidates"]
     assert "kora serve-team" in descriptions["kora_inbox"]
     assert "label with topic" in descriptions["kora_experiment_action"]
+    assert "outcomes" in descriptions["kora_experiment_action"]
+    assert "instructions" in descriptions["kora_experiment_action"]

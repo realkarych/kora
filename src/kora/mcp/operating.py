@@ -43,7 +43,12 @@ from kora.client.transport import (
     TriggeredRun,
     WebhookResult,
 )
-from kora.client.validation import ArgumentIssue, invalid_label, invalid_path_id
+from kora.client.validation import (
+    LABEL_CHOICES,
+    ArgumentIssue,
+    invalid_label,
+    invalid_path_id,
+)
 from kora.ir.json import JsonObject
 from kora.ir.parameter_issue import ParameterRule
 from kora.mcp.results import MCP_COMPONENT, TOOL_FINISHED, tool_result, usage_error
@@ -405,12 +410,14 @@ class OperatingTools:
                     description=(
                         "Read timing and reviews. Supply command only for an explicit "
                         "operator action, including remark, propose or graph_draft. "
-                        "Graph drafts stay local. A selected judge can send sanitized "
-                        "evidence to the configured provider. "
+                        "Graph drafts stay local. "
                         "Preview with matrix_preview. Live matrix_run sends reviewed "
                         "inputs to a configured provider and requires explicit "
                         "spend authorization. Reuse the key on retry. "
-                        "Use judge_preflight before judge. Include blind_label "
+                        "Use judge_settings with the current revision to save "
+                        "step data choices. With saved settings, assess can send "
+                        "selected data and incur cost. Send judge=false to skip "
+                        "it. Use judge_preflight before judge. Include blind_label "
                         "on first submission to enable judge_calibrate."
                     ),
                     input_schema=ReviewArguments.model_json_schema(),
@@ -487,8 +494,8 @@ class OperatingTools:
                     description=(
                         "Submit a staging action. Authorization and labels require "
                         "explicit human decisions. For label, pass key, item, the "
-                        "current revision and label with topic billing, delivery or "
-                        "other. Reuse the same key on retry."
+                        "current revision and label with topic chosen from "
+                        f"{LABEL_CHOICES}. Reuse the same key on retry."
                     )
                     + OPTIONAL_ROUTE,
                     input_schema=ExperimentActionArguments.model_json_schema(),

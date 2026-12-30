@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Generic, Literal, TypeAlias, TypeVar
+from dataclasses import field as dataclass_field
+from typing import Generic, Literal, TypeAlias, TypedDict, TypeVar
 
 from pydantic import MISSING
 
@@ -88,12 +89,19 @@ class Export(Config):
     source: Port
 
 
+class _CriticalPair(TypedDict):
+    expected: str
+    observed: str
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Review(Config):
     """Compare a saved step's string field to a reviewed label.
 
     Declare a stable task, allowed outcomes, refusal labels and a constant
-    baseline for recorded comparisons. Keep every identifier non-sensitive.
+    baseline for recorded comparisons. For blind labels, list critical errors
+    as pairs of expected and observed outcomes. An optional criterion gives
+    the judge a question without enabling it. Keep all fields non-sensitive.
     """
 
     task: str
@@ -102,6 +110,8 @@ class Review(Config):
     outcomes: list[str]
     refusals: list[str]
     baseline: str
+    critical: list[_CriticalPair] | MISSING = MISSING
+    criterion: str | MISSING = dataclass_field(default=MISSING, repr=False)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -28,7 +28,7 @@ class JudgeUnavailable(Exception):
     pass
 
 
-async def _recording(access: "Access") -> tuple[Fixture, RunResult | None, str | None]:
+async def recording(access: "Access") -> tuple[Fixture, RunResult | None, str | None]:
     await access.current()
     ns, item = access.namespace, access.selected
     async with access.routes.results.database.read_snapshot(
@@ -61,7 +61,7 @@ async def _recording(access: "Access") -> tuple[Fixture, RunResult | None, str |
 
 
 async def sources_available(access: "Access", operation: JudgePreflight) -> bool:
-    sample, result, event_id = await _recording(access)
+    sample, result, event_id = await recording(access)
     if result is None:
         return False
     rule = sample.review or (Legacy.CI if sample.ci else Legacy.CHECKOUT)
@@ -78,7 +78,7 @@ async def sources_available(access: "Access", operation: JudgePreflight) -> bool
 
 
 async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
-    sample, result, event_id = await _recording(access)
+    sample, result, event_id = await recording(access)
     checked = check(
         sample, operation.expected, result, failed=access.selected.status == "failed"
     )

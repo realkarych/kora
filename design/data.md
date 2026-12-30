@@ -179,6 +179,12 @@ ADR-0031 reserves a controlled maintenance window for event positions. Use the n
 
 Revision [`run_reviews_0045`](../src/kora/db/migrations/versions/0045_run_reviews.py) adds [run review records](../src/kora/db/run_reviews_v1.py) under the same upgrade leases and checks the attempt trace catalog first. Each entry binds a run and request key to a command digest, timestamps and a bounded JSON receipt. The earliest transcript or artifact deadline of the source runs controls visibility. Reads exclude expired rows immediately. A reservation first removes an expired row for the same run and key, then removes up to 32 other expired rows. Reviewed cases stay in Git. Stop previous writers before migrating. Downgrade requires a compatible backup.
 
+Revision [`judge_preferences_0046`](../src/kora/db/migrations/versions/0046_judge_preferences.py) adds an empty [`judge_preference` table](../src/kora/db/judge_preferences_v1.py). Stop previous writers before upgrading. SQLite requires the ordinary upgrade lease and PostgreSQL requires the exclusive migration lease. Both verify the existing catalogs through `run_review` and refuse a conflicting table. Existing reviews stay intact. A previous judge call never enables future assessments. Restore a compatible backup to downgrade.
+
+Each actor can save one current preference per published graph version. The primary key pairs `graph_version_id` with `actor_digest`. The foreign key to `graph_version.id` fixes the graph and namespace. A new version starts without a preference. The actor digest and the revision each use 64 lowercase hexadecimal characters. The [store](../src/kora/db/judge_preferences.py) creates a row only when absent and replaces it only when the supplied revision matches the current row. A conflict leaves the row unchanged.
+
+The API validates the private JSON document containing the settings and question. Keep run data and instructions out of it. Store its UTF-8 bytes in a SQLite BLOB or PostgreSQL `bytea` so the 4,096-byte limit also holds for UTF-16 SQLite databases. Reading or saving a preference grants no permission to access evidence or execute a judge.
+
 #### Personal SQLite backups and upgrades
 
 On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Protect the backup like the original private state. Upgrade in place with the original state directory, ownership and permissions intact.

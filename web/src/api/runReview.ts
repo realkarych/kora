@@ -1,4 +1,6 @@
 import { matrix, plainLabel, profile, type Matrix, type Profile } from './benchmark'
+import { validOutcomes } from './reviewOutcomes'
+import { judgeSettings, type JudgeSettings } from './judgeSettings'
 import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, instant, isRecord, prefixedId, readResponse, runBudget, validJsonUnicode,
   validRunEventsScope } from './runEvents'
@@ -20,6 +22,7 @@ export type Review = {
   causes: (RecurringCauseView & { id: string; examples: string[]; handoff: boolean })[]
   operator: boolean
   judge: boolean
+  settings: JudgeSettings | null
   graph: string
   unavailable: string | null
   choices: { value: string; label: string }[]
@@ -110,12 +113,14 @@ function comparison(value: Record<string, unknown>, key: string): Review['compar
 
 function reviewAccess(value: Record<string, unknown>) {
   const graph = text(value.graph)
-  const outcomes = value.outcomes === undefined ? null : rows(value.outcomes).map(text)
-  if (outcomes && (!outcomes.length || outcomes.length > 32 || new Set(outcomes).size !== outcomes.length
-    || outcomes.some(label => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(label)))) throw new Error()
+  if (value.outcomes !== undefined && !validOutcomes(value.outcomes)) throw new Error()
+  const outcomes = value.outcomes ?? null
+  const fallback = value.checker === undefined && !outcomes
+  const ci = value.checker === 'ci_decision.v1' || (fallback && graph === 'ci_decision')
+  const checkout = value.checker === 'checkout.v1' || (fallback && graph === 'flaky_test')
   const choices = outcomes ? outcomes.map(label => ({ value: label, label }))
-    : graph === 'flaky_test' ? [{ value: 'change', label: 'Change the wait' }]
-    : graph === 'ci_decision' ? [
+    : checkout ? [{ value: 'change', label: 'Change the wait' }]
+    : ci ? [
       { value: 'inspect_test', label: 'Inspect test' }, { value: 'inspect_runner', label: 'Inspect runner' },
       { value: 'get_upstream_log', label: 'Get upstream log' },
     ] : []
@@ -124,7 +129,9 @@ function reviewAccess(value: Record<string, unknown>) {
     : value.status === 'pending' || value.status === 'running' ? 'Refresh review after this run finishes.'
     : value.can_review !== true ? 'Review unavailable. Check Operator (START) and transcript (RESULT) access, retained evidence and the pinned review rule.'
     : choices.length ? null : 'No expected outcomes supplied. Check the pinned review rule and refresh.'
-  return { graph, choices, outcomes, unavailable, operator: !unavailable, judge: !unavailable && value.judge_enabled === true }
+  const settings = !unavailable && value.judge_settings !== undefined ? judgeSettings(value.judge_settings) : null
+  const judge = !unavailable && !settings && ci && value.judge_enabled === true
+  return { graph, choices, outcomes, unavailable, operator: !unavailable, judge, settings }
 }
 
 function pending(kind: unknown) {
@@ -254,16 +261,16 @@ export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, co
   const { namespace, run, marker, expire } = scope
   if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)) throw new Error()
   if (marker !== csrfToken()) { expire(); throw new Error() }
-  const budget = runBudget(signal, command ? 14000 : 6500)
+  const budget = runBudget(signal, command ? 17000 : 6500)
   const method = command ? 'POST' : 'GET'
   try {
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
       ...sessionRequest(method),
       ...(command ? { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
       signal: budget.signal,
-    }), budget.check, { requestId: null, errorText: null }, marker, false, 524288)
+    }), budget.check, { requestId: null, errorText: null, session: { marker, expire, signal } }, marker, false, 524288)
     budget.check()
-    if (response.status === 401 || marker !== csrfToken()) { expire(); throw new Error() }
+    if (marker !== csrfToken()) { expire(); throw new Error() }
     if (response.status === 403) scope.onAccessLost()
     if (response.status !== 200) throw new ReviewRefusal(response.status, method)
     const result: unknown = await response.json()

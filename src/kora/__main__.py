@@ -2427,6 +2427,8 @@ def compose_application(
         help=(
             "Read evidence or use --action with a JSON command on stdin. "
             "Assess a run, remark, propose a change or create a local graph_draft. "
+            "Save judge_settings once per version. Assess can send the selected "
+            "step data and incur charges. Set judge=false to skip the judge. "
             "Use judge_preflight before judge and judge_calibrate. "
             "Preview with matrix_preview. Live matrix_run sends reviewed "
             "inputs to a configured provider and requires spend authorization."

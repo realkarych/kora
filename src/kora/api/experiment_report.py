@@ -3,10 +3,10 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from typing import Literal
 
+from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.evaluation_plan import (
-    CHECKER,
     Conflict,
     Environment,
     independent,
@@ -62,8 +62,14 @@ def binding(row: SeriesRow) -> Series:
 
 
 def exact_classifier(plan: EvaluationPlan) -> bool:
+    if plan.checker_digest != plan.rules.checker_digest:
+        return False
+    if plan.rules.check == "support_topic.exact.v1":
+        return plan.outcomes is MISSING and plan.critical is MISSING
     return (
-        plan.checker_digest == CHECKER and plan.rules.check == "support_topic.exact.v1"
+        plan.rules.check == "review.exact.v1"
+        and plan.outcomes is not MISSING
+        and plan.critical is not MISSING
     )
 
 
@@ -94,6 +100,9 @@ async def qualifications(
 def require_binding(plan: EvaluationPlan, series: Series) -> None:
     if (
         not exact_classifier(plan)
+        or series.outcomes != plan.outcomes
+        or series.critical
+        != ("billing_as_other" if plan.critical is MISSING else plan.critical)
         or series.plan_digest != fingerprint(plan)
         or series.baseline != plan.baseline
         or series.trial != plan.trial
@@ -275,6 +284,7 @@ async def records(store: Store, row: SeriesRow, series: Series) -> Records:
                 or action.revision
                 != (last.revision if last and last.revision else 0) + 1
                 or not action.label
+                or action.label.topic not in series.topics
             ):
                 raise Conflict()
             labels[ticket.id] = action
@@ -326,15 +336,22 @@ async def observation(
 
 
 def critical(
-    result: Observation, ticket: Ticket, history: tuple[ExperimentReceipt, ...]
+    result: Observation,
+    ticket: Ticket,
+    history: tuple[ExperimentReceipt, ...],
+    series: Series,
 ) -> bool:
-    return bool(
-        result.output
-        and result.output.topic == "other"
-        and any(
-            vote.item == ticket.id and vote.label and vote.label.topic == "billing"
-            for vote in history
-        )
+    if result.output is None:
+        return False
+    observed = result.output.topic
+    expected = {
+        vote.label.topic for vote in history if vote.item == ticket.id and vote.label
+    }
+    if series.critical == "billing_as_other":
+        return observed == "other" and "billing" in expected
+    return any(
+        pair.expected in expected and pair.observed == observed
+        for pair in series.critical
     )
 
 
@@ -369,7 +386,7 @@ async def compute(
             store.connection, plan.namespace_id, ticket.run_id
         )
         proofs.append(fingerprint(result))
-        if critical(result, ticket, data.history):
+        if critical(result, ticket, data.history, series):
             stops.append("critical")
         if (
             ticket.evidence is None

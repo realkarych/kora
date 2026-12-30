@@ -4,12 +4,13 @@ from datetime import datetime, timedelta
 from typing import Literal, TypedDict
 
 from fastapi import FastAPI
+from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.candidates import Access
-from kora.api.evaluation_plan import Conflict, compatible, named
+from kora.api.evaluation_plan import Conflict, classifier, named
 from kora.api.evaluations import EvaluationRoutes, recorded_response
 from kora.api.experiment_report import (
     binding,
@@ -66,6 +67,9 @@ INSTRUCTIONS = (
     "Use the first message only. Choose billing for payment issues including "
     "duplicate charges, delivery for delays including paid orders, and other "
     "for everything else."
+)
+REVIEW_INSTRUCTIONS = (
+    "Use the first message only. Choose the outcome that best fits the message."
 )
 
 
@@ -130,7 +134,8 @@ class ExperimentRoutes:
             or name != env.graph_name
         ):
             return None
-        if compatible(ir, env.ns, name, checked=False):
+        contract = classifier(ir, env.ns, name, checked=False)
+        if contract is not None and contract.experiments:
             return "experiments"
         return "evaluations"
 
@@ -203,7 +208,13 @@ class ExperimentRoutes:
                                 deadline=end,
                             )
                         )
-                result = BlindQueue(items=tuple(items), instructions=INSTRUCTIONS)
+                result = BlindQueue(
+                    items=tuple(items),
+                    instructions=INSTRUCTIONS
+                    if series.outcomes is MISSING
+                    else REVIEW_INSTRUCTIONS,
+                    outcomes=series.outcomes,
+                )
             else:
                 view = authority.viewer and authority.transcripts
                 maker = view and actor == series.maker_id
@@ -327,6 +338,8 @@ class ExperimentRoutes:
             intake_until=end,
             cutoff=cutoff,
             expires_at=plan.expires_at,
+            outcomes=plan.outcomes,
+            critical="billing_as_other" if plan.critical is MISSING else plan.critical,
         )
         await qualified(writer, env, plan, series, lock=True)
         check_time(env, writer, end)
@@ -489,7 +502,12 @@ class ExperimentRoutes:
                     )
                 elif action == "label":
                     item = next((t for t in data.tickets if t.id == command.item), None)
-                    if not item or command.revision is None or command.label is None:
+                    if (
+                        not item
+                        or command.revision is None
+                        or command.label is None
+                        or command.label.topic not in series.topics
+                    ):
                         raise Conflict()
                     before = data.labels.get(item.id)
                     if (
@@ -509,7 +527,7 @@ class ExperimentRoutes:
                     result = await observation(
                         store, self.evaluations.runner.read, plan, series, item, now, []
                     )
-                    if critical(result, item, (*data.history, saved)):
+                    if critical(result, item, (*data.history, saved), series):
                         row = replace(row, state="critical")
                 elif action == "finalize":
                     row = await self.runner.settle(store, row, series, plan)

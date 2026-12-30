@@ -1,11 +1,13 @@
 import { useEffectEvent, useId, useLayoutEffect, useRef, useState, type SubmitEvent } from 'react'
 import { confirms, exchange, intake, queue, type Intake, type Queue, type Report, type Session } from './api/experiments'
+import { supportCritical, supportTopics, type CriticalPair } from './api/reviewOutcomes'
 import { isRecord } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
 import { useNavigationLock } from './navigationLock'
 import './experiments.css'
 
-type Proposal = { plan_id: string; digest: string; report_digest: string; baseline: number; trial: number; reload: () => void }
+type Policy = { outcomes: string[]; critical: CriticalPair[] }
+type Proposal = Policy & { plan_id: string; digest: string; report_digest: string; baseline: number; trial: number; reload: () => void }
 type Props = Session & { unconfirmed: () => void; proposal?: Proposal }
 type Mode = 'plan' | 'queue' | 'labels'
 type Submit = (body: Record<string, unknown>) => void
@@ -35,6 +37,18 @@ function Summary({ report }: { report: Report }) {
     {report.difference !== null && <p>Observed difference · {points(report.difference)} pp · 95% Agresti–Caffo interval · {range(report.interval95, ' pp')}</p>}
     <p>Exact two-sided balance test · p = {report.imbalance_p?.toPrecision(4) ?? 'Unavailable'}</p>
     {report.release_allowed && <p>Review the paired evaluation to make a separate release decision.</p>}
+  </>
+}
+
+function ExperimentRules({ outcomes, critical }: Policy) {
+  return <>
+    <p>Possible topics · {outcomes.join(' · ')}</p>
+    <div className="eval-reasons">
+      <strong>Critical errors stop intake and block release</strong>
+      {critical.map(({ expected, observed }) => <p key={expected + ':' + observed}>
+        Expected <strong>{expected}</strong>, observed <strong>{observed}</strong>
+      </p>)}
+    </div>
   </>
 }
 
@@ -69,7 +83,7 @@ function Plan({ plan, submit }: { plan: Proposal; submit: Submit }) {
     {invalid && <p role="alert">Enter a JSON array of first messages.</p>}
     <p>Both versions must have recorded replies for every message. The intake order, sample size and role are final.</p>
     <p>Count correct answers within ten minutes across all assignments. Label within one day of assignment. The report closes one day after intake ends.</p>
-    <p className="eval-reasons">A billing ticket classified as other stops intake and blocks release. The server also enforces the paired plan’s safety checks.</p>
+    <ExperimentRules outcomes={plan.outcomes} critical={plan.critical} />
     <button type="submit" className="primary">Authorize series</button>
   </form>
 }
@@ -84,6 +98,8 @@ function IntakePanel({ view, submit }: { view: Intake; submit: Submit }) {
       <p><bdi>{series.hypothesis}</bdi></p>
       <p>A · v{series.baseline.number} and B · v{series.trial.number} · {series.role}</p>
       <p>Intake ends {time(series.intake_until)} · Report cutoff {time(series.cutoff)}</p>
+      <ExperimentRules outcomes={series.outcomes ?? supportTopics}
+        critical={series.critical === 'billing_as_other' ? supportCritical : series.critical} />
       <details><summary>Frozen series</summary><pre tabIndex={0}>{JSON.stringify(series, null, 2)}</pre></details>
     </>}
     <div className="eval-buttons">
@@ -113,6 +129,7 @@ function IntakePanel({ view, submit }: { view: Intake; submit: Submit }) {
 
 function Labels({ view, submit }: { view: Queue; submit: Submit }) {
   const prefix = useId()
+  const choices = view.outcomes ?? supportTopics
   return <>
     <p>{view.instructions}</p>
     <p className="eval-reasons">Earlier evaluations may bias your judgment. Choose a topic from the first message alone before reading evaluation results.</p>
@@ -120,13 +137,14 @@ function Labels({ view, submit }: { view: Queue; submit: Submit }) {
     {view.items.map(item => <form key={item.item + String(item.revision)} className="eval-example" aria-labelledby={prefix + item.item} onSubmit={event => {
       event.preventDefault()
       const topic = new FormData(event.currentTarget).get('topic')
+      if (typeof topic !== 'string' || !choices.includes(topic)) return
       submit({ action: 'label', item: item.item, revision: item.revision, label: { topic } })
     }}>
       <strong id={prefix + item.item}>Item <code>{item.item}</code></strong>
       <p className="eval-message"><bdi>{item.source.message}</bdi></p>
       <label>Topic<select required name="topic" defaultValue="" aria-describedby={prefix + item.item}>
         <option value="">Choose a topic</option>
-        {['billing', 'delivery', 'other'].map(value => <option key={value} value={value}>{value}</option>)}
+        {choices.map(value => <option key={value} value={value}>{value}</option>)}
       </select></label>
       <div className="eval-line"><button type="submit" className="primary" aria-describedby={prefix + item.item}>{item.revision ? 'Correct label' : 'Save label'}</button>
         <span>Due {time(item.deadline)}</span></div>

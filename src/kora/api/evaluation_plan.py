@@ -1,11 +1,12 @@
 import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
 from hashlib import sha256
 from secrets import token_bytes
 
+from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.candidates import CandidateRoutes, candidate_receipt
@@ -38,35 +39,24 @@ from kora.engine.graph_version_identity import (
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
 from kora.ir.checked_review import ANSWER_SCHEMA, TOPICS, valid_params
 from kora.ir.json import JsonObject
+from kora.ir.review import ReviewRule
 from kora.ir.structured_output import same_descriptor
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.candidates import Candidate
 from kora.models.evaluations import (
+    Checker,
     EvaluationCommand,
     EvaluationPlan,
+    Message,
     Target,
     fingerprint,
 )
 from kora.models.launchable_graphs import LaunchableGraph
 from kora.protocols.authentication import Principal
 
-CHECKER = sha256(
-    b"kora.support_topic.exact.v1:classify.summary:full-json:all-repeats"
-).hexdigest()
-QUOTE_CHECKER = sha256(
-    b"kora.support_topic.quote.v1:classify.summary.topic:quote_in_input.v1:all-repeats"
-).hexdigest()
-
 PROPOSAL_LIMITS = GraphVersionIdentityLimits(
     2 * CANDIDATE_BYTES, graph_version_read_hash_bytes(2 * CANDIDATE_BYTES)
 )
-
-OUTPUT: JsonObject = {
-    "type": "object",
-    "properties": {"topic": {"type": "string", "enum": list(TOPICS)}},
-    "required": ["topic"],
-    "additionalProperties": False,
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-}
 
 
 class Conflict(Exception):
@@ -103,9 +93,6 @@ async def checked_plan(
         or row.candidate_id != plan.candidate.candidate_id[3:]
         or row.trial_id != identity
         or fingerprint(plan) != row.digest
-        or fingerprint(plan.suite) != plan.suite_digest
-        or fingerprint(plan.rules) != plan.rules_digest
-        or plan.max_runs != 2 * plan.rules.repeats * len(plan.suite.cases)
     ):
         raise Conflict()
     return row, plan
@@ -127,7 +114,46 @@ async def candidate(
     return candidate_receipt(stored, name), ir
 
 
-def compatible(ir: str, ns: str, name: str, *, checked: bool) -> bool:
+@dataclass(frozen=True, slots=True)
+class Classifier:
+    check: Checker
+    prompt: str = field(repr=False)
+    review: ReviewRule | None = None
+
+    @property
+    def experiments(self) -> bool:
+        return self.check == "support_topic.exact.v1" or (
+            self.review is not None and self.review.critical is not MISSING
+        )
+
+    def matches(self, plan: EvaluationPlan) -> bool:
+        return (
+            self.check == plan.rules.check
+            and plan.outcomes == (self.review.outcomes if self.review else MISSING)
+            and plan.critical == (self.review.critical if self.review else MISSING)
+        )
+
+    def recordings(
+        self, team: TeamExecution, messages: tuple[Message, ...], *, required: bool
+    ) -> None:
+        if self.check == "support_topic.quote.v1":
+            return
+        topics = self.review.outcomes if self.review else TOPICS
+        for message in messages:
+            rendered = (
+                self.prompt.encode()
+                + b"\n\nInput data (JSON)\n"
+                + canonical_bytes(message.model_dump())
+            )
+            key = sha256(rendered).hexdigest()
+            if key not in team.recorded_prompts:
+                if required:
+                    raise Conflict()
+            elif not team.recorded_topic or not team.recorded_topic(key, topics):
+                raise Conflict()
+
+
+def classifier(ir: str, ns: str, name: str, *, checked: bool) -> Classifier | None:
     document = ObjectReader(ir).object()
     graph = document.get("graph")
     if (
@@ -136,17 +162,33 @@ def compatible(ir: str, ns: str, name: str, *, checked: bool) -> bool:
         or not isinstance(nodes := graph.get("nodes"), dict)
         or not isinstance(node := nodes.get("classify"), dict)
         or not isinstance(config := node.get("config"), dict)
+        or not isinstance(prompt := config.get("prompt"), str)
     ):
-        return False
-    return (
+        return None
+    allowed = {"nodes", "id", "namespace", "params", "triggers", "source"}
+    review = None
+    if not checked and "review" in graph:
+        allowed.add("review")
+        review = ReviewRule.model_validate(graph["review"])
+        if review.step != "classify" or review.field != "topic":
+            return None
+    topics = review.outcomes if review else TOPICS
+    output: JsonObject = {
+        "type": "object",
+        "properties": {"topic": {"type": "string", "enum": list(topics)}},
+        "required": ["topic"],
+        "additionalProperties": False,
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+    }
+    if not (
         valid_params(params)
         and (checked or set(nodes) == {"classify"})
         and same_descriptor(
-            config.get("output_schema"), ANSWER_SCHEMA if checked else OUTPUT
+            config.get("output_schema"), ANSWER_SCHEMA if checked else output
         )
         and graph.get("id") == name
         and graph.get("namespace") == ns
-        and graph.keys() <= {"nodes", "id", "namespace", "params", "triggers", "source"}
+        and graph.keys() <= allowed
         and set(node) == {"source", "inputs", "kind", "outputs", "config"}
         and node.get("kind") == "agent"
         and node.get("outputs")
@@ -160,7 +202,13 @@ def compatible(ir: str, ns: str, name: str, *, checked: bool) -> bool:
         and config["harness"] == "codex"
         and config["workspace"] == {"repo": "local"}
         and document.get("runtime") == {"runtime": "local", "vcs": "git"}
-    )
+    ):
+        return None
+    if checked:
+        return Classifier("support_topic.quote.v1", prompt)
+    if review:
+        return Classifier("review.exact.v1", prompt, review)
+    return Classifier("support_topic.exact.v1", prompt)
 
 
 async def target(
@@ -168,7 +216,7 @@ async def target(
     env: "Environment",
     scope: GraphResourceScope,
     status: str,
-) -> tuple[Target, str]:
+) -> tuple[Target, str, Classifier]:
     services = env.services
     if (
         scope.graph_id != env.settings.graph_id
@@ -200,20 +248,23 @@ async def target(
         raise Conflict()
     ir = details.canonical_ir
     profile = prompt_profile(ir, "codex")
-    if row.source_digest != profile.source or not compatible(
-        ir, env.ns, env.graph_name, checked=profile.checked
-    ):
+    contract = classifier(ir, env.ns, env.graph_name, checked=profile.checked)
+    if row.source_digest != profile.source or contract is None:
         raise Conflict()
     digests = details.digests
-    return Target(
-        version=release.graph_version_id,
-        number=row.number,
-        source_digest=row.source_digest,
-        ir_digest=digests.ir_digest,
-        contract_digest=digests.execution_contract_digest,
-        deployment_digest=digests.deployment_digest,
-        prompt_digest=profile.prompt,
-    ), ir
+    return (
+        Target(
+            version=release.graph_version_id,
+            number=row.number,
+            source_digest=row.source_digest,
+            ir_digest=digests.ir_digest,
+            contract_digest=digests.execution_contract_digest,
+            deployment_digest=digests.deployment_digest,
+            prompt_digest=profile.prompt,
+        ),
+        ir,
+        contract,
+    )
 
 
 async def policy(connection: AsyncConnection, namespace_id: str) -> tuple[str, int]:
@@ -296,11 +347,10 @@ class Environment:
             or profile.prompt != record.prompt_digest
         ):
             raise Conflict()
-        return (
-            not profile.checked or self.services.selection.recorded_codex
-        ) and compatible(
+        contract = classifier(
             checked.canonical_ir, self.ns, self.graph_name, checked=profile.checked
         )
+        return contract is not None and self.services.selection.recorded_codex
 
     async def plan(
         self, connection: AsyncConnection, identity: str
@@ -377,18 +427,27 @@ class Environment:
             now,
             trial=True,
         )
-        baseline, _ = await target(
+        baseline, _, left = await target(
             writer,
             self,
             GraphResourceScope(namespace_id, graph_id, record.baseline_id),
             "active",
         )
-        trial, _ = await target(
+        trial, _, right = await target(
             writer,
             self,
             GraphResourceScope(namespace_id, graph_id, version),
             "trial",
         )
+        if (
+            left.check != rules.check
+            or right.check != rules.check
+            or left.review != right.review
+        ):
+            raise Conflict()
+        messages = tuple(case.params for case in suite.cases)
+        for side in (left, right):
+            side.recordings(self.team, messages, required=False)
         digest, days = await policy(writer, namespace_id)
         plan = EvaluationPlan(
             id="ev_" + version,
@@ -411,7 +470,9 @@ class Environment:
             settings_digest=record.settings_digest,
             suite_digest=record.suite_digest,
             rules_digest=record.rules_digest,
-            checker_digest=QUOTE_CHECKER if profile.checked else CHECKER,
+            checker_digest=rules.checker_digest,
+            outcomes=left.review.outcomes if left.review else MISSING,
+            critical=left.review.critical if left.review else MISSING,
             profile_digest=self.team.recorded_profile or "",
             policy_digest=digest,
             max_runs=2 * rules.repeats * len(suite.cases),
@@ -447,12 +508,8 @@ class Environment:
             or record.settings_digest != plan.settings_digest
             or record.suite_digest != plan.suite_digest
             or record.rules_digest != plan.rules_digest
-            or plan.checker_digest
-            != (
-                QUOTE_CHECKER
-                if plan.rules.check == "support_topic.quote.v1"
-                else CHECKER
-            )
+            or plan.checker_digest != plan.rules.checker_digest
+            or not self.services.selection.recorded_codex
             or plan.profile_digest != self.team.recorded_profile
             or self.team.confirmed() is not True
             or not await self.team.available_for(connection, namespace_id, lock=lock)
@@ -498,11 +555,11 @@ class Environment:
             or selected.execution_contract_digest != plan.trial.contract_digest
             or selected.deployment_digest != plan.trial.deployment_digest
             or profile.shape != record.shape_digest
-            or profile.checked != (plan.checker_digest == QUOTE_CHECKER)
+            or profile.checked != (plan.rules.check == "support_topic.quote.v1")
         ):
             raise Conflict()
         for material, status in ((plan.baseline, "active"), (plan.trial, "trial")):
-            checked, saved = await target(
+            checked, saved, contract = await target(
                 connection,
                 self,
                 GraphResourceScope(namespace_id, graph_id, material.version[3:]),
@@ -510,6 +567,7 @@ class Environment:
             )
             if (
                 checked != material
+                or not contract.matches(plan)
                 or prompt_profile(saved, "codex").shape != record.shape_digest
                 or (status == "trial" and saved != ir)
             ):

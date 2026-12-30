@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from ipaddress import IPv6Address, ip_address
-from typing import Protocol
+from typing import Literal, Protocol
 from urllib.parse import urlsplit
 
 import httpx
@@ -171,6 +171,7 @@ class RemoteJudge:
     token: str = field(repr=False)
     resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = resolve_judge
     transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
+    step_data: Literal["none", "output", "input", "both"] = "none"
 
     def __post_init__(self) -> None:
         judge_endpoint(self.url)
@@ -267,10 +268,12 @@ def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
     url = environment.get("KORA_REVIEW_JUDGE_URL", "")
     model = environment.get("KORA_REVIEW_JUDGE_MODEL", "")
     token = environment.get("KORA_REVIEW_JUDGE_TOKEN", "")
-    if not url and not model and not token:
+    step_data = environment.get("KORA_REVIEW_JUDGE_STEP_DATA", "none")
+    if not url and not model and not token and step_data == "none":
         return None
     if (
-        not re.fullmatch("[A-Za-z0-9._-]{1,64}", model)
+        step_data not in ("none", "output", "input", "both")
+        or not re.fullmatch("[A-Za-z0-9._-]{1,64}", model)
         or len(token) < MIN_SECRET_LENGTH
         or not re.fullmatch(r"[!-~]{1,4096}", token)
     ):
@@ -284,6 +287,7 @@ def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
                 settings_digest=sha256((url + "|" + model).encode()).hexdigest(),
             ),
             token,
+            step_data=step_data,
         )
     except (ValueError, httpx.InvalidURL):
         raise ValueError("incomplete judge configuration") from None
@@ -366,6 +370,12 @@ async def judge(
         return Assessment.model_validate(
             {**assessment.model_dump(), "judge": request, "needs_human_review": True}
         )
+    return await evaluate_request(provider, request, assessment)
+
+
+async def evaluate_request(
+    provider: Provider, request: JudgeRequest, assessment: Assessment
+) -> Assessment:
     base = Assessment.model_validate(
         {
             **assessment.model_dump(),
@@ -419,8 +429,8 @@ async def judge(
                 "judge": label,
                 "citation": judgment.verdict.citations[0].ref.event_id,
                 "reason": "weak_quote"
-                if label == "does_not_support"
-                else checked.reason,
+                if label == "does_not_support" and request.rubric == RUBRIC
+                else assessment.reason,
                 "needs_human_review": True,
             }
         )

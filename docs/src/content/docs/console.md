@@ -73,6 +73,8 @@ Use the toolbar above the graph or steps. On narrow screens, open **More** to fi
 - **Cost** shows recorded token usage by attempt, including failed retries and cancelled steps. Personal subscriptions have no USD estimate.
 - To stop an active run, choose **More → Preview cancellation**. Check the run ID and affected steps and attempts before clicking **Confirm run cancellation**.
 
+On `master` after v0.1.3, open **More → Task waits and process review** to [set up the AI judge](./improve.md#set-up-an-ai-judge) for your assessments. To compare a protected classifier against its candidate on a recorded Team installation, use [Team paired evaluations](./compare.md#team-paired-evaluations-and-experiments).
+
 ## Launch a pinned version in Graphs
 
 Open **Graphs**, pick a graph, and verify the version badge (`v1`). Enter each parameter as valid JSON (put strings in double quotes), then click **Start run**.

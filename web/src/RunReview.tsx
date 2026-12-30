@@ -5,6 +5,8 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { exchangeReview, parseReview, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
 import { plainLabel } from './api/benchmark'
 import { isRecord } from './api/runEvents'
+import { judgeSettings } from './api/judgeSettings'
+import AssessmentForm from './AssessmentForm'
 import BenchmarkBuilder from './BenchmarkBuilder'
 import { BenchmarkScatter, DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
@@ -15,6 +17,7 @@ type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: b
 export default function RunReview(scope: Props) {
   const [view, show] = useState<Review | null>(null)
   const [message, inform] = useState('')
+  const [judgeSaved, setJudgeSaved] = useState(false)
   const [draft, setDraft] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
   const [busy, setBusy] = useState(false)
@@ -48,6 +51,7 @@ export default function RunReview(scope: Props) {
     const request = new AbortController()
     owner.current = request
     setBusy(true)
+    setJudgeSaved(false)
     inform('')
     if (!isRecord(operation) || operation.action !== 'benchmark') setPlan(null)
     setDraft('')
@@ -58,7 +62,11 @@ export default function RunReview(scope: Props) {
         const response = await exchangeReview(scope, request.signal, { key: key.current.id, operation })
         if (request.signal.aborted) return
         key.current = null
-        if (isRecord(response.draft) && response.draft.run_id === scope.run && response.draft.version_id === scope.version) {
+        if (isRecord(operation) && operation.action === 'judge_settings') {
+          judgeSettings(response.judge_settings)
+          setJudgeSaved(true)
+          inform('AI judge settings saved.')
+        } else if (isRecord(response.draft) && response.draft.run_id === scope.run && response.draft.version_id === scope.version) {
           setDraft(JSON.stringify(response.draft, null, 2))
         } else if (isRecord(response.entry) && response.entry.run_id === scope.run && response.entry.version_id === scope.version) {
           const report = response.entry.comparison
@@ -138,21 +146,10 @@ export default function RunReview(scope: Props) {
         {view.sample.filter(id => id !== scope.run).map(id => <button key={id} type="button" title={id} disabled={busy}
           onClick={() => scope.visit(id, window.scrollY)}>{shortId(id, view.sample)}</button>)}
       </details>
-      {view.operator && <details open={!!draft}>
+      {view.operator && <details open={!!draft || judgeSaved}>
         <summary>Evaluate this run or prepare a case</summary>
         <h3>Evaluate this run</h3>
-        <form onSubmit={event => {
-          event.preventDefault()
-          const form = new FormData(event.currentTarget)
-          void load({ action: 'assess', expected: form.get('expected'), task_id: form.get('task'), judge: view.judge && form.has('judge') })
-        }}>
-          <label>Task reference<input name="task" required maxLength={64} /></label>
-          <label>{view.outcomes ? 'Expected outcome' : 'Expected action'}<select name="expected" required>
-            {view.choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-          </select></label>
-          {view.judge && <label><input type="checkbox" name="judge" /> Send sanitized evidence to the configured judge</label>}
-          <button disabled={busy}>Evaluate</button>
-        </form>
+        <AssessmentForm view={view} saved={judgeSaved} submit={operation => { void load(operation) }} />
         <h3>Prepare case draft</h3>
         <form onSubmit={event => {
           event.preventDefault()

@@ -46,6 +46,16 @@ The [adapter](../src/kora/api/judge_worker.py) first posts `operation=inventory`
 
 After admission the adapter posts a `Submission` carrying the frozen job, evidence request, both digests and a stable delivery ID. Return a `WorkerReply` bound to that delivery, worker and actual target with aggregate usage. The [worker runtime](../src/kora/engine/judge_runtime.py) maps exact targets to installed turn drivers. It rechecks the inventory and skill bytes, runs each named helper once in order and supplies their cited observations to the final turn. Tokens are split evenly, with the remainder reserved for the final turn. Each driver must enforce its step grant, disable native delegation and stop on cancellation. Reject unsupported fields when registering the worker. The API never retries a submission at a different worker.
 
+## Step data permissions
+
+[Saved step judging](run-review.md#save-an-ai-judge-for-a-step) has two independent controls. The installation offers sources. Each operator then chooses which ones to send for a particular version. The graph can supply the question and cannot enable sending. The three installation modes are mutually exclusive.
+
+- For Personal with `KORA_PERSONAL_JUDGE=1`, the destination is the primary local client. Both sources are available. Each call uses the [existing client permissions](trust.md#installed-execution) and subscription. The adapter requires a literal quote from the selected fact. When both are selected, it checks `quote` against the output and `input_quote` against the inputs.
+- For the [HTTPS adapter](run-review.md#optional-ci-quote-judge), `KORA_REVIEW_JUDGE_STEP_DATA` defaults to `none`. Set it to `output`, `input` or `both` only after approving that service for the corresponding complete data. Supply the usual URL, model and token. The response must bind the request digest and cite the selected facts.
+- For `KORA_JUDGE_CONFIG`, grant `step_output` or `step_input` or both in the namespace policy's `sources`. The first listed target receives the selected facts. The API applies the namespace policy and checks current worker inventory before submission. It then rechecks the recording, operator and saved selection. The peer checks its own policy. The job requests no tools, helpers, skills, network access or MCP servers. It allows one step and at most 4,096 tokens and ten seconds within the policy limits.
+
+These two sources belong only to judge evidence. Deterministic evaluators and the separate `judge` action cannot use them to request raw step data. Existing grants for checks, events, excerpts or diffs do not include step inputs or outputs.
+
 ## Team checks
 
 [EvaluatorSpec](../src/kora/engine/team_evaluator.py) binds a logical step name, version, installation-approved package SHA-256, required evidence classes, input and time limits and distinct controls. [EvaluatorWorker](../src/kora/protocols/evaluator.py) is the adapter boundary for the deterministic step worker. The worker resolves authorized evidence by digest, isolates the installed checker from candidate changes, enforces limits and cancellation, and returns a receipt bound to the complete task digest. The control plane sends references only. It never imports checker code or sends expected control labels to the worker.

@@ -1,11 +1,20 @@
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import MISSING, Field, StrictBool, StrictInt, StrictStr, model_validator
 
+from kora.ir.checked_review import TOPICS
 from kora.ir.cost import RunCost
+from kora.ir.review import CriticalPairs, Outcomes, check_critical
 from kora.models.errors import WireRecord
 from kora.models.eval_compare import CaseId
-from kora.models.evaluations import Classification, Message, PlanId, Reason, Target
+from kora.models.evaluations import (
+    Classification,
+    Message,
+    PlanId,
+    Reason,
+    Target,
+    fingerprint,
+)
 from kora.models.graphs import Sha256Hex
 from kora.models.launchable_graphs import VersionId
 from kora.models.run_events import RunIdentity
@@ -101,7 +110,8 @@ class Series(WireRecord):
         "synthetic_first_message_in_order"
     )
     metric: Literal["correct_on_time_per_assigned"] = "correct_on_time_per_assigned"
-    critical: Literal["billing_as_other"] = "billing_as_other"
+    outcomes: Outcomes | MISSING = MISSING
+    critical: Literal["billing_as_other"] | CriticalPairs = "billing_as_other"
     allocation: Literal["independent_ticket_50_50"] = "independent_ticket_50_50"
     response_seconds: Literal[600] = 600
     label_seconds: Literal[86400] = 86400
@@ -109,6 +119,21 @@ class Series(WireRecord):
     events_per_run: Literal[32] = 32
     concurrent_runs: Literal[1] = 1
     turn_seconds: Literal[30] = 30
+
+    @property
+    def topics(self) -> tuple[str, ...]:
+        return TOPICS if self.outcomes is MISSING else self.outcomes
+
+    @model_validator(mode="after")
+    def check_contract(self) -> Self:
+        if self.critical == "billing_as_other":
+            if self.outcomes is not MISSING:
+                raise ValueError("Unexpected experiment outcomes")
+        elif self.outcomes is MISSING:
+            raise ValueError("Missing experiment outcomes")
+        else:
+            check_critical(self.outcomes, self.critical)
+        return self
 
 
 class ExperimentReceipt(WireRecord):
@@ -126,6 +151,15 @@ class ExperimentReceipt(WireRecord):
     arm: Arm | None = None
     label: Classification | None = Field(default=None, repr=False)
     report_digest: Sha256Hex | None = None
+
+    @model_validator(mode="after")
+    def check_label(self) -> Self:
+        if self.action == "label":
+            if self.label is None or self.revision not in (1, 2, 3):
+                raise ValueError("Invalid label receipt")
+        elif self.label is not None or self.revision is not None:
+            raise ValueError("Unexpected label")
+        return self
 
 
 class LabelReceipt(WireRecord):
@@ -176,6 +210,7 @@ class ExperimentReport(WireRecord):
 
 class BlindQueue(WireRecord):
     instructions: StrictStr
+    outcomes: Outcomes | MISSING = MISSING
     items: tuple[BlindItem, ...] = Field(repr=False, max_length=MAX_TICKETS)
 
 
@@ -191,3 +226,23 @@ class ExperimentView(WireRecord):
     history: tuple[ExperimentReceipt, ...] | None = Field(
         default=None, repr=False, max_length=MAX_ACTIONS
     )
+
+    @model_validator(mode="after")
+    def check_history(self) -> Self:
+        if self.history is not None:
+            if (
+                self.series is None
+                or self.report is None
+                or not self.history
+                or self.history[-1].action != "finalize"
+                or self.history[-1].report_digest != fingerprint(self.report)
+            ):
+                raise ValueError("Unbound experiment history")
+            for entry in self.history:
+                if (
+                    entry.plan_id != self.series.plan_id
+                    or entry.digest != self.digest
+                    or (entry.label and entry.label.topic not in self.series.topics)
+                ):
+                    raise ValueError("Inconsistent experiment history")
+        return self

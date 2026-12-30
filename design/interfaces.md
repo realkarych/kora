@@ -162,7 +162,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. For Claude Code set `KORA_TEAM_WORKER_HARNESS=claude` and use `harness=Harness.CLAUDE`. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness=Harness.PI` in the graph. [Upgrade the database](data.md) to `run_reviews_0045`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex, Pi or Claude Code step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Claude Code set `KORA_TEAM_WORKER_HARNESS=claude` and use `harness=Harness.CLAUDE`. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness=Harness.PI` in the graph. [Upgrade the database](data.md) to `judge_preferences_0046`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex, Pi or Claude Code step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 
@@ -215,6 +215,8 @@ Verify `unprotected` and a higher revision before removing the setting. Deactiva
 ### Review one run and compare recordings
 
 [Run review](run-review.md) exposes GET and POST on `/api/v1/namespaces/{ns}/runs/{run}/review` through HTTP, Console, `kora eval review` and `kora_run_review`. Reading timing and costs is independent of initiating an assessment. Recorded comparisons do not stage or start a candidate. For `API003`, inspect `error.details.errors[].path` and `message` for the malformed field, the 64 KiB request limit or an incompatible graph. Local command validation reports the field in `error.location` and `error.details.field_path`.
+
+With a versioned review rule, an eligible operator can use [saved judge settings](run-review.md#save-an-ai-judge-for-a-step) on the same review route. GET supplies the verified checker, step and current revision. POST with `action=judge_settings` changes the operator's choice for this version. Only an assessment can request a verdict. The service and worker still enforce their evidence and provider limits.
 
 ### Evaluate a recorded team candidate
 

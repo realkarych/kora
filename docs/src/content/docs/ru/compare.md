@@ -100,10 +100,74 @@ JSON
 
 **Почему после успешной проверки может понадобиться человек?** Kora передаёт судье только разрешённые фрагменты лога. Полная цитата из [урока о заказе](./ci-run.md) проходит проверку, но в этот набор не входит. Когда при `judge=true` фильтр исключает эту цитату, Kora сохраняет `check=pass`, `judge=insufficient_evidence` и `needs_human_review=true` без вызова судьи. В этом случае в полях `model` и `request_digest` остаётся `null`. Сверьте исходный ответ с логом без повторного запуска графа.
 
-В Personal локальный судья по умолчанию выключен. Выполните `kora down`, затем `KORA_PERSONAL_JUDGE=1 kora setup --claude` для Claude Code или выберите основным клиентом Codex либо Pi. Только оценка с `judge=true` запрашивает вердикт. Для новой оценки задайте новый ключ. Клиент получает отфильтрованные данные, расходует квоту подписки и может использовать свои локальные разрешения. Вердикт носит рекомендательный характер.
+В Personal локальный судья по умолчанию выключен. Выполните `kora down`, затем `KORA_PERSONAL_JUDGE=1 kora setup --claude` для Claude Code или выберите основным клиентом Codex либо Pi. При проверке цитаты из CI только оценка с `judge=true` запрашивает вердикт. Для новой оценки задайте новый ключ. Клиент получает отфильтрованные данные, расходует квоту подписки и может использовать свои локальные разрешения. Вердикт носит рекомендательный характер.
 
 В `sample` входят выбранный запуск и ещё до семи недавних рабочих запусков той же версии графа. Нерабочие запуски анализируются по одному. Перед разбором сводки `steps` по этой выборке проверьте `partial`. Расход одного запуска показывает `kora cost "$run_id"`.
+
+В `master` после v0.1.3 у графов со своим правилом проверки есть [сохраняемые настройки ИИ-судьи](./improve.md#как-настроить-ии-судью). Они привязаны к оператору и версии. Фильтр цитат из урока CI сохранён.
+
+Для оценки запусков используйте CLI, SDK и сервис одной версии. Клиент v0.1.3 может отклонить новый отчёт с полями `configurable_judge` или `matrix_profiles`, даже если обе возможности выключены.
 
 ## Командные парные оценки и эксперименты
 
 `kora eval compare` читает готовые запуски в персональном и командном режимах. На командном стенде с записанными ответами и защищённым графом `support_topic` команды `kora eval reports` и `kora eval action` создают новые парные запуски на зафиксированном наборе примеров. Решение о релизе принимает человек. Команды `kora experiment show` и `kora experiment action` позволяют сравнивать ответы вслепую на тестовых данных. Подробный пример смотрите в [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md).
+
+### Сравнение своих вариантов ответа в Team
+
+В `master` после v0.1.3 защищённый граф Team может задавать свои ответы для парного сравнения и слепой разметки. Например, разрешение необоснованного возврата приносит убыток. Отметьте именно эту ошибку как критическую. Отказ в обоснованном возврате рассматривается отдельно.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from kora.graph import PARAMS, Harness, Input, Review, Runtime, graph, node
+
+
+class Params(BaseModel):
+    message: str = Field(min_length=1)
+
+
+class Decision(BaseModel):
+    topic: Literal["accept", "deny", "escalate"]
+
+
+@graph(
+    namespace="default",
+    runtime=Runtime.LOCAL,
+    params=Params,
+    review=Review(
+        task="returns",
+        step="classify",
+        field="topic",
+        outcomes=["accept", "deny", "escalate"],
+        refusals=["escalate"],
+        baseline="escalate",
+        critical=[{"expected": "deny", "observed": "accept"}],
+    ),
+)
+def returns():
+    _classify = node.agent(
+        "classify",
+        harness=Harness.CODEX,
+        inputs=[Input("data", PARAMS)],
+        prompt="Decide whether to accept or deny a return. Escalate if unsure.",
+        output_schema=Decision,
+    )
+```
+
+Сохраните пример как `graph.py` и проверьте его без обращения к модели.
+
+```sh
+kora compile graph.py --format json
+```
+
+В `graph.review.critical` проверьте направление ошибки. Ожидаемый ответ (`expected`) — `deny`, фактический (`observed`) — `accept`.
+
+Для сравнения нужен тестовый стенд Team с закреплёнными записями ответов обеих версий. Нужны локальный шаг Codex с именем `classify`, единственный обязательный параметр `message` и результат с одним полем `topic`. У версий A и B может различаться только инструкция. Сохраните одинаковое правило и тот же порядок вариантов, что и в схеме ответа.
+
+Укажите для оценки правила `{"check":"review.exact.v1","repeats":1,"seconds":300,"require_price":false}` и ожидаемый ответ, например `{"topic":"deny"}`. Kora берёт варианты и критические пары из графа. Проверьте их в плане до разрешения серии.
+
+- Для сравнения без слепой разметки пропустите `critical`. Если задать от 1 до 32 разных направленных пар, рецензенты смогут выбрать вариант из графа, не видя ответов модели. Если среди вариантов есть и `billing`, и `other`, сохраните критическую пару от `billing` к `other`.
+- Критическая ошибка останавливает приём новых случаев и блокирует выпуск. Исправление метки меняет балл. Зарегистрированная критическая ошибка по-прежнему блокирует выпуск.
+- Прежние проверки обращений в поддержку и цитат сохраняют исходные варианты. Подробнее о [парной оценке](https://github.com/realkarych/kora/blob/master/design/evals.md#paired-staging-evaluations) и [слепой разметке](https://github.com/realkarych/kora/blob/master/design/experiments.md).

@@ -1,10 +1,11 @@
 import { answer, facts, type Answer, type QuoteFacts } from './quoteEvidence'
 import { hash, integer } from './candidates'
-import { exactMatch, instant, isRecord, namespacePattern, prefixedId } from './runEvents'
+import { supportTopics, validCritical, validOutcomes, type CriticalPair } from './reviewOutcomes'
+import { exactMatch, hasExactKeys, instant, isRecord, namespacePattern, prefixedId } from './runEvents'
 
 export type Action = 'propose' | 'confirm' | 'start' | 'stop' | 'reject' | 'release' | 'rollback'
 type Target = { version: string; number: number; deployment_digest: string; prompt_digest: string; contract_digest: string }
-type Topic = { topic: 'delivery' | 'billing' | 'other' }
+type Topic = { topic: string }
 type Example = { id: string; expected: Topic; params: { message: string }; rule: string }
 type Cost = { completeness: string; usd_estimate: string | null; pricing_status: string }
 export type Observation = {
@@ -14,6 +15,7 @@ export type Observation = {
 type Plan = {
   id: string; candidate: { number: number; candidate_id: string }; baseline: Target; trial: Target
   namespace: string; namespace_id: string; graph_id: string; revision: number; max_runs: number; suite: { name: string; cases: Example[] }
+  outcomes?: string[]; critical?: CriticalPair[]
   rules: { check: string; repeats: number; seconds: number; require_price: boolean }; expires_at: string
 }
 type Pair = { case_id: string; repeat: number; baseline: Observation; candidate: Observation; change: string }
@@ -55,11 +57,11 @@ function target(value: unknown): value is Target {
   return isRecord(value) && integer(value.number) && prefixedId(value.version, 'gv_')
     && hash(value.deployment_digest) && hash(value.prompt_digest) && hash(value.contract_digest)
 }
-function topic(value: unknown) {
-  return isRecord(value) && Object.keys(value).length === 1 && member(value.topic, ['billing', 'delivery', 'other'])
+function topic(value: unknown, outcomes: string[]) {
+  return isRecord(value) && Object.keys(value).length === 1 && member(value.topic, outcomes)
 }
-function example(value: unknown): value is Example {
-  return isRecord(value) && label(value.id) && topic(value.expected) && typeof value.rule === 'string' && value.rule.length <= 512
+function example(value: unknown, outcomes: string[]): value is Example {
+  return isRecord(value) && label(value.id) && topic(value.expected, outcomes) && typeof value.rule === 'string' && value.rule.length <= 512
     && isRecord(value.params) && typeof value.params.message === 'string' && value.params.message.length <= 1024
 }
 function cost(value: unknown) {
@@ -68,8 +70,8 @@ function cost(value: unknown) {
     && (value.usd_estimate === null || (typeof value.usd_estimate === 'string' && exactMatch(/^[0-9.]{1,64}$/u, value.usd_estimate)))
 }
 
-function validOutput(value: Record<string, unknown>, pinned: Target | undefined, message?: string) {
-  if (!pinned || value.output === null) return !('evidence' in value) && (value.output === null || topic(value.output))
+function validOutput(value: Record<string, unknown>, outcomes: string[], pinned: Target | undefined, message?: string) {
+  if (!pinned || value.output === null) return !('evidence' in value) && (value.output === null || topic(value.output, outcomes))
   if (!answer(value.output) || !facts(value.evidence, value.output) || value.evidence.message !== message) return false
   if (value.evidence.proof.prompt_digest !== pinned.prompt_digest
     || value.evidence.proof.execution_contract !== pinned.contract_digest) return false
@@ -77,8 +79,8 @@ function validOutput(value: Record<string, unknown>, pinned: Target | undefined,
   return Array.isArray(value.attempts) && value.attempts.length === 1
 }
 
-function observation(value: unknown, pinned: Target | undefined, message?: string): value is Observation {
-  if (!isRecord(value) || !label(value.outcome) || !validOutput(value, pinned, message)) return false
+function observation(value: unknown, outcomes: string[], pinned: Target | undefined, message?: string): value is Observation {
+  if (!isRecord(value) || !label(value.outcome) || !validOutput(value, outcomes, pinned, message)) return false
   return integer(value.events, 0)
     && (value.run_id === null || prefixedId(value.run_id, 'run_')) && (value.cost === null || cost(value.cost))
     && Array.isArray(value.attempts) && value.attempts.length <= 2 && value.attempts.every(item => prefixedId(item, 'att_'))
@@ -101,14 +103,15 @@ function validDecisions(value: Record<string, unknown>, planId: string) {
     && value.eligible === (value.blockers.length === 0) && (!value.actions.includes('release') || value.eligible)
 }
 
-function validSuite(value: unknown): value is Plan['suite'] {
+function validSuite(value: unknown, outcomes: string[]): value is Plan['suite'] {
   return isRecord(value) && label(value.name) && Array.isArray(value.cases)
-    && value.cases.every(example) && value.cases.length > 0 && value.cases.length <= 4
+    && value.cases.length > 0 && value.cases.length <= 4 && value.cases.every(item => example(item, outcomes))
 }
 
 function validRules(value: unknown): value is Plan['rules'] {
-  return isRecord(value) && member(value.check, ['support_topic.exact.v1', quoteCheck])
-    && integer(value.repeats) && value.repeats <= 2 && integer(value.seconds) && typeof value.require_price === 'boolean'
+  return isRecord(value) && hasExactKeys(value, ['check', 'repeats', 'seconds', 'require_price'])
+    && member(value.check, ['support_topic.exact.v1', quoteCheck, 'review.exact.v1'])
+    && integer(value.repeats) && value.repeats <= 2 && integer(value.seconds, 10) && value.seconds <= 600 && typeof value.require_price === 'boolean'
 }
 
 function validScores(scores: Record<string, unknown>, pairCount: number) {
@@ -125,7 +128,14 @@ function report(value: unknown, namespace: string, graph: string, planId: string
     || !target(plan.baseline) || !target(plan.trial) || !instant(plan.expires_at)) return false
   if (!isRecord(plan.candidate) || !integer(plan.candidate.number) || !prefixedId(plan.candidate.candidate_id, 'rc_')
     || !prefixedId(plan.namespace_id) || !prefixedId(plan.graph_id)
-    || plan.candidate.graph !== graph || !validSuite(plan.suite) || !validRules(plan.rules)) return false
+    || plan.candidate.graph !== graph || !validRules(plan.rules)) return false
+
+  let outcomes = supportTopics
+  if (plan.rules.check === 'review.exact.v1') {
+    if (!validOutcomes(plan.outcomes) || ('critical' in plan && !validCritical(plan.critical, plan.outcomes))) return false
+    outcomes = plan.outcomes
+  } else if ('outcomes' in plan || 'critical' in plan) return false
+  if (!validSuite(plan.suite, outcomes)) return false
 
   const cases = plan.suite.cases
   const quoted = plan.rules.check === quoteCheck
@@ -135,8 +145,8 @@ function report(value: unknown, namespace: string, graph: string, planId: string
     if (!isRecord(pair)) return false
     const expected = cases[index % cases.length]
     return pair.case_id === expected?.id && pair.repeat === 1 + Math.floor(index / cases.length)
-      && observation(pair.baseline, quoted ? baseline : undefined, expected?.params.message)
-      && observation(pair.candidate, quoted ? trial : undefined, expected?.params.message)
+      && observation(pair.baseline, outcomes, quoted ? baseline : undefined, expected?.params.message)
+      && observation(pair.candidate, outcomes, quoted ? trial : undefined, expected?.params.message)
       && member(pair.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'incomplete'])
   }) && validScores(scores, pairs.length)
 }

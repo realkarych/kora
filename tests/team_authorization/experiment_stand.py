@@ -87,14 +87,16 @@ async def post(
     status: int = 200,
 ) -> httpx.Response:
     response = await pilot.browser.post(
-        URL, headers=pilot.author if operator else pilot.maker, json=body
+        pilot.path + "/experiments",
+        headers=pilot.author if operator else pilot.maker,
+        json=body,
     )
     assert response.status_code == status, response.text
     return response
 
 
 async def status_of(pilot: Pilot) -> ExperimentView:
-    response = await pilot.browser.get(URL, headers=pilot.maker)
+    response = await pilot.browser.get(pilot.path + "/experiments", headers=pilot.maker)
     assert response.status_code == 200, response.text
     return ExperimentView.model_validate_json(response.content)
 

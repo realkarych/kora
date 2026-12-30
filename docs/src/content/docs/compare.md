@@ -100,10 +100,74 @@ In v0.1.3, `judge_enabled=true` means you can request a verdict. It requires Ope
 
 **Why can a passing check still need human review?** Kora sends only approved log excerpts to the judge. The full quote in the [checkout lesson](./ci-run.md) passes the check but falls outside that set. When `judge=true` and the filter blocks this quote, Kora records `check=pass`, `judge=insufficient_evidence` and `needs_human_review=true` without calling the judge. In this case `model` and `request_digest` stay `null`. Review the original answer against the log without rerunning the graph.
 
-Personal leaves the local judge off by default. Run `kora down`, then `KORA_PERSONAL_JUDGE=1 kora setup --claude` to use Claude Code, or choose Codex or Pi as the primary client. Only an assessment with `judge=true` requests a verdict. Use a fresh key for a new assessment. The client receives filtered evidence, uses your subscription quota and can use its local permissions. Treat the verdict as advice.
+Personal leaves the local judge off by default. Run `kora down`, then `KORA_PERSONAL_JUDGE=1 kora setup --claude` to use Claude Code, or choose Codex or Pi as the primary client. For this CI quote check, only an assessment with `judge=true` requests a verdict. Use a fresh key for a new assessment. The client receives filtered evidence, uses your subscription quota and can use its local permissions. Treat the verdict as advice.
 
 `sample` includes the selected run and at most seven recent production peers of the same graph version. Nonproduction runs are reviewed individually. Check `partial` before interpreting `steps`, which aggregates this sample. Use `kora cost "$run_id"` for one run.
+
+On `master` after v0.1.3, graphs with their own review rule also have [saved AI judge settings](./improve.md#set-up-an-ai-judge). Those settings belong to the operator and version. They leave the filter for the CI lesson unchanged.
+
+Use the same version of the CLI, SDK and service for run reviews. A v0.1.3 client can reject newer reports that include `configurable_judge` or `matrix_profiles`, even when both features are off.
 
 ## Team paired evaluations and experiments
 
 `kora eval compare` reads existing runs in personal and team modes. In a team test environment with recorded responses and a protected `support_topic` graph, `kora eval reports` and `kora eval action` create new paired runs against a pinned suite before a manual release decision, and `kora experiment show` and `kora experiment action` run a synthetic blind-labeling queue. See [`examples/support-topic/evals/README.md`](https://github.com/realkarych/kora/blob/master/examples/support-topic/evals/README.md).
+
+### Compare your own labels in Team
+
+On `master` after v0.1.3, a protected Team graph can define its own choices for paired evaluations and blind labeling. For example, accepting an ineligible return can cost money. Mark that direction as critical. Rejecting an eligible return is a different mistake.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from kora.graph import PARAMS, Harness, Input, Review, Runtime, graph, node
+
+
+class Params(BaseModel):
+    message: str = Field(min_length=1)
+
+
+class Decision(BaseModel):
+    topic: Literal["accept", "deny", "escalate"]
+
+
+@graph(
+    namespace="default",
+    runtime=Runtime.LOCAL,
+    params=Params,
+    review=Review(
+        task="returns",
+        step="classify",
+        field="topic",
+        outcomes=["accept", "deny", "escalate"],
+        refusals=["escalate"],
+        baseline="escalate",
+        critical=[{"expected": "deny", "observed": "accept"}],
+    ),
+)
+def returns():
+    _classify = node.agent(
+        "classify",
+        harness=Harness.CODEX,
+        inputs=[Input("data", PARAMS)],
+        prompt="Decide whether to accept or deny a return. Escalate if unsure.",
+        output_schema=Decision,
+    )
+```
+
+Save the example as `graph.py` and check it offline.
+
+```sh
+kora compile graph.py --format json
+```
+
+Check that `graph.review.critical` lists `deny` as the expected answer and `accept` as the observed answer.
+
+For the comparison, use the recorded Team test environment with pinned responses for both versions. You need a local Codex step named `classify`, one required `message` and a result with just `topic`. Only the prompt may differ between A and B. Keep the rule and the order of outcomes identical to the output schema.
+
+Use `{"check":"review.exact.v1","repeats":1,"seconds":300,"require_price":false}` as the evaluation rules and, for example, `{"topic":"deny"}` as the expected answer. Kora reads the choices and critical pairs from the graph. Check them in the plan before authorizing the series.
+
+- Omit `critical` to compare versions without a blind queue. With 1–32 distinct directed pairs, reviewers choose from the graph's labels without seeing the model answers. If the choices include both `billing` and `other`, keep the critical pair from `billing` to `other`.
+- A critical mismatch stops intake and blocks release. Correcting a label updates the score. The recorded critical mismatch still blocks release.
+- Existing support and quote checks keep their original choices. See [paired evaluations](https://github.com/realkarych/kora/blob/master/design/evals.md#paired-staging-evaluations) and [blind review](https://github.com/realkarych/kora/blob/master/design/experiments.md).
