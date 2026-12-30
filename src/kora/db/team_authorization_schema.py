@@ -548,8 +548,8 @@ _PREFERENCE_POSTGRES = _POSTGRES_SHAPE.bindparams(
         "ck_judge_preference_actor_digest_domain:CHECK "
         "(octet_length(actor_digest::text) = 64 "
         "AND actor_digest::text !~ '[^0-9a-f]'::text)",
-        "ck_judge_preference_document_size:CHECK (octet_length(document::text) "
-        ">= 1 AND octet_length(document::text) <= 4096)",
+        "ck_judge_preference_document_size:CHECK (length(document) >= 1 "
+        "AND length(document) <= 4096)",
         "ck_judge_preference_revision_domain:CHECK (octet_length(revision::text) "
         "= 64 AND revision::text !~ '[^0-9a-f]'::text)",
         "fk_judge_preference_graph_version_id_graph_version:FOREIGN KEY "

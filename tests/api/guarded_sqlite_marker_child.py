@@ -20,8 +20,8 @@ from kora.db.custody_schema import (
     ISOLATED_FRONTIER_REVISION,
     ISOLATED_PARTICIPANT_REVISION,
 )
+from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations.environment import MIGRATIONS_DIRECTORY
-from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
 from kora.standalone.custody import (
     isolated_marker_checkpoints,
     isolated_marker_owner_retained,
@@ -94,7 +94,7 @@ def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
         "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
     )
     graph = ScriptDirectory.from_config(config)
-    heads = {RUN_REVIEWS_REVISION, ISOLATED_PARTICIPANT_REVISION}
+    heads = {JUDGE_PREFERENCES_REVISION, ISOLATED_PARTICIPANT_REVISION}
     if set(graph.get_heads()) != heads or revision not in (
         ISOLATED_FRONTIER_REVISION,
         ISOLATED_PARTICIPANT_REVISION,

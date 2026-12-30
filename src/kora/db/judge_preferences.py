@@ -1,18 +1,16 @@
 import re
 from dataclasses import dataclass, field
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.db.cost_reads import byte_size
 from kora.db.identifiers import is_identifier
 from kora.db.judge_preferences_v1 import DOCUMENT_BYTES
 from kora.db.tables import judge_preference
 from kora.db.transactions import writer_transaction
 from kora.db.types import POSTGRESQL, SQLITE
-from kora.ir.text import fits_utf8
 
 
 @dataclass(frozen=True)
@@ -27,12 +25,11 @@ def _digest(value: object) -> str:
     return value
 
 
-def _document(value: object) -> str:
+def _document(value: object) -> bytes:
     if (
-        not isinstance(value, str)
+        not isinstance(value, bytes)
         or not 1 <= len(value) <= DOCUMENT_BYTES
-        or "\x00" in value
-        or not fits_utf8(value, DOCUMENT_BYTES)
+        or b"\x00" in value
     ):
         raise ValueError("invalid judge preference document")
     return value
@@ -50,8 +47,8 @@ async def read_preference(
     c = judge_preference.c
     query = (
         select(
-            case((byte_size(connection, c.revision) <= 64, c.revision)),
-            case((byte_size(connection, c.document) <= DOCUMENT_BYTES, c.document)),
+            case((func.octet_length(c.revision) <= 128, c.revision)),
+            case((func.octet_length(c.document) <= DOCUMENT_BYTES, c.document)),
         )
         .select_from(judge_preference)
         .filter_by(**_key(version_id, actor_digest))
@@ -60,7 +57,10 @@ async def read_preference(
     row = (await connection.execute(query)).one_or_none()
     if row is None:
         return None
-    return StoredPreference(_digest(row[0]), _document(row[1]))
+    try:
+        return StoredPreference(_digest(row[0]), _document(row[1]).decode())
+    except UnicodeDecodeError:
+        raise ValueError("invalid judge preference encoding") from None
 
 
 async def save_preference(
@@ -73,7 +73,12 @@ async def save_preference(
     writer_transaction(connection).require_active()
     key = _key(version_id, actor_digest)
     revision = _digest(value.revision)
-    document = _document(value.document)
+    if len(value.document) > DOCUMENT_BYTES:
+        raise ValueError("invalid judge preference document")
+    try:
+        document = _document(value.document.encode())
+    except UnicodeEncodeError:
+        raise ValueError("invalid judge preference encoding") from None
     if expected is None:
         if connection.dialect.name == POSTGRESQL:
             create = postgres_insert(judge_preference)
@@ -81,16 +86,14 @@ async def save_preference(
             create = sqlite_insert(judge_preference)
         else:
             raise RuntimeError("unsupported judge preference backend")
-        statement = (
-            create.values(**key, revision=revision, document=document)
-            .on_conflict_do_nothing(index_elements=["graph_version_id", "actor_digest"])
-            .returning(judge_preference.c.revision)
-        )
+        statement = create.values(
+            **key, revision=revision, document=document
+        ).on_conflict_do_nothing(index_elements=["graph_version_id", "actor_digest"])
     else:
         statement = (
             update(judge_preference)
             .filter_by(**key, revision=_digest(expected))
             .values(revision=revision, document=document)
-            .returning(judge_preference.c.revision)
         )
-    return (await connection.execute(statement)).scalar_one_or_none() == revision
+    result = await connection.execute(statement.returning(literal(1)))
+    return result.one_or_none() is not None

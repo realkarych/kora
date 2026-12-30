@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, ForeignKey
+from sqlalchemy import CheckConstraint, Column, ForeignKey, LargeBinary
 from sqlalchemy.schema import SchemaItem
 
 from kora.db.graph_preparation_v1 import ascii_predicate
@@ -18,7 +18,7 @@ def judge_preference_elements() -> tuple[SchemaItem, ...]:
         ),
         Column("actor_digest", collated_text(64), primary_key=True),
         Column("revision", collated_text(64), nullable=False),
-        Column("document", collated_text(DOCUMENT_BYTES), nullable=False),
+        Column("document", LargeBinary(), nullable=False),
         *(
             CheckConstraint(
                 ascii_predicate(dialect, name, "0-9a-f", "= 64"),
@@ -27,13 +27,11 @@ def judge_preference_elements() -> tuple[SchemaItem, ...]:
             for name in ("actor_digest", "revision")
             for dialect in (SQLITE, POSTGRESQL)
         ),
+        CheckConstraint("typeof(document) = 'blob'", name="document_binary").ddl_if(
+            dialect=SQLITE
+        ),
         CheckConstraint(
-            "typeof(document) = 'text' AND instr(document, char(0)) = 0 AND "
-            f"length(CAST(document AS BLOB)) BETWEEN 1 AND {DOCUMENT_BYTES}",
+            f"length(document) BETWEEN 1 AND {DOCUMENT_BYTES}",
             name="document_size",
-        ).ddl_if(dialect=SQLITE),
-        CheckConstraint(
-            f"octet_length(document) BETWEEN 1 AND {DOCUMENT_BYTES}",
-            name="document_size",
-        ).ddl_if(dialect=POSTGRESQL),
+        ),
     )
