@@ -11,11 +11,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.util import await_
 
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.bootstrap import BootstrapOutcome, initialize
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgradeRefused
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
-from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
@@ -113,8 +113,8 @@ async def test_team_upgrade_preserves_history_and_never_invents_accounts(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         FIRST_CLAIM_CATALOG_REVISION,
-        JUDGE_PREFERENCES_REVISION,
-        11,
+        ATTEMPT_PATCHES_REVISION,
+        12,
     )
     assert repeat.steps == 0
     await assert_upgraded(settings, before)
@@ -171,7 +171,7 @@ async def test_interrupted_team_upgrade_rolls_back_and_resumes(
     assert revision == FIRST_CLAIM_CATALOG_REVISION
     assert not available
     assert restored == before
-    assert resumed.steps == 11
+    assert resumed.steps == 12
     await assert_upgraded(settings, before)
 
 
@@ -197,9 +197,9 @@ async def test_personal_state_requires_explicit_upgrade_in_place(
     with pytest.raises(StartupRefused):
         await prepare_database(settings, True, clock)
     refused = sqlite_files(path)
-    await expect_upgrade(settings, FIRST_CLAIM_CATALOG_REVISION, 11)
+    await expect_upgrade(settings, FIRST_CLAIM_CATALOG_REVISION, 12)
     updated = sqlite_files(path)
-    await expect_upgrade(settings, JUDGE_PREFERENCES_REVISION, 0)
+    await expect_upgrade(settings, ATTEMPT_PATCHES_REVISION, 0)
     unchanged = sqlite_files(path)
     same, present = prepare_directory(tmp_path)
     result = await prepare_database(same, present, clock)

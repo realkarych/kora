@@ -4,6 +4,7 @@ from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateIndex, CreateTable
 
+from kora.db.attempt_patches_v1 import DUE_INDEX
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.evaluations_v1 import RELEASE_FILTER, RELEASE_INDEX
 from kora.db.evaluations_v1 import TABLES as EVALUATION_TABLES
@@ -181,7 +182,7 @@ _POSTGRES_SHAPE = text("""
             AND i.indpred IS NULL AND i.indexprs IS NULL
             AND CASE WHEN i.indexrelid = pg_catalog.to_regclass(:owner_index)
                 THEN pg_catalog.pg_get_indexdef(i.indexrelid) = pg_catalog.format(
-                    'CREATE INDEX %I ON %I.team_token USING btree (owner_id)',
+                    CAST(:index_template AS text),
                     CAST(:owner_index AS text), ns.nspname)
                 ELSE i.indisunique END
         ) FROM pg_catalog.pg_index i JOIN teams t ON t.oid = i.indrelid
@@ -189,6 +190,7 @@ _POSTGRES_SHAPE = text("""
     """).bindparams(
     bindparam("names", expanding=True, value=(*_NAMES, TEAM_OWNER_INDEX)),
     owner_index=TEAM_OWNER_INDEX,
+    index_template="CREATE INDEX %I ON %I.team_token USING btree (owner_id)",
     objects=6,
     indexes=8,
     special=1,
@@ -566,4 +568,68 @@ def judge_preferences_available(
         count = 0 if previous else 1
         return connection.execute(_PREFERENCE_SQLITE).one() == (count, count, 0)
     absent, exact = connection.execute(_PREFERENCE_POSTGRES).one()
+    return (absent if previous else exact) is True
+
+
+_PATCH, _PAYLOAD = (
+    metadata.tables["attempt_patch"],
+    metadata.tables["attempt_patch_payload"],
+)
+(_DUE,) = _PATCH.indexes
+_PATCH_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=tuple(
+            (name, str(ddl.compile(dialect=sqlite_dialect())).strip())
+            for name, ddl in (
+                (_PATCH.name, CreateTable(_PATCH)),
+                (_PAYLOAD.name, CreateTable(_PAYLOAD)),
+                (DUE_INDEX, CreateIndex(_DUE)),
+            )
+        ),
+    )
+)
+_PATCH_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam("names", expanding=True, value=(_PATCH.name, _PAYLOAD.name, DUE_INDEX)),
+    owner_index=DUE_INDEX,
+    index_template="CREATE INDEX %I ON %I.attempt_patch USING btree "
+    "(namespace_id, next_check_at, attempt_id)",
+    objects=3,
+    indexes=4,
+    special=1,
+    columns=_columns((_PATCH, _PAYLOAD)),
+    constraints=(
+        "ck_attempt_patch_base_rev_domain:CHECK (base_rev::text !~ '[^0-9a-f]'::text)",
+        "ck_attempt_patch_base_rev_size:CHECK (octet_length(base_rev::text) "
+        "= ANY (ARRAY[40, 64]))",
+        "ck_attempt_patch_payload_hashes_size:CHECK (length(page_hashes) >= 32 "
+        "AND length(page_hashes) <= 1376)",
+        "ck_attempt_patch_payload_size:CHECK (length(payload) <= 8388608)",
+        "ck_attempt_patch_scheduled:CHECK (stored OR next_check_at IS NULL)",
+        "ck_attempt_patch_sha256_domain:CHECK (octet_length(sha256::text) "
+        "= 64 AND sha256::text !~ '[^0-9a-f]'::text)",
+        "ck_attempt_patch_size_domain:CHECK (size_bytes >= 0 AND "
+        "size_bytes <= 8388608)",
+        "fk_attempt_patch_attempt_id_attempt:FOREIGN KEY (attempt_id) "
+        "REFERENCES attempt(id)",
+        "fk_attempt_patch_namespace_id_namespace:FOREIGN KEY (namespace_id) "
+        "REFERENCES namespace(id)",
+        "fk_attempt_patch_payload_attempt_id_attempt_patch:FOREIGN KEY "
+        "(attempt_id) REFERENCES attempt_patch(attempt_id)",
+        "fk_attempt_patch_run_id_run:FOREIGN KEY (run_id) REFERENCES run(id)",
+        "pk_attempt_patch:PRIMARY KEY (attempt_id)",
+        "pk_attempt_patch_payload:PRIMARY KEY (attempt_id)",
+        "uq_attempt_patch_run_id_attempt_id:UNIQUE (run_id, attempt_id)",
+    ),
+)
+
+
+def attempt_patches_available(
+    connection: Connection, *, previous: bool = False
+) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else 3
+        return connection.execute(_PATCH_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_PATCH_POSTGRES).one()
     return (absent if previous else exact) is True
