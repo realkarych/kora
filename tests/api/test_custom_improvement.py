@@ -1,3 +1,4 @@
+from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -35,10 +36,11 @@ from tests.api.test_improvement_routes import (
     proposal_commands,
     remark,
 )
-from tests.api.test_run_review import HEADERS, PATH, recorded
-from tests.db.seed import START
+from tests.api.test_run_review import HEADERS, PATH, application, recorded
+from tests.db.seed import START, Seeder
 from tests.engine.approval_cost_support import cost_usage, coverage
 from tests.engine.graph_output_cases import child
+from tests.plugins.authentication.support import AuthorityClock
 from tests.support.output_bindings import publication_binding
 from tests.support.parameter_bindings import parameter_binding
 
@@ -82,7 +84,12 @@ async def deploy(saved: Saved, path: Path, source: str) -> PublishedGraphVersion
 
 
 async def claims(
-    database: Database, path: Path, task: str, *, change_rule: bool = False
+    database: Database,
+    path: Path,
+    task: str,
+    *,
+    change_rule: bool = False,
+    outside_sample: bool = False,
 ) -> Saved:
     saved = await recorded(database, 6)
     await add_reviewer(saved)
@@ -95,6 +102,11 @@ async def claims(
         identity = await writer.scalar(
             select(graph.c.id).where(graph.c.name == "claims_router")
         )
+        if outside_sample:
+            assert identity
+            await Seeder(writer).runs(
+                saved.namespace, identity, before.graph_version_id, 3
+            )
         await writer.execute(
             update(node_instance).values(node_path="assign", kind="agent")
         )
@@ -379,3 +391,123 @@ async def test_controls_exclude_all_confirmed_tasks_and_inputs(
     assert compared.status_code == 200
     expected = 200 if reuse == "independent" else 422
     assert (proposed.status_code, reviewed.status_code) == (expected, expected)
+
+
+@pytest.mark.asyncio
+async def test_latest_corrected_assessment_before_confirmation(
+    database: Database, api_capture: Capture, tmp_path: Path
+) -> None:
+    saved = await claims(
+        database, tmp_path / "graph.py", "insurance_claim", outside_sample=True
+    )
+    clock = AuthorityClock()
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    async with client_for(application(saved, api_capture, clock)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1", "vehicle", key="original")
+        await assess(client, pairs[1].baseline_run_id, "T1", "vehicle", key="original")
+        clock.moment += timedelta(seconds=1)
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, pairs[1].baseline_run_id, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        await assess(client, pairs[1].candidate_run_id, "T1")
+        await assess(client, pairs[1].candidate_run_id, "T1", key="same")
+        proposal, benchmark, draft, view = await proposal_commands(
+            client, saved, "property"
+        )
+        saved.reads.clear()
+
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        proposal_reads = tuple(saved.reads)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        saved.reads.clear()
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    assert pairs[1].baseline_run_id not in view.sample
+    assert proposal_reads == (
+        pairs[0].baseline_run_id,
+        pairs[1].baseline_run_id,
+        pairs[1].candidate_run_id,
+    )
+    assert len(saved.reads) == len(set(saved.reads)) == 8
+    assert compared.status_code == 200
+    assert (proposed.status_code, reviewed.status_code) == (200, 200)
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("change", ["label", "task", "tied"])
+async def test_target_repeat_cannot_use_a_different_assessment(
+    database: Database, api_capture: Capture, tmp_path: Path, side: str, change: str
+) -> None:
+    saved = await claims(
+        database,
+        tmp_path / "graph.py",
+        "insurance_claim",
+        outside_sample=change == "tied",
+    )
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    repeated = (
+        pairs[1].baseline_run_id if side == "baseline" else pairs[1].candidate_run_id
+    )
+    async with client_for(saved.app(api_capture)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        await assess(
+            client,
+            repeated,
+            "other" if change == "task" else "T1",
+            "property" if change == "task" else "vehicle",
+        )
+        if change == "tied":
+            await assess(client, repeated, "T1", key="second")
+        proposal, benchmark, draft, _ = await proposal_commands(
+            client, saved, "property"
+        )
+
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    assert compared.status_code == 200
+    assert (proposed.status_code, reviewed.status_code) == (422, 422)
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["result", "assessment"])
+async def test_replay_rechecks_an_assessed_repeat_outside_the_sample(
+    database: Database, api_capture: Capture, tmp_path: Path, change: str
+) -> None:
+    saved = await claims(
+        database, tmp_path / "graph.py", "insurance_claim", outside_sample=True
+    )
+    clock = AuthorityClock()
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    repeat = pairs[1].baseline_run_id
+    async with client_for(application(saved, api_capture, clock)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, repeat, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        proposal, benchmark, draft, view = await proposal_commands(
+            client, saved, "property"
+        )
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        clock.moment += timedelta(seconds=1)
+        if change == "result":
+            saved.records[repeat].output["desk"] = "vehicle"
+        else:
+            await assess(client, repeat, "T1", "vehicle", key="updated")
+
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        history = await client.get(path, headers=HEADERS)
+
+    assert repeat not in view.sample
+    assert proposed.status_code == compared.status_code == 200
+    assert reviewed.status_code == 422
+    assert all(not row["graph_draft"] for row in history.json()["entries"])
+    assert database.units_in_flight() == 0

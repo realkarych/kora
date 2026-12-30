@@ -613,7 +613,7 @@ async def test_matching_check_on_a_new_task_can_show_not_seen(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", ["graph_draft", "handoff"])
-@pytest.mark.parametrize("change", ["quote", "attempt", "control"])
+@pytest.mark.parametrize("change", ["quote", "attempt", "control", "candidate_repeat"])
 async def test_replay_checks_original_assessment_and_control_identity(
     database: Database, api_capture: Capture, action: str, change: str
 ) -> None:
@@ -638,14 +638,16 @@ async def test_replay_checks_original_assessment_and_control_identity(
                 }
             )
         else:
+            control = change == "control"
+            run = pairs[3].baseline_run_id if control else pairs[1].candidate_run_id
             assessed = await client.post(
-                PATH.format(run=pairs[3].baseline_run_id),
+                PATH.format(run=run),
                 json={
-                    "key": "control",
+                    "key": change,
                     "operation": {
                         "action": "assess",
-                        "task_id": "T2",
-                        "expected": "get_upstream_log",
+                        "task_id": "T2" if control else "T1",
+                        "expected": "get_upstream_log" if control else "inspect_runner",
                     },
                 },
                 headers=HEADERS,

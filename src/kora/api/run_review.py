@@ -20,6 +20,7 @@ from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.improvement_evidence import record_remark
 from kora.api.improvement_routes import (
     ImprovementVerification,
+    assessed_targets,
     graph_draft,
     guard_review,
     propose,
@@ -380,7 +381,7 @@ class Action:
                 raise Refused()
             await self.store_entry(current)
         rows: tuple[Trial, ...] = ()
-        verification = None
+        verification = ImprovementVerification(prepared) if target_reason else None
         for pair in operation.cases:
             for repeat, recording in enumerate(recordings(pair), start=1):
                 await access.current()
@@ -388,10 +389,10 @@ class Action:
                 after = prepared.inputs[recording.candidate_run_id]
                 expected = pair.example.expected
                 baseline = await access.read_result(before.source, before.sample)
-                if target_reason and recording.baseline_run_id == self.entry.run_id:
-                    verification = ImprovementVerification.from_result(
-                        prepared, baseline
-                    )
+                candidate = await access.read_result(after.source, after.sample)
+                if verification and pair == operation.cases[0]:
+                    verification.observe(recording.baseline_run_id, baseline)
+                    verification.observe(recording.candidate_run_id, candidate)
                 answers = (
                     check(before.sample, expected, None, plain=True),
                     check(
@@ -403,7 +404,7 @@ class Action:
                     check(
                         after.sample,
                         expected,
-                        await access.read_result(after.source, after.sample),
+                        candidate,
                         failed=after.source.status == "failed",
                     ),
                 )
@@ -429,7 +430,7 @@ class Action:
     ) -> ReviewEntry:
         access = self.access
         handoff = None
-        proposed = None
+        assessed: tuple[str, ...] = ()
         verification = None
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
@@ -472,9 +473,12 @@ class Action:
                 items.extend(record.source for record in prepared.inputs.values())
                 base = self.include(tuple(dict.fromkeys(items))).entry
                 if isinstance(operation, Propose):
-                    proposed = prepared
                     proposal, _ = await propose(
                         reader, access.namespace, group, prepared, operation
+                    )
+                    verification = ImprovementVerification(prepared)
+                    assessed = await assessed_targets(
+                        reader, prepared, group, view.sample, access.now
                     )
                     entry = ReviewEntry.model_validate(
                         {
@@ -529,14 +533,11 @@ class Action:
                         }
                     )
                     handoff = (prepared, benchmark.comparison, evidence)
-        if proposed is not None:
-            before = proposed.inputs[self.entry.run_id]
-            result = (
-                await access.read_result(before.source, before.sample)
-                if any(row.assessment for row in view.entries)
-                else None
-            )
-            verification = ImprovementVerification.from_result(proposed, result)
+        if verification:
+            for name in assessed:
+                record = verification.prepared.inputs[name]
+                result = await access.read_result(record.source, record.sample)
+                verification.observe(name, result)
         if handoff is not None and isinstance(operation, (Handoff, GraphDraft)):
             replay, original, proof = handoff
             checked, rows, verification = await self.benchmark(

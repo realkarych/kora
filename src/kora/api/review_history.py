@@ -103,6 +103,7 @@ class Group:
     rule: Contract | None
     checker: str | None
     sources: tuple[str, ...]
+    assessed_runs: frozenset[str]
     verification_runs: frozenset[str]
     control_tasks: frozenset[str]
 
@@ -127,6 +128,7 @@ def cause_groups(
         if entry.action in ("benchmark", "matrix_run", "handoff")
         for run in entry.sources
     }
+    assessed = frozenset(row.run_id for row in entries if row.assessment)
     groups: dict[str, Group] = {}
     for group in recurring_causes(observations(task, entries), min_tasks=1):
         digest = _cause_id(group)
@@ -204,6 +206,7 @@ def cause_groups(
             rule,
             next(iter(checkers), None),
             sources,
+            assessed,
             frozenset(verification_runs),
             frozenset(control_tasks),
         )
