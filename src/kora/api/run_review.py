@@ -7,6 +7,7 @@ from secrets import token_bytes
 
 import httpx
 from fastapi import FastAPI
+from pydantic import MISSING
 from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
 from starlette.responses import Response
@@ -26,6 +27,8 @@ from kora.api.improvement_routes import (
     propose,
 )
 from kora.api.judge_actions import JudgeReview
+from kora.api.judge_settings import SettingsConflict, configure, preference
+from kora.api.judge_step import judge_step
 from kora.api.judge_worker import JudgeInstallation
 from kora.api.live_benchmark import Observation, PreparedMatrix, observe, prepare_matrix
 from kora.api.responses import error_response
@@ -36,7 +39,7 @@ from kora.api.review_checks import (
     fixture,
     verify_example,
 )
-from kora.api.review_contract import review_source
+from kora.api.review_contract import contract, review_source
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
 from kora.api.review_matrix import (
@@ -69,10 +72,17 @@ from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.eval_benchmark import Trial, compare
 from kora.ir.diagnostic_collection import DiagnosticCollection
+from kora.ir.review import ReviewRule
 from kora.models.errors import ApiErrorCode as Code
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.improvement import GraphDraft, Propose, Remark
-from kora.models.judge import JudgeCalibrate, JudgePreflight, JudgeReport, JudgeRun
+from kora.models.judge import (
+    ConfigureJudge,
+    JudgeCalibrate,
+    JudgePreflight,
+    JudgeReport,
+    JudgeRun,
+)
 from kora.models.launchable_graphs import GraphName
 from kora.models.live_benchmark import MatrixReport, MatrixRequest, State
 from kora.models.run_result import RunResult
@@ -275,6 +285,15 @@ class Action:
             deadline=access.deadline
         ) as reader:
             sample = await fixture(reader, access.namespace, selected)
+            settings = (
+                (await preference(reader, access, sample.review)).settings
+                if sample.review and operation.judge is MISSING
+                else None
+            )
+            if operation.judge_revision is not MISSING and (
+                not settings or operation.judge_revision != settings.revision
+            ):
+                raise SettingsConflict
             if operation.example:
                 example = operation.example
                 source = selected
@@ -310,6 +329,8 @@ class Action:
             ),
             None,
         )
+        enabled = bool(settings and settings.enabled)
+        requested = enabled or operation.judge is True
         assessment = Assessment(
             task_id=operation.task_id,
             checker=sample.checker,
@@ -318,29 +339,40 @@ class Action:
             step=result.node_path if result else "run",
             attempt_id=result.attempt_id if result else None,
             evidence=evidence_digest(sample, result, operation.expected),
-            judge="unavailable" if operation.judge else "not_selected",
-            rubric=sample.review.kind if sample.review else RUBRIC.version,
-            needs_human_review=operation.judge or checked.check != "pass",
+            judge="unavailable" if requested else "not_selected",
+            rubric="step_review.v1"
+            if enabled
+            else sample.review.kind
+            if sample.review
+            else RUBRIC.version,
+            judge_revision=settings.revision
+            if settings and settings.enabled
+            else MISSING,
+            needs_human_review=requested or checked.check != "pass",
         )
         initial = ReviewEntry.model_validate(
             {**entry.model_dump(), "assessment": assessment}
         )
         await self.store_entry(initial)
-        if not operation.judge:
+        if not requested:
             return initial
         if access.routes.judge_slot.locked():
             return initial
         async with access.routes.judge_slot:
             await access.current()
-            verdict = await judge(
-                access.routes.provider,
-                access.principal,
-                access.namespace,
-                sample,
-                result,
-                None if partial_page else event_id,
-                checked,
-                assessment,
+            verdict = (
+                await judge_step(self, settings, operation, assessment)
+                if settings
+                else await judge(
+                    access.routes.provider,
+                    access.principal,
+                    access.namespace,
+                    sample,
+                    result,
+                    None if partial_page else event_id,
+                    checked,
+                    assessment,
+                )
             )
         final = ReviewEntry.model_validate(
             {**entry.model_dump(), "assessment": verdict}
@@ -714,6 +746,8 @@ class Action:
         access = self.access
         selected = access.selected
         operation = self.command.operation
+        if isinstance(operation, ConfigureJudge):
+            return await configure(self, operation)
         if isinstance(operation, (JudgePreflight, JudgeRun, JudgeCalibrate)):
             return await JudgeReview(self, operation).execute()
         if isinstance(operation, GraphDraft) and not permits(
@@ -731,7 +765,26 @@ class Action:
             )
             if saved:
                 if saved[0].digest != self.digest:
-                    raise Refused(Code.IDEMPOTENCY_MISMATCH)
+                    if (
+                        not isinstance(operation, Assess)
+                        or operation.judge is not MISSING
+                        or operation.judge_revision is not MISSING
+                    ):
+                        raise Refused(Code.IDEMPOTENCY_MISMATCH)
+                    previous = ReviewCommand(
+                        key=self.command.key,
+                        operation=Assess.model_validate(
+                            {**operation.model_dump(), "judge": False}
+                        ),
+                    )
+                    if (
+                        saved[0].digest
+                        != sha256(
+                            self.entry.actor_digest.encode()
+                            + previous.model_dump_json().encode()
+                        ).hexdigest()
+                    ):
+                        raise Refused(Code.IDEMPOTENCY_MISMATCH)
                 return ReviewReceipt(
                     run_id=self.entry.run_id,
                     key=self.entry.key,
@@ -952,6 +1005,15 @@ class ReviewRoutes:
                             operator=access.operator,
                             judge_enabled=self.provider is not None,
                         )
+                        if view.can_review and view.outcomes:
+                            rule = await contract(reader, access.namespace, selected)
+                            if isinstance(rule, ReviewRule):
+                                settings = (
+                                    await preference(reader, access, rule)
+                                ).settings
+                                view = RunReview.model_validate(
+                                    {**view.model_dump(), "judge_settings": settings}
+                                )
                         if (
                             self.installation
                             and access.operator
@@ -1031,7 +1093,7 @@ class ReviewRoutes:
             RetentionSnapshotError,
         ):
             return unavailable or refusal(Code.UNAVAILABLE), 0
-        except (ResultIdentityMismatch, IntegrityError):
+        except (ResultIdentityMismatch, IntegrityError, SettingsConflict):
             return unavailable or refusal(Code.CONFLICT), 0
         except ValueError:
             return refusal(Code.VALIDATION), 0

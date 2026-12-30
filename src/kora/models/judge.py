@@ -1,7 +1,7 @@
 import json
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, StrictBool, field_validator, model_validator
+from pydantic import Field, StrictBool, StrictStr, field_validator, model_validator
 
 from kora.ir.config import AgentConfig
 from kora.models.errors import WireRecord
@@ -18,6 +18,44 @@ from kora.protocols.eval_cases import Behavior, Reference
 from kora.protocols.evaluator import Check
 from kora.protocols.identity import Count, Identifier, Instant, Sha256
 from kora.protocols.judge import Label, Rubric
+
+
+class JudgeSelection(WireRecord):
+    enabled: StrictBool
+    include_output: StrictBool
+    include_input: StrictBool
+    criterion: Annotated[StrictStr, Field(min_length=1, max_length=512)] | None = Field(
+        default=None, repr=False
+    )
+
+    @field_validator("criterion")
+    @classmethod
+    def printable(cls, value: str | None) -> str | None:
+        if value is not None and (not value.isprintable() or not value.strip()):
+            raise ValueError("invalid judge question")
+        return value
+
+
+class ConfigureJudge(JudgeSelection):
+    action: Literal["judge_settings"]
+    revision: Sha256
+
+    @model_validator(mode="after")
+    def selection(self) -> Self:
+        if self.enabled != (self.include_output or self.include_input) or (
+            not self.enabled and self.criterion is not None
+        ):
+            raise ValueError("invalid judge selection")
+        return self
+
+
+class JudgeSettings(JudgeSelection):
+    revision: Sha256
+    step: Identifier
+    destination: Identifier | None
+    allow_output: StrictBool
+    allow_input: StrictBool
+    criterion_from_graph: StrictBool
 
 
 class JudgeDefinition(AgentRecord):

@@ -26,8 +26,8 @@ from kora.protocols.agent_node import (
     SkillPin,
     StepGrant,
 )
-from kora.protocols.evaluator import Source
 from kora.protocols.identity import Count, Identifier, Sha256
+from kora.protocols.judge import Source
 
 
 class Inventory(AgentRecord):

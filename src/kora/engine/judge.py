@@ -8,12 +8,12 @@ from kora.engine.ci_eval import Answer
 from kora.engine.deterministic_eval import Check
 from kora.protocols.agent_node import AgentNodeSpec
 from kora.protocols.authentication import Principal
-from kora.protocols.evaluator import Source as Source
 from kora.protocols.identity import Count, Identifier, Sha256
 from kora.protocols.judge import Criterion as Criterion
 from kora.protocols.judge import Label as Label
 from kora.protocols.judge import ReviewModel as ReviewModel
 from kora.protocols.judge import Rubric as Rubric
+from kora.protocols.judge import Source as Source
 from kora.protocols.judge import Text
 
 Origin: TypeAlias = Literal["production", "evaluation", "judge", "improvement"]

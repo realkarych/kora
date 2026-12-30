@@ -15,8 +15,8 @@ from kora.protocols.agent_node import (
     SkillPin,
 )
 from kora.protocols.agent_node import AgentNodeSpec as AgentNodeSpec
-from kora.protocols.evaluator import Source
 from kora.protocols.identity import Identifier
+from kora.protocols.judge import Source
 from kora.protocols.loading import Discovery
 from kora.protocols.metadata import ProtocolName
 

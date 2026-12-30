@@ -2036,11 +2036,15 @@ class KoraClient:
             if (
                 response.run_id != run_id
                 or response.key != command.key
+                or (response.judge_settings is not None)
+                != (command.operation.action == "judge_settings")
                 or (
                     response.entry.action
                     if response.entry
                     else response.judge.action
                     if response.judge
+                    else "judge_settings"
+                    if response.judge_settings
                     else "draft"
                 )
                 != command.operation.action
