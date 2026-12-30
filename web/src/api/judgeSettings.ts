@@ -28,7 +28,7 @@ export function judgeSettings(value: unknown): JudgeSettings {
     || !hash(revision) || typeof step !== 'string' || !step || step.length > 64
     || (destination !== null && !validQuestion(destination))
     || (criterion !== null && !validQuestion(criterion)) || ((enabled || criterion_from_graph) && !criterion)
-    || (enabled && (!include_output && !include_input || include_output && !allow_output || include_input && !allow_input))) throw new Error()
+    || (enabled && (destination === null || !include_output && !include_input || include_output && !allow_output || include_input && !allow_input))) throw new Error()
   return { enabled, include_output, include_input, criterion, criterion_from_graph, allow_output, allow_input,
     revision, step, destination }
 }

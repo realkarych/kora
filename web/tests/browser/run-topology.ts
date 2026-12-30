@@ -1624,17 +1624,23 @@ export async function checkJudgeSettings(output: string) {
 
     assert.deepEqual(commands[1], { action: 'assess', expected: 'hold', task_id: 'routing', judge_revision: updated.revision })
 
-    policy = { ...settings, criterion_from_graph: true, criterion: question, allow_output: false, destination: null }
+    policy = { ...settings, criterion_from_graph: true, criterion: question, allow_output: false }
     await button('Refresh review').press('Enter')
     await page.getByText('Evaluate this run or prepare a case').press('Enter')
     await toggle.press('Space')
 
-    assert(await page.getByText(/Ask an administrator to configure a judge/u).isVisible())
     assert(await page.getByText(question).isVisible())
     assert.equal(await page.getByRole('textbox', { name: /Judge question/u }).count(), 0)
     assert(await page.getByLabel('Step output', { exact: true }).isDisabled())
     assert(!(await page.getByLabel('Step output', { exact: true }).isChecked()))
     assert(await button('Save AI judge').isDisabled())
+    policy = { ...settings, allow_input: false, allow_output: false, destination: null }
+    await button('Refresh review').press('Enter')
+    await page.getByText('Evaluate this run or prepare a case').press('Enter')
+
+    assert(await page.getByText(/Ask an administrator to configure a judge/u).isVisible())
+    assert(await toggle.isDisabled())
+    assert(await button('Assess').isEnabled())
     assert.deepEqual(diagnostics.events, [])
   }, false, true)
 }

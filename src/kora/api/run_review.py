@@ -287,7 +287,7 @@ class Action:
             sample = await fixture(reader, access.namespace, selected)
             settings = (
                 (await preference(reader, access, sample.review)).settings
-                if sample.review and operation.judge is MISSING
+                if sample.review and operation.judge is not False
                 else None
             )
             if operation.judge_revision is not MISSING and (
@@ -362,7 +362,7 @@ class Action:
             await access.current()
             verdict = (
                 await judge_step(self, settings, operation, assessment)
-                if settings
+                if settings and settings.enabled
                 else await judge(
                     access.routes.provider,
                     access.principal,

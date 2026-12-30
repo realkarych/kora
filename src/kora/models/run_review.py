@@ -404,6 +404,7 @@ class RunReview(WireRecord):
     causes: tuple[Cause, ...]
     evidence_expires_at: Instant | None
     can_review: bool
+    checker: Reference | MISSING = MISSING
     outcomes: tuple[Behavior, ...] = Field(
         default=(), max_length=32, exclude_if=lambda labels: not labels
     )

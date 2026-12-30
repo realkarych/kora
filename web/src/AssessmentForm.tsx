@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { readAuthMode } from './api/currentSession'
 import { judgeCommand, validQuestion, type JudgeSettings } from './api/judgeSettings'
 import type { Review } from './api/runReview'
 import { restoreFocus } from './runNavigation'
@@ -11,6 +12,7 @@ type Props = {
 
 export default function AssessmentForm({ view, submit, saved }: Props) {
   const { settings } = view
+  const [authMode] = useState(readAuthMode)
   const [edit, setEdit] = useState<JudgeSettings | null>(null)
   const toggle = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
@@ -31,13 +33,17 @@ export default function AssessmentForm({ view, submit, saved }: Props) {
     }}>
       <div className="judge-line">
         <label><input type="checkbox" role="switch" checked={current.enabled} ref={toggle}
+          disabled={current.destination === null}
           onChange={event => {
             const defaults = !edit && !current.enabled ? { include_output: current.allow_output, include_input: false } : {}
             setEdit({ ...current, ...defaults, enabled: event.target.checked })
           }} />AI judge</label>
         <code><bdi>{current.step}</bdi></code>
       </div>
-      {current.destination === null && <p>Ask an administrator to configure a judge before requesting a judgment.</p>}
+      {current.destination === null && (authMode === 'local'
+        ? <p>To enable the Personal judge, run <code>kora down</code>, then <code>KORA_PERSONAL_JUDGE=1 kora setup</code> and refresh this review.</p>
+        : <p>Ask an administrator to configure a judge and allow step data for this namespace.</p>)}
+      {current.criterion_from_graph && <p>Question from graph · <bdi>{current.criterion}</bdi></p>}
       {current.enabled && <>
         <div className="judge-line">
           <label><input type="checkbox" checked={current.include_output} disabled={!current.allow_output}
@@ -46,9 +52,7 @@ export default function AssessmentForm({ view, submit, saved }: Props) {
             onChange={event => { setEdit({ ...current, include_input: event.target.checked }) }} />Step inputs</label>
         </div>
         {missingSource && <p role="status">Select at least one available source.</p>}
-        {current.criterion_from_graph
-          ? <p>Question from graph · <bdi>{current.criterion}</bdi></p>
-          : <label>Judge question<input required value={current.criterion ?? ''} aria-invalid={missingQuestion}
+        {!current.criterion_from_graph && <label>Judge question<input required value={current.criterion ?? ''} aria-invalid={missingQuestion}
             onChange={event => { setEdit({ ...current, criterion: event.target.value }) }} />
             {missingQuestion && <span>Enter 1 to 512 printable characters on one line.</span>}</label>}
         <p>Step inputs and output may be confidential. Each time you choose Assess on this version and the required check passes,

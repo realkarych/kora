@@ -2,6 +2,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 
+from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.improvement_evidence import observations, signals
@@ -400,9 +401,10 @@ async def history(
         else (None, None)
     )
     available = rule if operator else None
+    checker = MISSING
     if available is not None:
         try:
-            await fixture(reader, ns, selected, available)
+            checker = (await fixture(reader, ns, selected, available)).checker
         except ReviewInputError:
             available = None
     groups = cause_groups(selected.graph.name, records, rule, graph)
@@ -461,6 +463,7 @@ async def history(
         entries=tuple(entry for entry in records if entry.run_id == run),
         causes=tuple(group.view for group in groups.values()),
         can_review=available is not None,
+        checker=checker,
         outcomes=available.outcomes
         if available and available != selected.graph.name
         else (),

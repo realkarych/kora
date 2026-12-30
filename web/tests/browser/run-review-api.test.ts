@@ -211,9 +211,22 @@ await test('judge settings belong to an operator and supersede only the built-in
   assert.equal(parseReview(scope, { ...ci, outcomes: ['pay'] }).judge, false)
 })
 
+await test('the verified checker follows a renamed CI graph and overrides tutorial names', () => {
+  const ci = { ...report, can_review: true, judge_enabled: true, graph: 'shipment_check',
+    checker: 'ci_decision.v1', outcomes: ['inspect_test', 'inspect_runner', 'get_upstream_log'] }
+
+  const renamed = parseReview(scope, ci)
+  const unrelated = parseReview(scope, { ...report, can_review: true, checker: 'd'.repeat(64) })
+
+  assert.equal(renamed.judge, true)
+  assert.deepEqual(renamed.choices.map(choice => choice.value), ci.outcomes)
+  assert.equal(unrelated.judge, false)
+  assert.equal(unrelated.operator, false)
+})
+
 await test('a malformed policy cannot silently restore the one-shot judge', () => {
-  const enabled = { ...settings, enabled: true, include_output: true, criterion: 'Is it supported?' }
-  const malformed = [null, { ...enabled, revision: 'x'.repeat(64) }, { ...enabled, allow_output: false },
+  const enabled = { ...settings, enabled: true, destination: 'router', include_output: true, criterion: 'Is it supported?' }
+  const malformed = [null, { ...enabled, destination: null }, { ...enabled, revision: 'x'.repeat(64) }, { ...enabled, allow_output: false },
     { ...enabled, include_output: false }, { ...enabled, criterion: null }, { ...enabled, destination: 42 },
     { ...enabled, include_input: 'false' }, { ...enabled, evidence: 'private' }]
 

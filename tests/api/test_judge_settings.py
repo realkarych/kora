@@ -2,7 +2,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import httpx
@@ -11,12 +11,14 @@ from sqlalchemy import select
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.judge_worker import JudgeInstallation
+from kora.api.review_judge import JudgeReply, configured_judge
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import BootstrapResult, initialize
 from kora.db.connection import Database
 from kora.db.tables import judge_preference, namespace, run_review
 from kora.engine.agent_node_config import JudgePolicy
+from kora.engine.judge import Citation, JudgeRequest, Verdict
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.judge import JudgeSettings
@@ -25,9 +27,12 @@ from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_directory
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_mcp import tool, tools
+from tests.api.run_read_support import authorization, token
+from tests.api.support import client_for
 from tests.api.test_custom_run_review import ROUTE, ROUTING, record
 from tests.api.test_judge_actions import RoutingPeer
 from tests.api.test_personal_extensions import LocalService, worker
+from tests.api.test_review_judge import CONFIG
 from tests.api.test_run_review import PATH
 from tests.cli.process import kora
 from tests.client.support import running_app
@@ -68,6 +73,7 @@ async def settings(client: httpx.AsyncClient, run: str) -> JudgeSettings:
 
 @dataclass
 class Trial:
+    namespace_id: str
     peer: RoutingPeer
     service: LocalService
     http: httpx.AsyncClient
@@ -114,7 +120,7 @@ async def deployed(
             trust_env=False,
         ) as http,
     ):
-        yield Trial(judge, service, http, client, issued, url)
+        yield Trial(identity, judge, service, http, client, issued, url)
 
 
 @pytest.mark.asyncio
@@ -404,3 +410,219 @@ async def test_switch_off_before_dispatch_revokes_consent_without_retrying(
     assert peer.inventories == 1
     assert not peer.calls
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_judge_consent_is_private_and_changes_with_the_installation(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    async with deployed(database, storage_dir, api_capture, preparer) as test:
+        [run] = await record(
+            test.client,
+            storage_dir,
+            "parcel_router",
+            ROUTING,
+            {"route": ROUTE},
+            ({"country": "FR"},),
+        )
+        await token(database, test.namespace_id, "other-operator", transcripts=True)
+        await token(database, test.namespace_id, "other-reader", transcripts=False)
+        other = authorization("other-operator")
+        restricted = authorization("other-reader")
+        path = PATH.format(run=run)
+        original = await settings(test.http, run)
+        enable = change(original.revision, inputs=True)
+        saved = await test.http.post(path, json=enable)
+        current = await settings(test.http, run)
+        assert saved.status_code == 200
+        assert current.enabled
+        assert test.issued.cli_credential
+
+        separate = await test.http.get(path, headers=other)
+        denied = await test.http.get(path, headers=restricted)
+        use = await test.http.post(
+            path, headers=other, json={"key": "read", "operation": CHECK}
+        )
+        alter = await test.http.post(
+            path, headers=other, json=change(current.revision, key="other-change")
+        )
+        no_access = await test.http.post(
+            path, headers=restricted, json=change(current.revision, key="no-access")
+        )
+        policy = JudgePolicy(
+            targets=POLICY.targets, sources=("step_output",), limits=POLICY.limits
+        )
+        test.service.judge_installation = JudgeInstallation(
+            {test.namespace_id: policy}, test.peer
+        )
+        owner = authorization(test.issued.cli_credential)
+        async with client_for(test.service.application(preparer)) as client:
+            changed = await client.get(path, headers=owner)
+            stale = await client.post(path, headers=owner, json=enable)
+            check = await client.post(
+                path, headers=owner, json={"key": "changed", "operation": CHECK}
+            )
+
+    assert separate.status_code == denied.status_code == 200
+    assert not separate.json()["judge_settings"]["enabled"]
+    assert separate.json()["judge_settings"]["revision"] != current.revision
+    assert QUESTION not in separate.text
+    assert "judge_settings" not in denied.json()
+    assert "checker" not in denied.json()
+    assert use.json()["entry"]["assessment"]["judge"] == "not_selected"
+    assert alter.status_code == 409
+    assert no_access.status_code == 403
+    assert changed.status_code == 200
+    assert not changed.json()["judge_settings"]["enabled"]
+    assert not changed.json()["judge_settings"]["allow_input"]
+    assert QUESTION not in changed.text
+    assert stale.status_code == 409
+    assert check.json()["entry"]["assessment"]["judge"] == "not_selected"
+    assert test.peer.inventories == 0
+    assert not test.peer.turns
+
+
+@pytest.mark.asyncio
+async def test_step_data_over_limit_cannot_fall_back_to_output_alone(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    async with deployed(database, storage_dir, api_capture, preparer) as test:
+        [run] = await record(
+            test.client,
+            storage_dir,
+            "parcel_router",
+            ROUTING.replace("country: str", "country: str\n    address: str"),
+            {"route": ROUTE},
+            ({"country": "FR", "address": "é" * 1024},),
+        )
+        path = PATH.format(run=run)
+        original = await settings(test.http, run)
+        saved = await test.http.post(path, json=change(original.revision, inputs=True))
+
+        rejected = await test.http.post(
+            path, json={"key": "too-large", "operation": CHECK}
+        )
+        narrowed = await test.http.post(
+            path,
+            json=change(saved.json()["judge_settings"]["revision"], key="narrow"),
+        )
+        accepted = await test.http.post(
+            path, json={"key": "output-only", "operation": CHECK}
+        )
+
+    assert saved.status_code == narrowed.status_code == 200
+    assert rejected.json()["entry"]["assessment"]["judge"] == "insufficient_evidence"
+    assert accepted.json()["entry"]["assessment"]["judge"] == "supports"
+    assert test.peer.inventories == 1
+    [turn] = test.peer.turns
+    [fact] = turn.request.facts
+    assert fact.source == "step_output"
+    assert "address" not in turn.request.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_https_judge_needs_installation_approval_and_explicit_selection(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    received: list[JudgeRequest] = []
+
+    async def resolve(host: str, port: int) -> tuple[str, ...]:
+        assert (host, port) == ("judge.example", 8443)
+        return ("8.8.8.8",)
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        packet = JudgeRequest.model_validate_json(json.dumps(body["request"]))
+        received.append(packet)
+        assert packet.digest == body["request_digest"]
+        assert body["max_output_tokens"] == 512
+        [fact] = packet.facts
+        reply = JudgeReply(
+            request_digest=packet.digest,
+            verdict=Verdict(
+                label="does_not_support",
+                rationale="Needs another look",
+                citations=(Citation(ref=fact.ref, quote="customs"),),
+            ),
+            input_tokens=10,
+            output_tokens=3,
+            cost_microusd=4,
+        )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            stream=httpx.ByteStream(reply.model_dump_json().encode()),
+        )
+
+    async with deployed(database, storage_dir, api_capture, preparer) as test:
+        [run] = await record(
+            test.client,
+            storage_dir,
+            "parcel_router",
+            ROUTING,
+            {"route": ROUTE},
+            ({"country": "FR"},),
+        )
+        assert test.issued.cli_credential
+        owner = authorization(test.issued.cli_credential)
+        path = PATH.format(run=run)
+        test.service.judge_installation = None
+        original = configured_judge(CONFIG)
+        allowed = configured_judge(CONFIG | {"KORA_REVIEW_JUDGE_STEP_DATA": "output"})
+        assert original
+        assert allowed
+        test.service.review_provider = replace(
+            original, resolve=resolve, transport=httpx.MockTransport(respond)
+        )
+
+        async with client_for(test.service.application(preparer)) as client:
+            first = await client.get(path, headers=owner)
+            old = first.json()["judge_settings"]
+            denied = await client.post(
+                path, headers=owner, json=change(old["revision"])
+            )
+        test.service.review_provider = replace(
+            allowed, resolve=resolve, transport=httpx.MockTransport(respond)
+        )
+        async with client_for(test.service.application(preparer)) as client:
+            view = await client.get(path, headers=owner)
+            options = view.json()["judge_settings"]
+            wider = await client.post(
+                path, headers=owner, json=change(options["revision"], inputs=True)
+            )
+            saved = await client.post(
+                path, headers=owner, json=change(options["revision"])
+            )
+            assert not received
+            result = await client.post(
+                path, headers=owner, json={"key": "verify", "operation": CHECK}
+            )
+
+    assert old["destination"] is None
+    assert denied.status_code == wider.status_code == 422
+    assert options["destination"] == CONFIG["KORA_REVIEW_JUDGE_MODEL"]
+    assert saved.status_code == result.status_code == 200
+    assert result.json()["entry"]["assessment"]["judge"] == "does_not_support"
+    assert result.json()["entry"]["assessment"]["judge_microusd"] == 4
+    assert "Needs another look" not in result.text
+    [packet] = received
+    assert "country" not in packet.model_dump_json()
+    assert packet.facts[0].source == "step_output"
+    assert json.loads(packet.facts[0].excerpt) == {"output": {"lane": "customs"}}
+
+
+@pytest.mark.parametrize("value", ["true", "everything", ""])
+def test_unknown_step_data_option_rejects_startup(value: str) -> None:
+    environment = CONFIG | {"KORA_REVIEW_JUDGE_STEP_DATA": value}
+
+    with pytest.raises(ValueError, match="incomplete judge configuration"):
+        configured_judge(environment)

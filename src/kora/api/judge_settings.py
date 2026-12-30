@@ -161,7 +161,7 @@ async def preference(
         ),
         stored=stored,
         binding=binding,
-        request=saved.request if saved else None,
+        request=saved.request if saved and saved.binding == binding else None,
     )
 
 

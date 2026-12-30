@@ -115,9 +115,12 @@ function reviewAccess(value: Record<string, unknown>) {
   const graph = text(value.graph)
   if (value.outcomes !== undefined && !validOutcomes(value.outcomes)) throw new Error()
   const outcomes = value.outcomes ?? null
+  const fallback = value.checker === undefined && !outcomes
+  const ci = value.checker === 'ci_decision.v1' || (fallback && graph === 'ci_decision')
+  const checkout = value.checker === 'checkout.v1' || (fallback && graph === 'flaky_test')
   const choices = outcomes ? outcomes.map(label => ({ value: label, label }))
-    : graph === 'flaky_test' ? [{ value: 'change', label: 'Change the wait' }]
-    : graph === 'ci_decision' ? [
+    : checkout ? [{ value: 'change', label: 'Change the wait' }]
+    : ci ? [
       { value: 'inspect_test', label: 'Inspect test' }, { value: 'inspect_runner', label: 'Inspect runner' },
       { value: 'get_upstream_log', label: 'Get upstream log' },
     ] : []
@@ -127,7 +130,7 @@ function reviewAccess(value: Record<string, unknown>) {
     : value.can_review !== true ? 'Review unavailable. Check Operator (START) and transcript (RESULT) access, retained evidence and the pinned review rule.'
     : choices.length ? null : 'No expected outcomes supplied. Check the pinned review rule and refresh.'
   const settings = !unavailable && value.judge_settings !== undefined ? judgeSettings(value.judge_settings) : null
-  const judge = !unavailable && !settings && !outcomes && graph === 'ci_decision' && value.judge_enabled === true
+  const judge = !unavailable && !settings && ci && value.judge_enabled === true
   return { graph, choices, outcomes, unavailable, operator: !unavailable, judge, settings }
 }
 

@@ -242,6 +242,7 @@ async def test_ci_review_depends_on_step_and_schema_after_rename(
     assert result.output == answer
     assert view.status_code == 200, view.text
     assert view.json()["can_review"] is can_review
+    assert view.json().get("checker") == ("ci_decision.v1" if can_review else None)
     if can_review:
         assert checked.status_code == draft.status_code == 200
         assert checked.json()["entry"]["assessment"]["check"] == "pass"
