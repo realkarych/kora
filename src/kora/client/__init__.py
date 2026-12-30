@@ -4,7 +4,9 @@ from kora.client.errors import ApiError as ApiError
 from kora.client.errors import ClientError as ClientError
 from kora.client.errors import Failure as Failure
 from kora.client.errors import Outcome as Outcome
+from kora.client.transport import DownloadedRunPatch as DownloadedRunPatch
 from kora.client.transport import KoraClient as KoraClient
+from kora.client.transport import SavedRunPatches as SavedRunPatches
 from kora.models.artifacts import LineageDirection as LineageDirection
 from kora.models.attempt_trace import TraceView as TraceView
 from kora.models.run_list import RunStatus as RunStatus
