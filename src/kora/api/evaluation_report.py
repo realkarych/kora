@@ -270,6 +270,8 @@ async def inspect_run(
             passed = facts.matched and quoted.topic == expected_topic.topic
         else:
             answer = Classification.model_validate(dict(result.output))
+            if answer.topic not in plan.topics:
+                return measured("changed")
             passed = expected_topic is None or same_descriptor(
                 dict(result.output), {"topic": expected_topic.topic}
             )

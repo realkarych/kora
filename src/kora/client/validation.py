@@ -62,8 +62,8 @@ LABEL_EXPECTED = {
     ),
     "item": "a 26-character ULID from the blind queue",
     "revision": "the current queue revision (integer from 0 to 2)",
-    "label": "an object with only topic (billing, delivery or other)",
-    "label.topic": "billing, delivery or other",
+    "label": "an object with only topic from the blind queue's outcomes",
+    "label.topic": "an outcome from the blind queue",
 }
 
 

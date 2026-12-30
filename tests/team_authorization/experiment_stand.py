@@ -87,14 +87,16 @@ async def post(
     status: int = 200,
 ) -> httpx.Response:
     response = await pilot.browser.post(
-        URL, headers=pilot.author if operator else pilot.maker, json=body
+        pilot.path + "/experiments",
+        headers=pilot.author if operator else pilot.maker,
+        json=body,
     )
     assert response.status_code == status, response.text
     return response
 
 
 async def status_of(pilot: Pilot) -> ExperimentView:
-    response = await pilot.browser.get(URL, headers=pilot.maker)
+    response = await pilot.browser.get(pilot.path + "/experiments", headers=pilot.maker)
     assert response.status_code == 200, response.text
     return ExperimentView.model_validate_json(response.content)
 
@@ -137,7 +139,8 @@ async def label(
     browser.cookies.clear()
 
     assert denied.status_code == 403
-    assert set(queue.json()) == {"instructions", "items"}
+    assert set(queue.json()) == {"instructions", "outcomes", "items"}
+    assert data.outcomes == ("billing", "delivery", "other")
     assert all(
         set(card) == {"item", "revision", "source", "deadline"}
         for card in queue.json()["items"]

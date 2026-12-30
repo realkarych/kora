@@ -237,10 +237,15 @@ async def test_label_errors_identify_only_declared_fields() -> None:
     missing = {key: value for key, value in LABEL.items() if key != "label"}
     cases: list[tuple[JsonObject, str, str, str]] = [
         (missing, "label", "required", "topic"),
-        ({**LABEL, "label": {"topic": PRIVATE}}, "label.topic", "enum", "billing"),
+        (
+            {**LABEL, "label": {"topic": PRIVATE + "!"}},
+            "label.topic",
+            "enum",
+            "outcome",
+        ),
         ({**LABEL, "item": PRIVATE}, "item", "invalid_id", "ULID"),
         ({**LABEL, "revision": 3}, "revision", "maximum", "0 to 2"),
-        ({**LABEL, "label": {}}, "label.topic", "required", "delivery"),
+        ({**LABEL, "label": {}}, "label.topic", "required", "outcome"),
         ({**LABEL, "label": {PRIVATE: 1}}, "label", "additionalProperties", "topic"),
         ({**LABEL, "revision": True}, "revision", "type", "integer"),
         ({**LABEL, "item": None}, "item", "required", "ULID"),

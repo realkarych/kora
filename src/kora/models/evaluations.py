@@ -4,7 +4,9 @@ from typing import Annotated, Literal, Self
 
 from pydantic import MISSING, Field, StrictBool, StrictInt, StrictStr, model_validator
 
+from kora.ir.checked_review import TOPICS
 from kora.ir.cost import RunCost
+from kora.ir.review import CriticalPairs, Outcomes, Reference, check_critical
 from kora.models.candidates import Candidate, Revision
 from kora.models.errors import WireRecord
 from kora.models.eval_compare import CaseId, Change
@@ -68,10 +70,11 @@ class Message(WireRecord):
 
 
 class Classification(WireRecord):
+    topic: Reference
+
+
+class QuotedClassification(WireRecord):
     topic: Literal["delivery", "billing", "other"]
-
-
-class QuotedClassification(Classification):
     quote: Annotated[StrictStr, Field(min_length=1, max_length=160, repr=False)]
 
 
@@ -93,11 +96,23 @@ class TopicSuite(WireRecord):
         return self
 
 
+Checker = Literal["support_topic.exact.v1", "support_topic.quote.v1", "review.exact.v1"]
+
+
 class EvaluationRules(WireRecord):
-    check: Literal["support_topic.exact.v1", "support_topic.quote.v1"]
+    check: Checker
     repeats: Annotated[StrictInt, Field(ge=1, le=2)]
     seconds: Annotated[StrictInt, Field(ge=10, le=600)]
     require_price: StrictBool
+
+    @property
+    def checker_digest(self) -> str:
+        path = (
+            "classify.summary.topic:quote_in_input.v1"
+            if self.check == "support_topic.quote.v1"
+            else "classify.summary:full-json"
+        )
+        return sha256(f"kora.{self.check}:{path}:all-repeats".encode()).hexdigest()
 
 
 class Target(WireRecord):
@@ -138,6 +153,29 @@ class EvaluationPlan(WireRecord):
     events_per_run: Literal[32] = 32
     turn_seconds: Literal[30] = 30
     environment: Literal["recorded_staging"] = "recorded_staging"
+    outcomes: Outcomes | MISSING = MISSING
+    critical: CriticalPairs | MISSING = MISSING
+
+    @property
+    def topics(self) -> tuple[str, ...]:
+        return TOPICS if self.outcomes is MISSING else self.outcomes
+
+    @model_validator(mode="after")
+    def check_contract(self) -> Self:
+        if (
+            (self.rules.check == "review.exact.v1") != (self.outcomes is not MISSING)
+            or self.checker_digest != self.rules.checker_digest
+            or self.suite_digest != fingerprint(self.suite)
+            or self.rules_digest != fingerprint(self.rules)
+            or self.max_runs != 2 * self.rules.repeats * len(self.suite.cases)
+            or any(case.expected.topic not in self.topics for case in self.suite.cases)
+        ):
+            raise ValueError("Inconsistent evaluation contract")
+        if self.critical is not MISSING:
+            if self.outcomes is MISSING:
+                raise ValueError("Unexpected critical pairs")
+            check_critical(self.outcomes, self.critical)
+        return self
 
 
 class EvaluationCommand(WireRecord):
@@ -163,6 +201,13 @@ class EvaluationCommand(WireRecord):
             fields.add("acknowledge_uncertainty")
         if self.action == "propose":
             fields.update(("candidate_id", "suite", "rules"))
+            if (
+                self.rules
+                and self.suite
+                and self.rules.check != "review.exact.v1"
+                and any(case.expected.topic not in TOPICS for case in self.suite.cases)
+            ):
+                raise ValueError("Unknown support topic")
         else:
             fields.update(("plan_id", "plan_digest"))
         if self.action in ("release", "reject"):
@@ -273,6 +318,12 @@ class EvaluationReport(WireRecord):
     def bound_pairs(self) -> Self:
         cases = self.plan.suite.cases
         planned = len(cases) * self.plan.rules.repeats
+        digest = fingerprint(self.plan)
+        if not self.history or any(
+            entry.plan_id != self.plan.id or entry.plan_digest != digest
+            for entry in self.history
+        ):
+            raise ValueError("Unbound evaluation history")
         if (
             len(self.pairs) != planned
             or self.scores.planned != planned
@@ -291,7 +342,10 @@ class EvaluationReport(WireRecord):
             ):
                 if observation.output is None:
                     continue
-                if isinstance(observation.output, QuotedClassification) != quoted:
+                if (
+                    isinstance(observation.output, QuotedClassification) != quoted
+                    or observation.output.topic not in self.plan.topics
+                ):
                     raise ValueError("Incompatible evaluation output")
                 evidence = observation.evidence
                 if quoted and (
@@ -301,6 +355,11 @@ class EvaluationReport(WireRecord):
                     or evidence.proof.execution_contract != target.contract_digest
                 ):
                     raise ValueError("Unbound evaluation evidence")
+                passed = observation.output.topic == case.expected.topic and (
+                    evidence is MISSING or evidence.matched
+                )
+                if (observation.outcome == "pass") != passed:
+                    raise ValueError("Inconsistent evaluation result")
         return self
 
 

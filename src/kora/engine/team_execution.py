@@ -62,6 +62,7 @@ class TeamExecution:
     recorded_supervisor: Callable[[object], bool] | None = None
     recorded_profile: str | None = None
     recorded_prompts: frozenset[str] = frozenset()
+    recorded_topic: Callable[[str, tuple[str, ...]], bool] | None = None
     recorded_claim: Callable[[AsyncConnection, str], Awaitable[bool]] | None = None
     docker_image_digest: str | None = None
     local_team: bool = False

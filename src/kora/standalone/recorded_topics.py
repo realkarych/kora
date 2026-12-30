@@ -39,7 +39,7 @@ class RecordedTopics:
     installation: FirstAgentInstallation
     registration: WorkerRegistration
     clock: Clock
-    replies: tuple[tuple[str, Classification], ...]
+    replies: tuple[tuple[str, Classification | QuotedClassification], ...]
     registry: Path
 
     def __post_init__(self) -> None:
@@ -70,6 +70,10 @@ class RecordedTopics:
         self, installation: FirstAgentInstallation, registration: WorkerRegistration
     ) -> bool:
         return self.installation == installation and self.registration == registration
+
+    def accepts_topic(self, key: str, topics: tuple[str, ...]) -> bool:
+        reply = dict(self.replies).get(key)
+        return isinstance(reply, Classification) and reply.topic in topics
 
     async def run(
         self,

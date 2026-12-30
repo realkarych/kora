@@ -412,6 +412,9 @@ class TeamService:
             recorded_prompts=frozenset(key for key, _ in supervisor.replies)
             if type(supervisor) is RecordedTopics
             else frozenset(),
+            recorded_topic=supervisor.accepts_topic
+            if type(supervisor) is RecordedTopics
+            else None,
             recorded_claim=permits_recorded if recorded else None,
         )
         database, clock, ids = self.database, self.clock, self.identifiers

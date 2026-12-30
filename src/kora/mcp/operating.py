@@ -489,8 +489,8 @@ class OperatingTools:
                     description=(
                         "Submit a staging action. Authorization and labels require "
                         "explicit human decisions. For label, pass key, item, the "
-                        "current revision and label with topic billing, delivery or "
-                        "other. Reuse the same key on retry."
+                        "current revision and label with topic chosen from the blind "
+                        "queue's outcomes. Reuse the same key on retry."
                     )
                     + OPTIONAL_ROUTE,
                     input_schema=ExperimentActionArguments.model_json_schema(),

@@ -428,13 +428,13 @@ class EvaluationRoutes:
                     ):
                         raise Conflict()
                     expected = plan.baseline
-                    checked, _ = await target(
+                    checked, _, contract = await target(
                         writer,
                         env,
                         GraphResourceScope(namespace, graph, expected.version[3:]),
                         "active",
                     )
-                    if checked != expected:
+                    if checked != expected or not contract.matches(plan):
                         raise Conflict()
                     await GraphAccounts().require_for_skip(
                         writer, namespace, graph, lock=True
