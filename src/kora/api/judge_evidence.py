@@ -1,11 +1,19 @@
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from kora.api.review_checks import Fixture, check, fixture
-from kora.api.review_contract import review_source
+from kora.api.review_checks import Checked, Fixture, check, fixture
+from kora.api.review_contract import Legacy, review_source
 from kora.api.review_history import events
 from kora.api.review_judge import ci_excerpt
-from kora.engine.judge import Fact, FactRef, ReviewAccess, RunEvidence, Source
+from kora.engine.judge import (
+    Fact,
+    FactRef,
+    JudgeRequest,
+    ReviewAccess,
+    Rubric,
+    RunEvidence,
+    Source,
+)
 from kora.engine.judge_dispatch import ReviewInput
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.judge import JudgePreflight, JudgeRun
@@ -53,29 +61,49 @@ async def _recording(access: "Access") -> tuple[Fixture, RunResult | None, str |
 
 
 async def sources_available(access: "Access", operation: JudgePreflight) -> bool:
-    sample, result, _ = await _recording(access)
+    sample, result, event_id = await _recording(access)
     if result is None:
         return False
-    sources: set[Source] = {"event", "check"}
-    if sample.ci and ci_excerpt(sample.ci.log, result.output.get("quote")):
-        sources.add("log")
-    if sample.checkout is not None:
-        sources.add("diff")
-    return set(operation.definition.rubric.criterion.required_sources) <= sources
+    rule = sample.review or (Legacy.CI if sample.ci else Legacy.CHECKOUT)
+    rubric = operation.definition.rubric
+    for expected in rule.outcomes:
+        checked = check(sample, expected, result)
+        if checked.check == "pass":
+            current = _review_input(access, rubric, sample, result, event_id, checked)
+            request = current.prepare(rubric)
+            if request == "unavailable":
+                raise JudgeUnavailable
+            return isinstance(request, JudgeRequest)
+    return False
 
 
 async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
     sample, result, event_id = await _recording(access)
+    checked = check(
+        sample, operation.expected, result, failed=access.selected.status == "failed"
+    )
+    return _review_input(
+        access, operation.definition.rubric, sample, result, event_id, checked
+    )
+
+
+def _review_input(
+    access: "Access",
+    rubric: Rubric,
+    sample: Fixture,
+    result: RunResult | None,
+    event_id: str | None,
+    checked: Checked,
+) -> ReviewInput:
     ns, item = access.namespace, access.selected
     run = "run_" + item.id
-    checked = check(sample, operation.expected, result, failed=item.status == "failed")
     facts: list[Fact] = []
     owned: tuple[str, ...] = ()
     if result and event_id:
         owned = (result.attempt_id,)
 
         def add(source: Source, text: str, digest: str, line: int = 1) -> None:
-            if source in operation.definition.rubric.criterion.required_sources:
+            if source in rubric.criterion.required_sources:
                 facts.append(
                     Fact(
                         confirmed=True,

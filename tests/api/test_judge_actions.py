@@ -12,12 +12,13 @@ from kora.api.application import create_application
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.judge_worker import JudgeInstallation
+from kora.api.review_checks import CHECKOUT_INPUT
 from kora.api.run_result_route import RunResultRoute
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
-from kora.db.tables import graph, namespace, run, run_review
+from kora.db.tables import graph, namespace, run, run_inputs, run_review
 from kora.engine.agent_node_config import JudgePolicy, WorkerProfile, preflight_agent
 from kora.engine.judge import Citation, Label, Verdict
 from kora.engine.judge_calibration import LABELS
@@ -730,17 +731,19 @@ async def test_custom_rule_limits_configurable_judge_evidence(
             trust_env=False,
         ) as http,
     ):
-        [identity] = await record(
+        invalid, identity = await record(
             client,
             storage_dir,
             "parcel_router",
             ROUTING.replace("lane: str", "lane: str\n    note: str"),
             {
                 "route": ROUTE.replace(
-                    b'{"lane":', b'{"note": "private-canary", "lane":'
+                    b'{"lane": "customs" if country == "FR" else "hold"}',
+                    b'{"note": "private-canary", '
+                    b'"lane": "other" if country == "FR" else "customs"}',
                 )
             },
-            ({"country": "FR"},),
+            ({"country": "FR"}, {"country": "BE"}),
         )
         path = PATH.format(run=identity)
         case = curate(await http.post(path, json=DRAFT), "customs")
@@ -756,6 +759,9 @@ async def test_custom_rule_limits_configurable_judge_evidence(
             "--json",
         ]
 
+        unknown = await http.post(
+            PATH.format(run=invalid), json=shipping("judge_preflight")
+        )
         preview = await http.post(path, json=command("judge_preflight"))
         result = await http.post(path, json=command(expected="customs"))
         ready = await http.post(path, json=shipping("judge_preflight"))
@@ -772,6 +778,9 @@ async def test_custom_rule_limits_configurable_judge_evidence(
         )
         replay = await http.post(path, json=body)
 
+    assert unknown.json()["judge"]["status"] == "insufficient_evidence", unknown.text
+    assert "other" not in unknown.text
+    assert "private-canary" not in unknown.text
     assert result.json()["judge"]["check"] == "pass", result.text
     assert result.json()["judge"]["status"] == "insufficient_evidence"
     assert preview.json()["judge"]["status"] == "insufficient_evidence", preview.text
@@ -818,3 +827,93 @@ async def test_non_allowlisted_literal_never_reaches_either_judge(
     assert not provider.calls
     assert not peer.calls
     assert "private-canary" not in assessment.text + result.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "quote", "sources", "ready"),
+    [
+        ("other", "Upload cancelled", ("log",), False),
+        ("get_upstream_log", "fabricated", ("check",), False),
+        ("get_upstream_log", "fabricated", ("event",), False),
+        ("get_upstream_log", "private-canary", ("log", "event"), False),
+        ("get_upstream_log", "private-canary", ("check", "event"), True),
+        ("inspect_test", "Upload cancelled", ("check", "log", "event"), True),
+        ("inspect_test", "Upload cancelled", ("rework",), False),
+    ],
+)
+async def test_ci_preflight_requires_a_possible_pass_and_all_requested_sources(
+    database: Database,
+    api_capture: Capture,
+    action: str,
+    quote: str,
+    sources: tuple[str, ...],
+    ready: bool,
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    saved.records[identity].output.update({"next_action": action, "quote": quote})
+    peer = Peer()
+    policy = POLICY.model_copy(update={"sources": sources})
+    app = application(saved, api_capture, AuthorityClock(), peer, policy)
+    body = command("judge_preflight")
+    criterion = child(body, "operation", "definition", "rubric", "criterion")
+    criterion["required_sources"] = list(sources)
+    criterion["impact"] = "advisory"
+
+    async with client_for(app) as client:
+        response = await client.post(
+            PATH.format(run=identity), json=body, headers=HEADERS
+        )
+
+    assert response.json()["judge"]["status"] == (
+        "ready" if ready else "insufficient_evidence"
+    ), response.text
+    assert "private-canary" not in response.text
+    assert peer.inventories == int(ready)
+    assert not peer.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "seconds", "ready"),
+    [
+        ("sleep", 4, False),
+        ("wait_for_update", 3, False),
+        ("wait_for_update", 4, True),
+        ("other", 4, False),
+    ],
+)
+async def test_checkout_preflight_requires_a_checked_edit(
+    database: Database, api_capture: Capture, action: str, seconds: int, ready: bool
+) -> None:
+    saved = await recorded(database)
+    async with database.transaction() as writer:
+        await writer.execute(update(graph).values(name="flaky_test"))
+        await writer.execute(
+            update(run_inputs).values(params=canonical_bytes(CHECKOUT_INPUT))
+        )
+    identity = saved.request.cases[0].baseline_run_id
+    output = saved.records[identity].output
+    output.clear()
+    output.update(
+        {"file": "tests/test_checkout.py", "action": action, "seconds": seconds}
+    )
+    peer = Peer()
+    policy = POLICY.model_copy(update={"sources": ("diff",)})
+    app = application(saved, api_capture, AuthorityClock(), peer, policy)
+    body = command("judge_preflight")
+    criterion = child(body, "operation", "definition", "rubric", "criterion")
+    criterion["required_sources"] = ["diff"]
+
+    async with client_for(app) as client:
+        response = await client.post(
+            PATH.format(run=identity), json=body, headers=HEADERS
+        )
+
+    assert response.json()["judge"]["status"] == (
+        "ready" if ready else "insufficient_evidence"
+    ), response.text
+    assert "tests/test_checkout.py" not in response.text
+    assert peer.inventories == int(ready)
+    assert not peer.calls
