@@ -99,6 +99,22 @@ async def test_sdk_metadata_does_not_download_patches() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cli_lists_size_change_marker_and_full_digest_for_each_patch() -> None:
+    api = PatchApi(
+        {**EMPTY, "items": [summary(b""), {**summary(), "attempt_id": OTHER}]}
+    )
+
+    async with KoraClient(ORIGIN, CREDENTIAL, asgi_app=api) as client:
+        listed = await client.list_run_patches("team", RUN)
+        empty, changed = format_patches(listed).splitlines()
+
+    assert empty.endswith(f"0 bytes  No changes  sha256={sha256(b'').hexdigest()}")
+    assert changed.endswith(
+        f"{len(DATA)} bytes  Changes  sha256={sha256(DATA).hexdigest()}"
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("attempt", "offset"),
     [
@@ -172,13 +188,17 @@ async def test_cli_saves_verified_bytes_privately(tmp_path: Path, data: bytes) -
     output = tmp_path / "private-name.patch"
     offsets = range(0, max(1, len(data)), PAGE)
     api = PatchApi(*(page(offset, data) for offset in offsets))
+    marker = "Changes" if data else "No changes"
 
     async with KoraClient(ORIGIN, CREDENTIAL, asgi_app=api) as client:
         result = await download_patch(client, "team", RUN, ATTEMPT, output)
+        receipt = format_patches(result)
 
     assert result.model_dump(mode="json") == summary(data)
-    assert ("No changes" in format_patches(result)) is (not data)
-    assert "private" not in format_patches(result)
+    assert receipt == (
+        f"Saved {len(data)} bytes  {marker}  sha256={sha256(data).hexdigest()}"
+    )
+    assert "private" not in receipt
     assert output.read_bytes() == data
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     assert list(tmp_path.iterdir()) == [output]
@@ -348,7 +368,7 @@ async def call(tools: OperatingTools, **options: object) -> types.CallToolResult
     return await tools.call_tool(
         context(),
         types.CallToolRequestParams(
-            name="list_run_patches", arguments={**TARGET, **options}
+            name="kora_patches", arguments={**TARGET, **options}
         ),
     )
 
@@ -369,7 +389,7 @@ async def test_operating_tool_returns_only_explicit_pages(api_capture: Capture) 
         sdk = await client.list_run_patches("team", RUN, attempt_id=ATTEMPT, offset=0)
     diagnostics = api_capture.finish()
 
-    (tool,) = (tool for tool in listing.tools if tool.name == "list_run_patches")
+    (tool,) = (tool for tool in listing.tools if tool.name == "kora_patches")
     assert tool.input_schema["additionalProperties"] is False
     assert set(tool.input_schema["properties"]) == {
         "namespace",

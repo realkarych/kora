@@ -32,17 +32,19 @@ FINISHED = CATALOG.register(
 )
 
 
+def _patch_details(item: PatchSummary) -> str:
+    changes = "No changes" if item.empty else "Changes"
+    return f"{item.size_bytes} bytes  {changes}  sha256={item.sha256}"
+
+
 def format_patches(result: SavedRunPatches | PatchSummary) -> str:
     if isinstance(result, PatchSummary):
-        if result.empty:
-            return "No changes. Saved an empty patch."
-        return f"Saved {result.size_bytes} bytes. SHA-256 {result.sha256}"
+        return f"Saved {_patch_details(result)}"
     lines: list[str] = []
     for item in result.response.items:
-        size = "No changes" if item.empty else f"{item.size_bytes} bytes"
         lines.append(
             f"{item.attempt_id}  {safe_text(item.node_path)}  {item.availability}  "
-            f"{size}  base={item.base_rev}  sha256={item.sha256}"
+            f"base={item.base_rev}  {_patch_details(item)}"
         )
     return "\n".join(lines) if lines else "No patches."
 
