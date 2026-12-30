@@ -138,7 +138,15 @@ docker compose --env-file .env logs --tail 30 serve-team worker
 
 Проверьте, что `GET /healthz` прошёл успешно и в журнале сервера есть `engine.worker.registered`. Воркер должен продолжить опрос сервера. Если он завершился с кодом `78`, проверьте адрес и CA, совпадение идентификаторов, права на каталог состояния и отсутствие посторонних учётных данных. Локальному воркеру не нужны сокет Docker и флаг `--docker-config`.
 
-При запуске без Compose задайте серверу `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID` и `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID`. Передайте воркеру те же значения в соответствующих переменных `KORA_WORKER_*`. Укажите в `KORA_URL` доступный воркеру HTTPS-адрес с именем из сертификата, при необходимости задайте `KORA_CA_BUNDLE` и запустите `kora worker --runtime local` с сервисным токеном в `KORA_WORKER_TOKEN`. С OIDC выделите на сервере отдельный порт через `--worker-port`.
+При запуске без Compose задайте одинаковые значения в каждой паре переменных на сервере и воркере.
+
+| Переменная воркера | Переменная сервера |
+| --- | --- |
+| `KORA_WORKER_ID` | `KORA_TEAM_WORKER_ID` |
+| `KORA_WORKER_INCARNATION_ID` | `KORA_TEAM_WORKER_INCARNATION_ID` |
+| `KORA_WORKER_EXECUTION_DOMAIN_ID` | `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` |
+
+Укажите в `KORA_URL` доступный воркеру HTTPS-адрес с именем из сертификата, при необходимости задайте `KORA_CA_BUNDLE` и запустите `kora worker --runtime local` с сервисным токеном в `KORA_WORKER_TOKEN`. С OIDC выделите на сервере отдельный порт через `--worker-port`.
 
 ### Шаг 4 Добавление коллег и включение аккаунтов графов
 

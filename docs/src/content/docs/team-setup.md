@@ -138,7 +138,15 @@ docker compose --env-file .env logs --tail 30 serve-team worker
 
 Check that `GET /healthz` succeeds and the server logs `engine.worker.registered`. The worker should stay up polling for work. If it exits with code `78`, check the worker URL and CA, matching IDs, private state directory and credential isolation. The local runtime requires no Docker socket or `--docker-config`.
 
-Outside Compose, set `KORA_TEAM_WORKER_ID`, `KORA_TEAM_WORKER_INCARNATION_ID` and `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` on the server. Match them with the corresponding `KORA_WORKER_*` values on the worker. Set `KORA_URL` to the reachable worker HTTPS endpoint using a hostname on the certificate, supply `KORA_CA_BUNDLE` for a private CA and run `kora worker --runtime local` with the service token in `KORA_WORKER_TOKEN`. With OIDC, configure a dedicated `--worker-port` on the server.
+Outside Compose, set each pair of variables to the same value on the server and the worker.
+
+| Worker variable | Server variable |
+| --- | --- |
+| `KORA_WORKER_ID` | `KORA_TEAM_WORKER_ID` |
+| `KORA_WORKER_INCARNATION_ID` | `KORA_TEAM_WORKER_INCARNATION_ID` |
+| `KORA_WORKER_EXECUTION_DOMAIN_ID` | `KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID` |
+
+Set `KORA_URL` to the reachable worker HTTPS endpoint using a hostname on the certificate, supply `KORA_CA_BUNDLE` for a private CA and run `kora worker --runtime local` with the service token in `KORA_WORKER_TOKEN`. With OIDC, configure a dedicated `--worker-port` on the server.
 
 ### Step 4 Add teammates and enable graph accounts
 
