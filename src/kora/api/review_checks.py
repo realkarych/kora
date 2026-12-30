@@ -107,12 +107,15 @@ async def fixture(
         except ValidationError:
             raise ReviewInputError(
                 ("graph", "params"),
-                "Review requires a ci_decision run with compatible CI inputs.",
+                "The CI check requires a job identifier and log text. "
+                "Declare Review on the graph to check other inputs.",
             ) from None
         return Fixture(rule.value, digest, observation)
     if params not in (CHECKOUT_INPUT, CHECKOUT_BOUNDARY_INPUT):
         raise ReviewInputError(
-            ("graph", "params"), "Review requires the recorded flaky_test inputs."
+            ("graph", "params"),
+            "The checkout check requires a recorded checkout case. "
+            "Declare Review on the graph to check other inputs.",
         )
     return Fixture(rule.value, digest, None, checkout=params)
 
@@ -150,14 +153,13 @@ def check(
                 ("operation", "expected"),
                 "Choose an outcome declared by the pinned review rule.",
             )
-    elif (sample.ci and expected not in Legacy.CI.outcomes) or (
-        not sample.ci and expected != "change"
-    ):
-        raise ReviewInputError(
-            ("operation", "expected"),
-            "Expected inspect_test, inspect_runner or get_upstream_log "
-            "for ci_decision, or change for flaky_test.",
-        )
+    else:
+        choices = Legacy.CI.outcomes if sample.ci else Legacy.CHECKOUT.outcomes
+        if expected not in choices:
+            raise ReviewInputError(
+                ("operation", "expected"),
+                f"Set expected to {' or '.join(choices)} for this check.",
+            )
     if not plain and result is None:
         return Checked(
             "fail" if failed else "incomplete",
