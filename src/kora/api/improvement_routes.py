@@ -2,13 +2,14 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.api.review_contract import contract, review_source, review_task
+from kora.api.review_contract import read_contract, review_source
 from kora.api.review_history import Group, cause_groups, unpack
 from kora.api.review_matrix import Prepared, recordings
 from kora.db import run_reviews as store
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.protection import lock_protection_graph
 from kora.engine.eval_causes import GraphChangeEvidence
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_version_identity import (
     CheckedGraphVersionIdentity,
     GraphVersionIdentityLimits,
@@ -37,7 +38,10 @@ async def _graph(
     if row is None:
         raise ValueError("missing graph version")
     pin = GraphVersionPin(graph.graph_id, graph.version_id, source.contract_digest)
-    return read_graph_version_identity(row, pin, limits=LIMITS)
+    checked = read_graph_version_identity(row, pin, limits=LIMITS)
+    if object_at(checked.values.ir, ["graph"]).get("id") != graph.name:
+        raise ValueError("unexpected published graph identity")
+    return checked
 
 
 async def propose(
@@ -51,6 +55,8 @@ async def propose(
     if (
         request.plan_digest != prepared.preview.plan_digest
         or group.view.cause_id != request.cause_id
+        or group.checker is not None
+        and group.checker != prepared.preview.checker
         or not group.review.group.qualifies(request.min_tasks, request.severe_reason)
     ):
         raise ValueError("unconfirmed threshold or verification plan")
@@ -65,10 +71,12 @@ async def propose(
     ):
         raise ValueError("control repeats must be independent")
     edit = evidence.checked_edit()
+    if group.rule is None or edit not in group.view.allowed_changes:
+        raise ValueError("unsupported improvement")
     first = request.cases[0]
     before = await _graph(reader, ns, prepared.inputs[first.example.run_id].source)
     after = await _graph(reader, ns, prepared.inputs[first.candidate_run_id].source)
-    check_graph_edit(before, after, key.task_class, key.step, edit)
+    edit = check_graph_edit(before, after, group.rule, key.step, edit)
     proposal = Proposal(
         improvement_id=improvement_id(
             key.task_class, key.version_id, key.step, key.reason
@@ -185,8 +193,8 @@ async def guard_review(
                 if row.document
             )
     records.sort(key=lambda row: (row.at, row.action == "reject"), reverse=True)
-    task = review_task(await contract(writer, ns, selected), selected.graph.name)
-    latest = cause_groups(task, records).get(entry.cause_id)
+    rule, graph = await read_contract(writer, ns, selected)
+    latest = cause_groups(selected.graph.name, records, rule, graph).get(entry.cause_id)
     if not latest or entry.run_id not in latest.view.runs:
         raise ValueError("cause changed")
     if entry.action in ("confirm", "reject"):

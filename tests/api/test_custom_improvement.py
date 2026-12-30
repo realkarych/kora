@@ -1,0 +1,292 @@
+from hashlib import sha256
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import insert, select, update
+
+from kora.api.graph_deployment import PreparedDeployment, prepare_graph_deployment
+from kora.api.graph_deployment_writer import PublishedGraphVersion
+from kora.conformance.capture import Capture
+from kora.db.connection import Database
+from kora.db.tables import (
+    attempt,
+    graph,
+    graph_default,
+    graph_version,
+    node_instance,
+    run,
+    run_inputs,
+)
+from kora.engine.graph_command_manifests import GraphDeploymentSelectors
+from kora.graph import CompiledGraph, compile_graph
+from kora.ir.agent_secrets import UNENFORCED
+from kora.ir.deployment_checks import DeploymentSelection
+from kora.ir.json import parse_json_object
+from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.graphs import OpaqueObject
+from kora.models.run_review import ReviewReceipt
+from tests.api.deployment_cases import DEFAULT_POLICY, owned_evaluator, publish
+from tests.api.support import api_capture, client_for
+from tests.api.test_eval_compare import Saved
+from tests.api.test_improvement_routes import (
+    REVIEW_HEADERS,
+    add_reviewer,
+    proposal_commands,
+    remark,
+)
+from tests.api.test_run_review import HEADERS, PATH, recorded
+from tests.db.seed import START
+from tests.engine.approval_cost_support import cost_usage, coverage
+from tests.engine.graph_output_cases import child
+from tests.support.output_bindings import publication_binding
+from tests.support.parameter_bindings import parameter_binding
+
+__all__ = ["api_capture"]
+
+INSTRUCTION = "Route water damage to property even when the building is occupied."
+CLAIMS = """from pydantic import BaseModel
+from kora.graph import PARAMS, Harness, Input, Review, Runtime, graph, node
+
+class Claim(BaseModel):
+    damage: str
+
+class Routing(BaseModel):
+    desk: str
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Claim,
+    review=Review(task="TASK", step="assign", field="desk",
+        outcomes=["property", "vehicle", "hold"], refusals=["hold"], baseline="hold"))
+def claims_router():
+    desk = node.agent("assign", harness=Harness.CODEX, inputs=[Input("data", PARAMS)],
+        prompt='''Assign a claims desk.EXTRA''', output_schema=Routing)
+"""
+
+
+async def deploy(saved: Saved, path: Path, source: str) -> PublishedGraphVersion:
+    path.write_text(source)
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph), compiled
+    async with owned_evaluator() as evaluator:
+        deployment = await prepare_graph_deployment(
+            parse_json_object(compiled.document),
+            GraphDeploymentSelectors("default", "claims_router", "claims_router"),
+            DeploymentSelection("codex", UNENFORCED, personal=True),
+            DEFAULT_POLICY,
+            evaluator,
+            binding=publication_binding(),
+            parameter_binding=parameter_binding(),
+        )
+    assert isinstance(deployment, PreparedDeployment), deployment
+    return await publish(saved.database, deployment, saved.namespace, saved.owner)
+
+
+async def claims(
+    database: Database, path: Path, task: str, *, change_rule: bool = False
+) -> Saved:
+    saved = await recorded(database, 6)
+    await add_reviewer(saved)
+    source = CLAIMS.replace("TASK", task)
+    before = await deploy(saved, path, source.replace("EXTRA", ""))
+    if change_rule:
+        source = source.replace('baseline="hold"', 'baseline="vehicle"')
+    after = await deploy(saved, path, source.replace("EXTRA", "\n" + INSTRUCTION))
+    async with database.transaction() as writer:
+        identity = await writer.scalar(
+            select(graph.c.id).where(graph.c.name == "claims_router")
+        )
+        await writer.execute(
+            update(node_instance).values(node_path="assign", kind="agent")
+        )
+        await writer.execute(
+            update(attempt).values(
+                started_at=START,
+                execution_state="stopped",
+                usage_coverage=coverage().model_dump(mode="json"),
+            )
+        )
+        for index, pair in enumerate(saved.request.cases):
+            damage = ("water", "water", "fire", "fire", "flood", "roof")[index]
+            for name, version in (
+                (pair.baseline_run_id, before),
+                (pair.candidate_run_id, after),
+            ):
+                await writer.execute(
+                    update(run)
+                    .where(run.c.id == name[4:])
+                    .values(
+                        graph_id=identity, graph_version_id=version.graph_version_id
+                    )
+                )
+                await writer.execute(
+                    update(run_inputs)
+                    .where(run_inputs.c.run_id == name[4:])
+                    .values(params=canonical_bytes({"damage": damage}))
+                )
+                await cost_usage(writer, saved.records[name].attempt_id[4:])
+                wrong = index in (0, 1, 4) and version == before
+                saved.records[name] = saved.records[name].model_copy(
+                    update={
+                        "node_path": "assign",
+                        "graph_version_id": "gv_" + version.graph_version_id,
+                        "output": OpaqueObject(
+                            {"desk": "hold" if wrong else "property"}
+                        ),
+                    }
+                )
+    return saved
+
+
+async def pin_candidate(database: Database) -> None:
+    async with database.transaction() as writer:
+        identity = await writer.scalar(
+            select(graph.c.id).where(graph.c.name == "claims_router")
+        )
+        await writer.execute(
+            insert(graph_default).values(
+                graph_id=identity, number=2, created_at=START, updated_at=START
+            )
+        )
+
+
+async def assess(client: httpx.AsyncClient, run_id: str, task: str) -> None:
+    response = await client.post(
+        PATH.format(run=run_id),
+        json={
+            "key": "assess",
+            "operation": {"action": "assess", "task_id": task, "expected": "property"},
+        },
+        headers=HEADERS,
+    )
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task", ["insurance_claim", "ci_decision"])
+async def test_checked_prompt_change_for_a_published_rule(
+    database: Database, api_capture: Capture, tmp_path: Path, task: str
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", task)
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    async with client_for(saved.app(api_capture)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        proposal, benchmark, draft, view = await proposal_commands(
+            client, saved, "property"
+        )
+        stale = {
+            "key": "stale",
+            "operation": child(proposal, "operation") | {"plan_digest": "0" * 64},
+        }
+        handoff = {
+            "key": "short",
+            "operation": {
+                name: value
+                for name, value in child(draft, "operation").items()
+                if name != "proposal_key"
+            }
+            | {"action": "handoff"},
+        }
+
+        refused = await client.post(path, json=stale, headers=HEADERS)
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        shortcut = await client.post(path, json=handoff, headers=REVIEW_HEADERS)
+        own = await client.post(path, json=draft, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        await pin_candidate(database)
+        await assess(client, pairs[0].candidate_run_id, "renamed")
+        reused = await client.get(path, headers=HEADERS)
+        await assess(client, pairs[5].candidate_run_id, "fresh")
+        fresh = await client.get(path, headers=HEADERS)
+
+    (cause,) = view.causes
+    assert cause.reason == "wrong_action"
+    assert cause.task_class == task
+    assert cause.step == "assign"
+    assert [e.rule for e in cause.allowed_changes] == ["append_review_instruction"]
+    assert refused.status_code == shortcut.status_code == own.status_code == 422
+    assert proposed.status_code == 200, proposed.text
+    assert compared.status_code == 200, compared.text
+    assert reviewed.status_code == 200, reviewed.text
+    entry = ReviewReceipt.model_validate_json(reviewed.content).entry
+    assert entry
+    assert entry.graph_draft
+    change = entry.graph_draft.proposal
+    assert change.edit.value == sha256(INSTRUCTION.encode()).hexdigest()
+    assert change.baseline_ir_sha256 != change.candidate_ir_sha256
+    assert change.checker_sha256 == compared.json()["entry"]["comparison"]["checker"]
+    assert change.repeats == 2
+    assert reused.json()["causes"][0]["follow_up"]["status"] == "no_observations"
+    assert fresh.json()["causes"][0]["follow_up"]["status"] == "not_seen"
+    assert INSTRUCTION not in fresh.text + str(api_capture.finish())
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_graph_draft_rechecks_controls_and_candidate_identity(
+    database: Database, api_capture: Capture, tmp_path: Path
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", "insurance_claim")
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    control = saved.records[pairs[3].candidate_run_id]
+    async with client_for(saved.app(api_capture)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        proposal, benchmark, draft, _ = await proposal_commands(
+            client, saved, "property"
+        )
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+
+        control.output["desk"] = "vehicle"
+        regression = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        control.output["desk"] = "property"
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(graph_version)
+                .where(graph_version.c.id == control.graph_version_id[3:])
+                .values(ir_digest="0" * 64)
+            )
+        stale = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        history = await client.get(path, headers=HEADERS)
+
+    assert proposed.status_code == compared.status_code == 200
+    assert regression.status_code == 409
+    assert stale.status_code == 422
+    assert all(not entry["graph_draft"] for entry in history.json()["entries"])
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_remarks_cannot_bridge_different_rules_with_the_same_task(
+    database: Database, api_capture: Capture, tmp_path: Path
+) -> None:
+    saved = await claims(
+        database, tmp_path / "graph.py", "ci_decision", change_rule=True
+    )
+    pair = saved.request.cases[0]
+    path = PATH.format(run=pair.baseline_run_id)
+    first = remark(saved, 0, "T1")
+    second = remark(saved, 0, "fresh")
+    child(second, "operation")["attempt_id"] = saved.records[
+        pair.candidate_run_id
+    ].attempt_id
+    async with client_for(saved.app(api_capture)) as client:
+        await client.post(path, json=first, headers=HEADERS)
+        await pin_candidate(database)
+
+        recorded_again = await client.post(
+            PATH.format(run=pair.candidate_run_id), json=second, headers=HEADERS
+        )
+        history = await client.get(path, headers=HEADERS)
+
+    assert recorded_again.status_code == 200
+    (cause,) = history.json()["causes"]
+    assert cause["reason"] == "weak_quote"
+    assert cause["finding"]["refusal_reason"] == "no_bounded_change"
+    assert cause["allowed_changes"] == []
+    assert cause["follow_up"]["status"] == "no_observations"
+    assert not cause["follow_up"]["rollback_recommended"]

@@ -60,7 +60,7 @@ A group starts as a hypothesis. Confirmation binds its exact observations and re
 
 ### Bounded graph changes
 
-The [catalog](../src/kora/engine/improvement_proposals.py) defines each permitted edit. A reviewer chooses a kind from the cause. The server determines the exact operation and value.
+The [catalog](../src/kora/engine/improvement_proposals.py) selects edits from the verified review rule and cause. A reviewer chooses a kind from `allowed_changes`. Published graphs with the same built-in checker can use its edits under any graph name. An explicit review rule takes precedence even when the task is named `ci_decision` or `flaky_test`. Older recordings without encoded graph evidence retain their existing comparison and handoff behavior. A proposal requires both verified versions of the same graph.
 
 | Cause | Kind | Allowed graph change |
 | --- | --- | --- |
@@ -69,6 +69,11 @@ The [catalog](../src/kora/engine/improvement_proposals.py) defines each permitte
 | CI wrong action | `skill_revision` | Remove the existing legacy triage skill reference |
 | CI weak quote | `evaluator_rule_update` | Raise the graph's own minimum quote length from one to two characters |
 | Flaky test fixed delay | `schema_narrowing` | Restrict the action to `wait_for_update` |
+| Declared field rule, wrong action | `prompt_revision` | Append one literal instruction to the reviewed agent's prompt |
+
+For a [declared review rule](run-review.md#declare-a-review-rule), publish a separate candidate version with the original prompt followed by a line feed and one new instruction. Use a multiline string in the graph source. The added line must be printable, nonempty, at most 512 UTF-8 bytes and free of leading or trailing whitespace and template placeholders. It cannot repeat text already present in the prompt. Keep the same single agent, required output field, rule, model settings and execution contract. A command or a graph with several steps cannot use this edit.
+
+Choose `prompt_revision` explicitly in `propose`. The `append_review_instruction` entry in `allowed_changes` uses `candidate_instruction_sha256` as its value. The server reads the instruction from the pinned candidate and records the SHA-256 of the added line without the separating line feed in the proposal and draft. The review commands and receipts carry no prompt text for this edit. Inspect the instruction in the version source before independent review. The older `handoff` action cannot select this edit.
 
 The server reads both saved graph identities under a 256 KiB limit per encoded pair of graph and execution contract. It applies the edit to a private copy and compares the entire result with the candidate, allowing a new source digest. Schema changes also require reconstructed output contracts. Unrelated changes to permissions, workspace, tools, paths, runtime or execution policy fail. These rules cover single-agent graphs. The evaluator rule is local to the graph's output validation. The independent benchmark checker stays pinned throughout.
 
@@ -78,6 +83,6 @@ The API serializes decisions on the graph and checks confirmation again before r
 
 ### Follow-up after a pin
 
-Only fresh production tasks created since an explicit pin of a different active version count. Exclude the original tasks, recorded comparison runs and known control tasks. Match the task class, step and normalized cause. A recurrence outweighs unknown observations on the same task. Otherwise a missing result keeps that task incomplete, even alongside a negative check. A weak quote requires a supporting judge assessment to count as a checked negative. Unreviewed sessions provide no negative evidence.
+Only fresh production tasks created since an explicit pin of a different active version count. Exclude the original tasks, recorded comparison runs and known control tasks. Match the review rule, task class, step and normalized cause. A new field rule with different labels or a different baseline cannot supply follow-up evidence for the previous rule. A recurrence outweighs unknown observations on the same task. Otherwise a missing result keeps that task incomplete, even alongside a negative check. A weak quote requires a supporting judge assessment to count as a checked negative. Unreviewed sessions provide no negative evidence.
 
 A recurrence recommends returning to the previous version and reviewing explicitly pinned schedules. Both version IDs and the pin time accompany the result. No automatic rollback occurs. A finite sample cannot establish permanent elimination.

@@ -5,7 +5,14 @@ from hashlib import sha256
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.improvement_evidence import observations, signals
-from kora.api.review_contract import Legacy, contract, review_source, review_task
+from kora.api.review_contract import (
+    Contract,
+    Legacy,
+    contract,
+    read_contract,
+    review_source,
+    review_task,
+)
 from kora.api.run_cost_route import cost_tree
 from kora.api.run_event_route import DEBUG_KINDS, decode_run_event, event_debug_fields
 from kora.db import run_reviews as store
@@ -20,8 +27,9 @@ from kora.engine.eval_causes import (
     after_release,
     recurring_causes,
 )
-from kora.engine.improvement_proposals import allowed_edits
+from kora.engine.improvement_proposals import allowed_edits, editable_agent
 from kora.engine.run_analytics import RunJournal, analyze_history, timing
+from kora.ir.topology import Graph
 from kora.models.improvement import Finding
 from kora.models.run_events import RunEvent
 from kora.models.run_review import (
@@ -81,6 +89,7 @@ def unpack(row: store.SavedReview, item: store.ReviewSource) -> ReviewEntry:
 class Group:
     view: Cause
     review: CauseReview
+    rule: Contract | None
     checker: str | None
     sources: tuple[str, ...]
     verification_runs: frozenset[str]
@@ -93,7 +102,10 @@ def _cause_id(group: CauseGroup) -> str:
     ).hexdigest()
 
 
-def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
+def cause_groups(
+    name: str, entries: list[ReviewEntry], rule: Contract | None, graph: Graph | None
+) -> dict[str, Group]:
+    task = review_task(rule, name)
     evidence = {
         (signal.attempt_id, signal.evidence): entry
         for entry, signal in signals(entries)
@@ -110,7 +122,12 @@ def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
             None,
         )
         reason = group.key.reason
-        edits = allowed_edits(task, reason)
+        edits = (
+            allowed_edits(rule, group.key.step, reason)
+            if rule is not None
+            and (graph is None or editable_agent(graph, group.key.step))
+            else ()
+        )
         review = CauseReview(
             group,
             "confirmed"
@@ -132,7 +149,7 @@ def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
             else Finding(
                 owner="graph_owner",
                 refusal_reason="unsupported_task_class"
-                if task not in ("ci_decision", "flaky_test")
+                if rule is None
                 else "no_bounded_change",
             ),
             reason=reason,
@@ -162,6 +179,7 @@ def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
         groups[digest] = Group(
             view,
             review,
+            rule,
             next(iter(checkers), None),
             sources,
             frozenset(run for item in proposals for run in item.sources),
@@ -190,15 +208,13 @@ async def follow_up(
     deadlines: list[datetime] = []
     release = PinnedRelease(version_id="gv_" + sample.version, pinned_at=sample.pinned)
     observed: list[tuple[list[ReviewEntry], datetime]] = []
-    pinned_task: str | None = None
+    pinned_rule: Contract | None = None
     for identity, at in sample.runs:
         source = await review_source(reader, ns, identity)
         if not source.eligible(now):
             continue
-        if pinned_task is None:
-            pinned_task = review_task(
-                await contract(reader, ns, source), source.graph.name
-            )
+        if not observed:
+            pinned_rule = await contract(reader, ns, source)
         records = [
             unpack(saved, source)
             for saved in await store.entries(reader, identity, now)
@@ -211,7 +227,7 @@ async def follow_up(
         for records, at in observed:
             for entry, result in signals(records):
                 if (
-                    pinned_task != group.view.task_class
+                    pinned_rule != group.rule
                     or result.step != group.view.step
                     or (
                         isinstance(result, Assessment)
@@ -344,13 +360,12 @@ async def history(
                     )
                 )
     records.sort(key=lambda row: (row.at, row.action == "reject"), reverse=True)
-    rule = (
-        await contract(reader, ns, selected)
+    rule, graph = (
+        await read_contract(reader, ns, selected)
         if transcripts and selected.eligible(now)
-        else None
+        else (None, None)
     )
-    task = review_task(rule, selected.graph.name)
-    groups = cause_groups(task, records)
+    groups = cause_groups(selected.graph.name, records, rule, graph)
     deadlines = await follow_up(reader, ns, selected, now, groups)
     deadlines.extend(row.expires_at for row in records if row.expires_at)
     if transcripts and selected.eligible(now) and selected.expires_at:

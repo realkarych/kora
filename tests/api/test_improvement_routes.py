@@ -60,14 +60,20 @@ def remark(saved: Saved, index: int, task: str) -> JsonObject:
     }
 
 
-async def comparison(database: Database) -> Saved:
-    saved = await recorded(database, 6)
+async def add_reviewer(saved: Saved) -> None:
+    database = saved.database
     reviewer = await token(database, saved.namespace, REVIEWER, transcripts=True)
     async with database.transaction() as writer:
         await writer.execute(
             update(api_token).where(api_token.c.id == reviewer).values(owner="reviewer")
         )
         await writer.execute(update(api_token).values(approve=True))
+
+
+async def comparison(database: Database) -> Saved:
+    saved = await recorded(database, 6)
+    await add_reviewer(saved)
+    async with database.transaction() as writer:
         for number, document in enumerate(graphs(), start=1):
             version = prepare(document)
             await writer.execute(
@@ -114,7 +120,9 @@ async def comparison(database: Database) -> Saved:
     return saved
 
 
-async def cases(client: httpx.AsyncClient, saved: Saved) -> list[JsonValue]:
+async def cases(
+    client: httpx.AsyncClient, saved: Saved, expected: str = "get_upstream_log"
+) -> list[JsonValue]:
     result: list[JsonValue] = []
     for index, task in ((0, "T1"), (2, "control")):
         pair, extra = saved.request.cases[index : index + 2]
@@ -129,7 +137,7 @@ async def cases(client: httpx.AsyncClient, saved: Saved) -> list[JsonValue]:
                 "task_id": task,
                 "source": "failure" if index == 0 else "success",
                 "partition": "training",
-                "expected": "get_upstream_log",
+                "expected": expected,
                 "label_revision": 1,
                 "sanitization": "reviewed_clean",
                 "reviewer_id": "curator",
@@ -177,9 +185,16 @@ async def commands(
             json=remark(saved, 5, "T3"),
             headers=HEADERS,
         )
-    view = RunReview.model_validate_json(
-        (await client.get(path, headers=HEADERS)).content
-    )
+    return await proposal_commands(client, saved)
+
+
+async def proposal_commands(
+    client: httpx.AsyncClient, saved: Saved, expected: str = "get_upstream_log"
+) -> tuple[JsonObject, JsonObject, JsonObject, RunReview]:
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    response = await client.get(path, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    view = RunReview.model_validate_json(response.content)
     cause = view.causes[0].cause_id
     await client.post(
         path,
@@ -189,7 +204,7 @@ async def commands(
         },
         headers=HEADERS,
     )
-    suite = await cases(client, saved)
+    suite = await cases(client, saved, expected)
     preview = await client.post(
         path,
         json={"key": "preview", "operation": {"action": "preview", "cases": suite}},
