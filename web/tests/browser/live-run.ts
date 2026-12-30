@@ -56,8 +56,11 @@ async function sessionReadChecks() {
 
       assert(!(await page.locator('main').innerText()).includes(csrf))
       await page.unroute(endpoint)
+      const patches = endpoint === path + '/result'
+        ? page.waitForEvent('requestfinished', request => request.url() === path + '/patches') : undefined
       await page.route(endpoint, async route => {
         if (endpoint === latest) await account.waitFor()
+        if (patches) await patches
         await route.fulfill({ status: 401, headers, body: '{', contentType: 'application/json' })
       })
 

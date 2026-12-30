@@ -57,6 +57,9 @@ export async function journey(marker: string, check: (page: Page, diagnostics: D
         await route.fulfill({ path: join(assets, path) })
       } else if (path === '/api/v1/auth/current-session') {
         await route.fulfill({ json: account })
+      } else if (!personal && request.url() === origin + root + 'runs/' + saved.run_id + '/patches') {
+        assert.equal(request.method(), 'GET')
+        await route.fulfill({ json: { namespace: 'default', run_id: saved.run_id, items: [], chunk: null } })
       } else if (path === root + 'runs/' + saved.run_id + '/events') {
         await route.fulfill({ json: events(saved.run_id, false) })
       } else {

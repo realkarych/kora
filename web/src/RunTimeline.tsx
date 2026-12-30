@@ -10,6 +10,8 @@ import RunIdentity from './RunIdentity'
 import RunGraph from './RunGraph'
 import { topologyEnabled, useTopology } from './useTopology'
 import RunCost from './RunCost'
+import RunPatches from './RunPatches'
+import { useRunPatches } from './useRunPatches'
 import RunReview from './RunReview'
 import AttemptTrace from './AttemptTrace'
 import type { Detail } from './api/artifacts'
@@ -514,9 +516,32 @@ export default function RunTimeline({
   const compare = artifacts && canReadInputs && !!page
   const artifactScope = { ...scope, denyInputs: canReadInputs ? denyInputs : undefined,
     compareInputs: (item: Detail) => compare && <RunInputs scope={scope} page={page} compare={item} deny={denyInputs} /> }
+  function denyHistory(failure: Parameters<typeof historyFailure>[0]) {
+    stopPoll()
+    owned.current?.abort()
+    owned.current = null
+    navigation.clear()
+    setObservedEnd(undefined)
+    select(null)
+    requested.current = null
+    restore.current = 'history'
+    setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
+      message: 'Access to this run was denied. Check your namespace access in Your session.' })
+    refreshed()
+  }
+
+  const success = page?.items.find(event => event.attempt_id
+    && (event.kind === 'attempt.succeeded' || event.kind === 'node.succeeded'))?.attempt_id
+  const patches = useRunPatches(scope, inspectable && !unlisted
+    && !!(success || finished || historical || cursor), success ?? undefined, revision,
+    () => { denyHistory({ kind: 'denied', requestId: null }) })
+  const patchProps = { scope, result: patches.result, allowed: canReadInputs && !traceDenied,
+    deny: () => { denyTranscripts(); patches.refresh() } }
+
   function attemptTools(attempt: string, node: string | null) {
     if (!inspectable) return null
     return <>
+      <RunPatches {...patchProps} attempt={attempt} />
       {artifacts && <RunArtifacts key={attempt} {...artifactScope} attempt={attempt} node={node} />}
       {compare && <RunArtifacts key={JSON.stringify([attempt, page.graph, page.graph_version_id, page.graph_version_number])}
         {...scope} attempt={attempt} node={node}
@@ -535,19 +560,7 @@ export default function RunTimeline({
     key={selection?.attempt}
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
     {...scope}
-    denied={failure => {
-      stopPoll()
-      owned.current?.abort()
-      owned.current = null
-      navigation.clear()
-      setObservedEnd(undefined)
-      select(null)
-      requested.current = null
-      restore.current = 'history'
-      setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
-        message: 'Access to this run was denied. Check your namespace access in Your session.' })
-      refreshed()
-    }} />
+    denied={denyHistory} />
 
   function jump(target: 'Result' | 'Inputs' | 'Artifacts' | 'Version') {
     if (source) flushSync(close)
@@ -662,6 +675,7 @@ export default function RunTimeline({
       <div className="run-report">
         {page && !source && !origin && inspectable && !historical && !unlisted &&
           <RunReview slot={reviewSlot} key={namespace + run + page.graph_version_id + marker + access} {...scope} version={page.graph_version_id} visit={visit} />}
+        <RunPatches {...patchProps} />
         {page && keepSummary && <RunSummary mapped={!!topology.definition} key={page.graph_version_id} graphVersion={page.graph_version_id}
           historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
           revision={revision} busy={busy} syncResult={syncResult} usage={usage}
