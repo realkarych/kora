@@ -99,6 +99,8 @@ Expect `entry.assessment.check` to be `fail` with reason `wrong_action`. The run
 
 To test a correction, use a fresh receipt under the corrected version and retain a case that already worked. The [review workflow](https://github.com/realkarych/kora/blob/master/design/run-review.md) also supports recorded comparisons and isolated single-agent trials. Live trials send the reviewed inputs to a configured provider and require explicit spending approval. For a custom rule, the configurable judge can inspect a passing check and the success event. It receives no arbitrary input text. For a confirmed wrong action by a single agent, `prompt_revision` can propose one added instruction. An independent reviewer checks the replay before a local draft. Release remains a separate decision.
 
+For a proposal or draft, choose runs with at most 16 retained review entries each. A longer history could hide an earlier assessment. If a case exceeds this limit, choose another run and preview the plan again. After pinning the new version, use fresh runs for follow-up. Kora excludes comparison recordings identified in either version’s review sample.
+
 ## Five questions for the next review
 
 The last column summarizes the five capabilities added on `master` after v0.1.3. They are not in the v0.1.3 CLI release yet; live models and judges stay opt-in, and the dogfooding examples run offline without claiming live team savings.

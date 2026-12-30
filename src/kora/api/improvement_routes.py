@@ -22,7 +22,7 @@ from kora.engine.graph_version_identity import (
 from kora.engine.improvement_proposals import check_graph_edit, improvement_id
 from kora.models.improvement import GraphDraft, GraphPullRequest, Proposal, Propose
 from kora.models.run_result import RunResult
-from kora.models.run_review import Assessment, ReviewEntry
+from kora.models.run_review import Assessment, ReviewEntry, ReviewInputError
 
 LIMITS = GraphVersionIdentityLimits(262144, graph_version_read_hash_bytes(262144))
 
@@ -263,10 +263,18 @@ class ImprovementVerification:
                 for name in (recording.baseline_run_id, recording.candidate_run_id):
                     if index and name in group.view.runs:
                         raise ValueError("control repeats an affected run")
+                    source = self.prepared.inputs[name].source
                     entries = sampled.get(name)
                     if entries is None:
-                        source = self.prepared.inputs[name].source
                         entries = await _entries(writer, source, now)
+                    full = len(entries) == store.ENTRY_LIMIT
+                    if full and await store.history_truncated(writer, source.id, now):
+                        raise ReviewInputError(
+                            ("operation", "cases", index),
+                            "Verification requires complete review history. "
+                            "Choose recordings with at most "
+                            f"{store.ENTRY_LIMIT} retained entries.",
+                        )
                     _require_task(entries, pair.example.task_id)
                     if index == 0:
                         self.check_target(group, name, entries)

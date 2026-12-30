@@ -29,6 +29,7 @@ from kora.models.graphs import OpaqueObject
 from kora.models.run_review import ReviewReceipt
 from tests.api.deployment_cases import DEFAULT_POLICY, owned_evaluator, publish
 from tests.api.support import api_capture, client_for
+from tests.api.test_custom_run_review import curate
 from tests.api.test_eval_compare import Saved
 from tests.api.test_improvement_routes import (
     REVIEW_HEADERS,
@@ -36,7 +37,7 @@ from tests.api.test_improvement_routes import (
     proposal_commands,
     remark,
 )
-from tests.api.test_run_review import HEADERS, PATH, application, recorded
+from tests.api.test_run_review import DRAFT, HEADERS, PATH, application, recorded
 from tests.db.seed import START, Seeder
 from tests.engine.approval_cost_support import cost_usage, coverage
 from tests.engine.graph_output_cases import child
@@ -510,4 +511,118 @@ async def test_replay_rechecks_an_assessed_repeat_outside_the_sample(
     assert proposed.status_code == compared.status_code == 200
     assert reviewed.status_code == 422
     assert all(not row["graph_draft"] for row in history.json()["entries"])
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before_proposal", "before_draft", "at_limit"])
+async def test_remarks_cannot_hide_an_assessed_target_repeat(
+    database: Database, api_capture: Capture, tmp_path: Path, when: str
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", "insurance_claim")
+    clock = AuthorityClock()
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    repeat = pairs[1].candidate_run_id
+    repeat_path = PATH.format(run=repeat)
+    note = remark(saved, 1, "T1")
+    child(note, "operation")["attempt_id"] = saved.records[repeat].attempt_id
+    async with client_for(application(saved, api_capture, clock)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        proposal, benchmark, draft, _ = await proposal_commands(
+            client, saved, "property"
+        )
+        proposed = None
+        if when == "before_draft":
+            proposed = await client.post(path, json=proposal, headers=HEADERS)
+        await assess(
+            client, repeat, "T1", "property" if when == "at_limit" else "vehicle"
+        )
+        clock.moment += timedelta(seconds=1)
+        for index in range(15 if when == "at_limit" else 16):
+            added = await client.post(
+                repeat_path, json=note | {"key": f"note-{index}"}, headers=HEADERS
+            )
+            assert added.status_code == 200, added.text
+
+        if proposed is None:
+            proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        history = await client.get(repeat_path, headers=HEADERS)
+
+    assert len(history.json()["entries"]) == 16
+    assert compared.status_code == 200, compared.text
+    assert proposed.status_code == (422 if when == "before_proposal" else 200)
+    assert reviewed.status_code == (200 if when == "at_limit" else 422)
+    if when != "at_limit":
+        refusal = proposed if when == "before_proposal" else reviewed
+        [finding] = refusal.json()["error"]["details"]["errors"]
+        assert finding["path"] == ["operation", "cases", 0]
+        assert "16 retained entries" in finding["message"]
+        assert repeat not in refusal.text
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expected", ["property", "vehicle"])
+async def test_follow_up_excludes_matrix_sources_on_the_pinned_version(
+    database: Database, api_capture: Capture, tmp_path: Path, expected: str
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", "insurance_claim")
+    pairs = saved.request.cases
+    original = pairs[0].baseline_run_id
+    path = PATH.format(run=original)
+    anchor = pairs[0].candidate_run_id
+    recording = pairs[1].candidate_run_id
+    current = PATH.format(run=anchor)
+    async with client_for(saved.app(api_capture)) as client:
+        await assess(client, original, "T1")
+        await pin_candidate(database)
+        example = curate(
+            await client.post(current, json=DRAFT, headers=HEADERS), "property"
+        )
+        operation = {
+            "action": "matrix_preview",
+            "mode": "recorded",
+            "plain": True,
+            "cases": [example.model_dump(mode="json")],
+            "variants": [
+                {
+                    "variant_id": "current",
+                    "version_id": example.version_id,
+                    "recordings": [recording],
+                }
+            ],
+        }
+        preview = await client.post(
+            current, json={"key": "plan", "operation": operation}, headers=HEADERS
+        )
+        assert preview.status_code == 200, preview.text
+        matrix = await client.post(
+            current,
+            json={
+                "key": "compare",
+                "operation": {
+                    **operation,
+                    "action": "matrix_run",
+                    "accept_unknown_or_over": True,
+                    "plan_digest": preview.json()["entry"]["matrix"]["plan_digest"],
+                },
+            },
+            headers=HEADERS,
+        )
+        assert matrix.status_code == 200, matrix.text
+        assert recording in matrix.json()["entry"]["sources"]
+
+        await assess(client, recording, "relabelled", expected)
+        reused = await client.get(path, headers=HEADERS)
+        await assess(client, pairs[5].candidate_run_id, "fresh")
+        independent = await client.get(path, headers=HEADERS)
+
+    assert reused.json()["causes"][0]["follow_up"]["status"] == "no_observations"
+    effect = independent.json()["causes"][0]["follow_up"]
+    assert effect["status"] == "not_seen"
+    assert effect["checked"] == 1
     assert database.units_in_flight() == 0

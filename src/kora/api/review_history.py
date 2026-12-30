@@ -114,6 +114,15 @@ def _cause_id(group: CauseGroup) -> str:
     ).hexdigest()
 
 
+def _comparison_runs(entries: list[ReviewEntry]) -> set[str]:
+    return {
+        run
+        for entry in entries
+        if entry.action in ("benchmark", "matrix_run", "handoff")
+        for run in entry.sources
+    }
+
+
 def cause_groups(
     name: str, entries: list[ReviewEntry], rule: Contract | None, graph: Graph | None
 ) -> dict[str, Group]:
@@ -122,12 +131,7 @@ def cause_groups(
         (signal.attempt_id, signal.evidence): entry
         for entry, signal in signals(entries)
     }
-    compared = {
-        run
-        for entry in entries
-        if entry.action in ("benchmark", "matrix_run", "handoff")
-        for run in entry.sources
-    }
+    compared = _comparison_runs(entries)
     assessed = frozenset(row.run_id for row in entries if row.assessment)
     groups: dict[str, Group] = {}
     for group in recurring_causes(observations(task, entries), min_tasks=1):
@@ -228,6 +232,7 @@ async def follow_up(
     deadlines: list[datetime] = []
     release = PinnedRelease(version_id="gv_" + sample.version, pinned_at=sample.pinned)
     observed: list[tuple[list[ReviewEntry], datetime]] = []
+    compared: set[str] = set()
     pinned_rule: Contract | None = None
     for identity, at in sample.runs:
         source = await review_source(reader, ns, identity)
@@ -241,6 +246,7 @@ async def follow_up(
             if saved.document
         ]
         observed.append((records, at))
+        compared.update(_comparison_runs(records))
         deadlines.extend(row.expires_at for row in records if row.expires_at)
     for digest, group in groups.items():
         checks: list[FollowUp] = []
@@ -254,6 +260,7 @@ async def follow_up(
                         and group.checker is not None
                         and result.checker != group.checker
                     )
+                    or entry.run_id in compared
                     or entry.run_id in group.verification_runs
                     or result.task_id in group.control_tasks
                 ):
