@@ -5,6 +5,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 import unicodedata
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -557,12 +558,15 @@ def test_workspace_target_bounds_two_walks_and_ancestry_together(
     assert closed.value.errno == errno.EBADF
 
 
-def hdiutil(*args: str) -> bytes:
+def hdiutil(*args: str, deadline: float | None = None) -> bytes:
+    timeout = 30.0 if deadline is None else deadline - time.monotonic()
+    if timeout <= 0:
+        raise TimeoutError("APFS image cleanup deadline expired")
     result = subprocess.run(
         ("/usr/bin/hdiutil", *args),
         check=True,
         capture_output=True,
-        timeout=30,
+        timeout=timeout,
     )
     return result.stdout
 
@@ -580,8 +584,8 @@ class ApfsImages(BaseModel):
     images: tuple[ApfsImage, ...] = ()
 
 
-def attached_image(image: Path) -> ApfsImage | None:
-    payload: object = plistlib.loads(hdiutil("info", "-plist"))
+def attached_image(image: Path, *, deadline: float | None = None) -> ApfsImage | None:
+    payload: object = plistlib.loads(hdiutil("info", "-plist", deadline=deadline))
     inventory = ApfsImages.model_validate(payload)
     matches = tuple(
         item
@@ -647,6 +651,39 @@ def attach_apfs_volume(image: Path, mount: Path) -> None:
     )
 
 
+def detach_device(device: str, deadline: float) -> None:
+    hdiutil("detach", device, deadline=deadline)
+
+
+def detach_apfs_image(
+    image: Path, *, detach: Callable[[str, float], None] = detach_device
+) -> None:
+    live = attached_image(image)
+    if live is None:
+        return
+    original = image.lstat()
+    assert stat.S_ISREG(original.st_mode)
+    device = whole_image_device(live)
+    deadline = time.monotonic() + 30
+    try:
+        detach(device, deadline)
+    except subprocess.CalledProcessError as failure:
+        if failure.returncode != errno.EBUSY:
+            raise
+        current = attached_image(image, deadline=deadline)
+        if (
+            current is None
+            or current != live
+            or not os.path.samestat(original, image.lstat())
+            or whole_image_device(current) != device
+        ):
+            raise
+        detach(device, deadline)
+    for entity in live.entities:
+        if entity.mount_point is not None:
+            assert not os.path.ismount(entity.mount_point)
+
+
 @contextmanager
 def owned_apfs_image(parent: Path) -> Generator[tuple[Path, Path]]:
     image = parent / "target.dmg"
@@ -667,12 +704,7 @@ def owned_apfs_image(parent: Path) -> Generator[tuple[Path, Path]]:
         )
         yield image, mount
     finally:
-        live = attached_image(image)
-        if live is not None:
-            hdiutil("detach", whole_image_device(live))
-            for entity in live.entities:
-                if entity.mount_point is not None:
-                    assert not os.path.ismount(entity.mount_point)
+        detach_apfs_image(image)
         assert attached_image(image) is None
         assert not os.path.ismount(mount)
         image.unlink(missing_ok=True)
@@ -700,6 +732,58 @@ def native_spelling_workspace(parent: Path, disposable: bool) -> Generator[Path]
 
 
 if sys.platform == "darwin":
+
+    def test_expired_apfs_cleanup_cannot_start_another_command() -> None:
+        deadline = time.monotonic()
+
+        with pytest.raises(TimeoutError, match="APFS image cleanup deadline expired"):
+            hdiutil("info", "-plist", deadline=deadline)
+
+    def test_detach_busy_apfs_image_keeps_device_and_deadline(tmp_path: Path) -> None:
+        attempts: list[tuple[str, float]] = []
+
+        def transient(device: str, deadline: float) -> None:
+            attempts.append((device, deadline))
+            if len(attempts) == 1:
+                raise subprocess.CalledProcessError(errno.EBUSY, "hdiutil")
+            detach_device(device, deadline)
+
+        with owned_apfs_image(tmp_path.resolve()) as (image, mount):
+            attach_apfs_volume(image, mount)
+
+            detach_apfs_image(image, detach=transient)
+
+            assert len(attempts) == 2
+            assert attempts[0] == attempts[1]
+            assert attached_image(image) is None
+            assert not os.path.ismount(mount)
+        assert not image.exists()
+
+    @pytest.mark.parametrize(
+        ("code", "released", "count"),
+        [(errno.EBUSY, False, 2), (errno.EIO, False, 1), (errno.EBUSY, True, 1)],
+    )
+    def test_detach_apfs_image_surfaces_failure(
+        tmp_path: Path, code: int, released: bool, count: int
+    ) -> None:
+        attempts: list[str] = []
+
+        def refused(device: str, deadline: float) -> None:
+            attempts.append(device)
+            if released:
+                detach_device(device, deadline)
+            raise subprocess.CalledProcessError(code, "hdiutil")
+
+        with owned_apfs_image(tmp_path.resolve()) as (image, mount):
+            attach_apfs_volume(image, mount)
+
+            with pytest.raises(subprocess.CalledProcessError) as failure:
+                detach_apfs_image(image, detach=refused)
+
+            assert failure.value.returncode == code
+            assert len(attempts) == count
+            assert os.path.ismount(mount) is not released
+        assert not image.exists()
 
     @pytest.mark.parametrize("mounted", [False, True])
     def test_workspace_target_releases_whole_apfs_image_after_mount_refusal(

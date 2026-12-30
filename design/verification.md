@@ -552,6 +552,8 @@ The [local runtime partition](../tests/scaffold_evidence.py) assigns each launch
 
 On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
 
+The macOS [workspace spelling tests](../tests/plugins/runtime/local/test_workspace_target.py) own a disposable APFS image. If normal detach reports a busy device, cleanup checks the image file, attachment and whole device again before one more normal detach within the original 30 seconds. A changed identity, a second refusal or an expired deadline fails the test. Cleanup never forces an eject. It verifies that the image and mounts are gone before deleting the file.
+
 On macOS, keep the three installed Pi modules in separate launcher jobs.
 
 | Job | Tests |
