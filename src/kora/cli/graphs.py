@@ -65,8 +65,11 @@ from kora.client.transport import (
     StagedCandidate,
     TriggeredRun,
 )
+from kora.ir.agent_secrets import execution_nodes
 from kora.ir.deployment_checks import SECRETS_HINT
+from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
+from kora.ir.topology import AgentNode
 from kora.models.graphs import OpaqueObject
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.models.preflight import AccountStatus, ExecutorEvidence
@@ -331,7 +334,20 @@ def _deployment_notice(graph: str, deployed: DeployedGraphVersion, options: str)
     )
 
 
-def _preflight_summary(checked: GraphPreflight) -> str:
+def _requests_codex_mcp(ir: JsonObject) -> bool:
+    try:
+        document = GraphDocument.model_validate(ir)
+    except ValidationError:
+        return False
+    return any(
+        isinstance(node, AgentNode)
+        and node.config.harness == "codex"
+        and node.config.mcp is True
+        for _, node, _ in execution_nodes(document)
+    )
+
+
+def _preflight_summary(checked: GraphPreflight, ir: JsonObject) -> str:
     status = checked.response
     findings = status.installation
     accounts = {
@@ -357,6 +373,16 @@ def _preflight_summary(checked: GraphPreflight) -> str:
         f"Graph account  {accounts[status.account]}",
         f"Executor  {executors[status.executor]}",
     ]
+    if (
+        status.executor is ExecutorEvidence.PERSONAL_UNVERIFIED
+        and findings.valid
+        and _requests_codex_mcp(ir)
+    ):
+        lines.append(
+            "Codex MCP  Define each server in your Codex user config.toml. "
+            "Kora disables a server if any of its settings come from a project "
+            "or -c flags (sessionFlags). Check tool availability separately."
+        )
     for label, issues, omitted in (
         ("Error", findings.errors, findings.errors_omitted),
         ("Warning", findings.warnings, findings.warnings_omitted),
@@ -380,20 +406,23 @@ def preflight_command(
     path: Path,
     as_json: bool,
 ) -> None:
-    async def call() -> GraphPreflight:
+    async def call() -> tuple[GraphPreflight, JsonObject]:
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
         deployment = _deployment(path, diagnostics, as_json)
         async with settings.client(diagnostics) as client:
             with graph_diagnostics(deployment):
-                return await client.preflight(deployment.namespace, deployment.request)
+                checked = await client.preflight(
+                    deployment.namespace, deployment.request
+                )
+                return checked, deployment.request.ir
 
-    checked = report(
+    checked, _ = report(
         diagnostics,
         PREFLIGHT_FINISHED,
         call,
         as_json,
-        _preflight_summary,
-        lambda checked: checked.document,
+        lambda result: _preflight_summary(*result),
+        lambda result: result[0].document,
         api_hints={"API011": "Retry preflight with the same graph."},
     )
     if not checked.response.installation.valid:

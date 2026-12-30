@@ -579,6 +579,17 @@ async def _start_thread(
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         if kind in _NATIVE_ITEMS:
             return
+        if kind == "sleep" and profile is None:
+            identity = item.get("id")
+            duration = item.get("durationMs")
+            if (
+                not isinstance(identity, str)
+                or not identity
+                or type(duration) is not int
+                or not 0 <= duration < 2**64
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            return
         server, tool = item.get("server"), item.get("tool")
         if (
             kind != "mcpToolCall"
@@ -670,7 +681,7 @@ async def run_chatgpt_turn(
             params = fields(notice.params)
             item = fields(params.get("item"))
             if (
-                item.get("type") == "mcpToolCall"
+                item.get("type") in ("mcpToolCall", "sleep")
                 and params.get("threadId") != thread_id
             ):
                 raise ChatGPTRefused(ChatGPTFailure.TOOLS)

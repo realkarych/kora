@@ -118,10 +118,10 @@ mcp=True,
 - **Web.** Claude Code and Codex support native web search. All three clients can run network tools such as `curl`. Pi can also use a configured search server. This mode has no domain filter.
 - **MCP.** For Team, use the project permissions above. In Personal, add `"mcp": True` to the Python project mapping above, restart the service and set `mcp=True` in `node.agent(...)`. Review each server before enabling it. Shell commands can still call external programs when MCP is off.
   - Claude Code loads servers only from `~/.claude/mcp.json`. When a project allows MCP, Kora checks this file at startup for the primary Claude client and before each Claude step that requests MCP. Use a regular file you own with no other hard links. Both `0600` and `0644` work. Protect secrets with `0600`. See [`claude_mcp`](./troubleshoot.md) for startup failures.
-  - Codex uses its enabled user servers. Configure them in Codex. Kora requires no separate `mcp.json` for Codex.
+  - For Codex, keep all settings for an enabled server in your user `config.toml`. Codex must report `user` as the source of the server’s `command` or `url`. Kora disables the server for the run if **any** of its settings come from the project or a `-c` flag (`sessionFlags`), even if you override only `enabled`. Codex needs no separate `mcp.json`.
   - Pi uses your `~/.pi/agent/mcp.json` if present. Both `0600` and `0644` work. Check that it is a regular file you own and run `chmod 600 ~/.pi/agent/mcp.json` if needed.
 
-In Personal, `mcp=True` permits native MCP for a registered project. It takes a boolean, not a server list. Configure servers in the selected client. The `personal_unverified` preflight status means Kora did not check the worker. It does not confirm that a server or tool is available. Check the tool in that client before relying on it. Separately, [`kora mcp`](./integrations.md) lets external clients operate Kora.
+In Personal, `mcp=True` permits native MCP for a registered project. The field takes a boolean. Configure the server list in the selected client. The `personal_unverified` preflight status means Kora did not check the worker. A server can appear in a global list while its tools are unavailable in the agent’s session. Check that the session lists the tool and that a read returns the expected data. Separately, [`kora mcp`](./integrations.md) lets external clients operate Kora.
 
 ## Run and review
 

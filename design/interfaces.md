@@ -108,6 +108,8 @@ A completed assessment returns HTTP 200 and the digest of the submitted IR. Read
 - `operator` reports the caller's start permission. The graph account can be `enabled`, `unavailable`, `requires_publication` for a new team graph or `not_required` outside Team.
 - `executor` describes current evidence. A configured worker can be inactive, unavailable or registered only. A recorded worker proves only the recorded path. Personal execution remains unverified. No result attests to provider access, capacity or successful execution.
 
+For a supported Personal graph that requests Codex MCP, the text summary explains the [user configuration requirement](trust.md#trusted-personal-coding) and asks the operator to check tool availability separately. The CLI uses the submitted graph and the returned executor status. It does not inspect the operator's files, contact an MCP server or change the JSON report.
+
 The CLI prints the report in either output mode and exits 0 when `installation.valid` is true or 1 when it is false. The [client checks](../tests/api/test_preflight_clients.py) compare the HTTP, CLI and MCP reports and verify the returned IR digest. No version, default, run, permission or worker reservation changes. The service still authorizes publication and start independently, applies graph protection, checks actual inputs and rechecks execution eligibility.
 
 ### Publish a graph from Git
