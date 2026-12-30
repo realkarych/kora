@@ -10,6 +10,8 @@ These steps require a Git checkout of Kora under `$HOME/src/kora` for the check 
 
 [`deploy/team-server/docker-compose.yml`](https://github.com/realkarych/kora/blob/master/deploy/team-server/docker-compose.yml) starts `kora worker --runtime local` in its own container. The worker registers over verified HTTPS, polls for work and runs built-in transforms and `feedback_report`. Add a dedicated Claude Code, Codex or Pi installation for agent steps. A separate Docker runtime is optional.
 
+If you use [feedback reports](./nodes.md#fixed-feedback-report-command), upgrade the server first and then all local workers before adding new topics to the schema.
+
 ## Test Team locally with SQLite
 
 For a disposable loopback test without OIDC, create the [local IP certificate](./webhooks.md) first. Use two fresh shells without Kora or cloud credentials. In the first, create a new private directory outside Git. Leave the server running. The placeholder issuer initializes the test identity only.

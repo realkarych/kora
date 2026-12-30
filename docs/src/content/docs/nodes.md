@@ -204,6 +204,8 @@ Use one of four sets of input names. Each includes `Input("data", PARAMS)` and c
 
 In Kora 0.1.3, use only `billing` and `delivery` for grouping. On `master`, the [weekly report](./examples.md#weekly-report-with-customer-deduplication) can use up to 128 topic IDs declared in the pinned schema. Console shows up to 100 topics in a table. Open **Output JSON** for larger reports.
 
+When upgrading Team from 0.1.3, update the server first, then all local workers. Only then add new topics to the schema. If the schema declares `damage`, the server rejects an older worker’s request with HTTP 409 before the report starts, even when the batch contains only `billing`. The worker may exit. Update it and check the original run before retrying.
+
 Validation failures exit with fixed codes mapped to failure reasons without printing private message text.
 
 | Exit status | Reason | Meaning |
