@@ -77,7 +77,13 @@ class Arm:
         }
 
 
-def evaluate(directory: Path, stage: Stage, cutoff: datetime) -> dict[str, object]:
+def evaluate(
+    directory: Path,
+    stage: Stage,
+    cutoff: datetime,
+    *,
+    terminal_costs: Path | None = None,
+) -> dict[str, object]:
     arms: dict[str, Arm] = {}
     with rows(
         directory / "groups.csv", "group,setup_min,maintenance_min,budget_usd"
@@ -90,6 +96,9 @@ def evaluate(directory: Path, stage: Stage, cutoff: datetime) -> dict[str, objec
             arms[name] = Arm(group)
     require(len(arms) == 2, "expected both groups")
 
+    assigned: dict[str, datetime] = {}
+    inventory = directory / "runs.csv"
+    before = inventory.stat() if terminal_costs is not None else None
     usage = read_usage(directory)
     evidence = Evidence()
     seen: set[str] = set()
@@ -107,6 +116,8 @@ def evaluate(directory: Path, stage: Stage, cutoff: datetime) -> dict[str, objec
                 "invalid or mismatched task class",
             )
             register(task, seen, "task")
+            if arm == "kora":
+                assigned[task] = instant(row["assigned"])
             tasks[task] = arms[arm].record(
                 row, usage.pop(task, Usage()), evidence, cutoff
             )
@@ -122,6 +133,18 @@ def evaluate(directory: Path, stage: Stage, cutoff: datetime) -> dict[str, objec
         "expected complete pairs starting at 1",
     )
     require(set(classes.values()) == set(CLASSES), "include both task classes")
+    checked = 0
+    if terminal_costs is not None:
+        from examples.dogfooding.cost_audit import audit
+
+        checked = audit(directory, terminal_costs, assigned, cutoff)
+        after = inventory.stat()
+        require(
+            before is not None
+            and before.st_ino == after.st_ino
+            and before.st_ctime_ns == after.st_ctime_ns,
+            "runs.csv changed during audit",
+        )
     synthetic = (directory / "SYNTHETIC.md").exists()
     summaries = {name: arm.summary(pairs) for name, arm in arms.items()}
     warnings = concerns(arms["kora"].group, arms["usual"].group)
@@ -130,7 +153,9 @@ def evaluate(directory: Path, stage: Stage, cutoff: datetime) -> dict[str, objec
         "stage": stage,
         "as_of": cutoff.isoformat() + "Z",
         "pairs": pairs,
-        "benefit_blocked": synthetic
+        "kora_cost_exports_checked": checked,
+        "benefit_blocked": not checked
+        or synthetic
         or stage == "calibration"
         or bool(warnings)
         or any(summary["comparison_blocked"] for summary in summaries.values()),
@@ -145,10 +170,20 @@ def main() -> int:
     parser.add_argument("stage", choices=("calibration", "pilot"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("as_of")
+    parser.add_argument(
+        "--terminal-costs",
+        type=Path,
+        help="Check cost exports for runs independently confirmed to have finished.",
+    )
     args = parser.parse_args()
     try:
         with localcontext(prec=40):
-            result = evaluate(args.directory, args.stage, instant(args.as_of))
+            result = evaluate(
+                args.directory,
+                args.stage,
+                instant(args.as_of),
+                terminal_costs=args.terminal_costs,
+            )
     except Invalid as error:
         sys.stderr.write(f"Invalid ledger: {error}\n")
         return 2
