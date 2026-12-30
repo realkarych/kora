@@ -31,6 +31,74 @@ kora launchable-graphs ci_decision --namespace default --json
 
 Confirm the old ID and schema, then check the control again. On a conflict, missing previous version or mismatch, stop and consult the owner. Accepted runs keep their version. Check schedules and explicit pins separately.
 
+## Check a warehouse decision without a model
+
+Use a Personal service and CLI built from the same `master` revision after v0.1.3. The example uses a built-in transform and makes no model calls. Choose a separate [test profile](./settings.md). Running the example publishes a version and selects it as the default for `warehouse_intake`.
+
+An inspector flagged receipt 42 for inspection. The warehouse system sent it straight to stock. Save this graph as `graph.py` in an empty directory. The graph copies the actual destination. You supply the independent expectation when reviewing the run.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import PARAMS, Copy, Input, Project, Review, Runtime, node
+
+
+class Receipt(BaseModel):
+    bin_code: Literal["stock", "inspect", "return"]
+
+
+class Routing(BaseModel):
+    destination: str
+
+
+@Graph(
+    namespace="default",
+    runtime=Runtime.LOCAL,
+    params=Receipt,
+    review=Review(
+        task="goods_in",
+        step="read_bin",
+        field="destination",
+        outcomes=["stock", "inspect", "return"],
+        refusals=[],
+        baseline="inspect",
+    ),
+)
+def warehouse_intake():
+    _destination = node.transform(
+        "read_bin",
+        inputs=[Input("receipt", PARAMS)],
+        op=Project([Copy("destination", "receipt.bin_code")]),
+        output_schema=Routing,
+    )
+```
+
+Record the warehouse decision.
+
+```sh
+kora run graph.py --param 'bin_code="stock"' --json
+```
+
+Copy `run_id` from the result into both commands below in place of `run_ID`. Check that `can_review` is true and the three `outcomes` match the graph. If they are absent, check your version, access and retained inputs before continuing.
+
+```sh
+kora eval review run_ID --namespace default --json
+```
+
+Submit the inspection requirement. The key identifies this assessment. Reuse it only for the same request.
+
+```sh
+printf '%s\n' '{"key":"intake-42-v1","operation":{"action":"assess","task_id":"receipt-42","expected":"inspect"}}' |
+  kora eval review run_ID --namespace default --action --json
+```
+
+Expect `entry.assessment.check` to be `fail` with reason `wrong_action`. The run succeeded because it copied `stock` correctly. The inspector required `inspect`. Changing the expectation to agree with the output would hide the error.
+
+To test a correction, use a fresh receipt under the corrected version and retain a case that already worked. The [review workflow](https://github.com/realkarych/kora/blob/master/design/run-review.md) also supports recorded comparisons and isolated single-agent trials. Live trials send the reviewed inputs to a configured provider and require explicit spending approval. For a custom rule, the configurable judge can inspect a passing check and the success event. It receives no arbitrary input text. For a confirmed wrong action by a single agent, `prompt_revision` can propose one added instruction. An independent reviewer checks the replay before a local draft. Release remains a separate decision.
+
 ## Five questions for the next review
 
 The last column summarizes the five capabilities added on `master` after v0.1.3. They are not in the v0.1.3 CLI release yet; live models and judges stay opt-in, and the dogfooding examples run offline without claiming live team savings.

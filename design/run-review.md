@@ -17,6 +17,8 @@ Every command requires Operator and transcript access. Use a stable, non-sensiti
 
 Only finished production recordings with a known, live retention snapshot qualify. Drafting, assessment and comparison require complete saved inputs within 16 KiB per recording. The API checks the persisted trigger, version and evaluation or experiment links. It excludes reruns, trial versions and unrecognized origins. Every source must belong to the authorized namespace. Derived records expire with the earliest applicable transcript or artifact deadline across all sources. See [storage](data.md#ordering-and-migration).
 
+If an earlier recording places a claim before its queue entry, the review returns `API003` with a `run_id` finding about event order. Ask the operator to inspect events for that version. Review never reorders observations by timestamp or changes stored evidence to produce a timing estimate.
+
 ## Declare a review rule
 
 Use `Review` from `kora.graph` on a local graph with a structured result. Pick one top-level agent or command and a required string field of its output. The field can belong to an intermediate step. For example, an order router can review the shipping decision even if the final step returns a receipt.

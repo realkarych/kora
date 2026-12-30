@@ -31,6 +31,74 @@ kora launchable-graphs ci_decision --namespace default --json
 
 Сверьте прежний ID и схему, повторите контрольную проверку. При конфликте, отсутствии прошлой версии или расхождении остановитесь и обратитесь к владельцу. Принятые запуски сохраняют свою версию. Отдельно проверьте расписания и явные привязки.
 
+## Проверка решения склада без модели
+
+Используйте сервис Personal и CLI, собранные из одной ревизии `master` после v0.1.3. Встроенное преобразование не вызывает модель. Выберите отдельный [тестовый профиль](./settings.md). Команда опубликует версию `warehouse_intake` и сделает её версией по умолчанию.
+
+Инспектор отправил партию 42 на проверку. По данным склада она сразу попала в запас. Сохраните граф в пустом каталоге как `graph.py`. Граф копирует фактическое назначение партии. При оценке запуска вы укажете, куда она должна была попасть по решению инспектора.
+
+```python
+from typing import Literal
+
+from pydantic import BaseModel
+
+from kora import Graph
+from kora.graph import PARAMS, Copy, Input, Project, Review, Runtime, node
+
+
+class Receipt(BaseModel):
+    bin_code: Literal["stock", "inspect", "return"]
+
+
+class Routing(BaseModel):
+    destination: str
+
+
+@Graph(
+    namespace="default",
+    runtime=Runtime.LOCAL,
+    params=Receipt,
+    review=Review(
+        task="goods_in",
+        step="read_bin",
+        field="destination",
+        outcomes=["stock", "inspect", "return"],
+        refusals=[],
+        baseline="inspect",
+    ),
+)
+def warehouse_intake():
+    _destination = node.transform(
+        "read_bin",
+        inputs=[Input("receipt", PARAMS)],
+        op=Project([Copy("destination", "receipt.bin_code")]),
+        output_schema=Routing,
+    )
+```
+
+Запишите решение склада.
+
+```sh
+kora run graph.py --param 'bin_code="stock"' --json
+```
+
+В обеих командах ниже подставьте `run_id` из результата вместо `run_ID`. Убедитесь, что `can_review` равно `true` и все три значения `outcomes` совпадают с графом. Если их нет, проверьте версию, права и сохранность входных данных.
+
+```sh
+kora eval review run_ID --namespace default --json
+```
+
+Укажите требование инспектора. Ключ относится к этой оценке. Повторно используйте его только для того же запроса.
+
+```sh
+printf '%s\n' '{"key":"intake-42-v1","operation":{"action":"assess","task_id":"receipt-42","expected":"inspect"}}' |
+  kora eval review run_ID --namespace default --action --json
+```
+
+Ожидайте `fail` в `entry.assessment.check` и причину `wrong_action`. Запуск завершился успешно, потому что граф верно скопировал `stock`. Инспектор требовал `inspect`. Если подогнать ожидание под фактический ответ, ошибка останется незамеченной.
+
+После исправления проверьте новую партию на новой версии и сохраните контрольный пример, который уже проходил проверку. [Процесс оценки](https://github.com/realkarych/kora/blob/master/design/run-review.md) также поддерживает сравнение записей и изолированные испытания с одним агентом. Живые испытания отправляют проверенные входы настроенному провайдеру и требуют явного подтверждения расходов. Для своего правила настраиваемому судье можно передать факт пройденной проверки и событие успеха. Произвольный текст входа ему не передаётся. При подтверждённой ошибке единственного агента `prompt_revision` позволяет предложить одну дополнительную инструкцию. Независимый рецензент проверяет повторы перед созданием локального черновика. Решение о выпуске принимают отдельно.
+
 ## Пять вопросов к следующему ревью
 
 В последнем столбце — пять возможностей, которые уже добавлены в `master` после v0.1.3. В релиз CLI v0.1.3 они ещё не вошли; живые модели и судьи остаются opt-in, а примеры dogfooding проверяются офлайн и не доказывают экономию команды.

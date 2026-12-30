@@ -265,7 +265,12 @@ def _worker_route_application(
             )
         case "worker_claims":
             poll = WorkerClaimPoll(
-                database, runtimes, clock, limits, profile.uncertainty
+                database,
+                runtimes,
+                clock,
+                limits,
+                profile.uncertainty,
+                identifiers=identifiers,
             )
             claims = WorkerClaimsRoute(poll)
             return lambda: create_application(

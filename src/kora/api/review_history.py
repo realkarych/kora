@@ -29,7 +29,12 @@ from kora.engine.eval_causes import (
     recurring_causes,
 )
 from kora.engine.improvement_proposals import allowed_edits, editable_agent
-from kora.engine.run_analytics import RunJournal, analyze_history, timing
+from kora.engine.run_analytics import (
+    JournalOrderError,
+    RunJournal,
+    analyze_history,
+    timing,
+)
 from kora.ir.topology import Graph
 from kora.models.improvement import Finding
 from kora.models.run_events import RunEvent
@@ -334,9 +339,16 @@ async def history(
             for row in await store.entries(reader, identity, now):
                 if row.document:
                     records.append(unpack(row, item))
-    analyzed = analyze_history(
-        version, journals, allowed_run_ids=frozenset(j.run_id for j in journals)
-    )
+    try:
+        analyzed = analyze_history(
+            version, journals, allowed_run_ids=frozenset(j.run_id for j in journals)
+        )
+    except JournalOrderError:
+        raise ReviewInputError(
+            ("run_id",),
+            "Review timing is unavailable because saved events are out of order. "
+            "Inspect the run history for this version with the operator.",
+        ) from None
     current = analyzed.runs[run]
     total = timing(current.steps.values())
     intervals: list[Interval] = []

@@ -14,6 +14,7 @@ from kora.api.worker_history_route import WorkerHistoryRoute
 from kora.cel_eval.thread import Evaluator
 from kora.conformance.capture import Capture, captured
 from kora.db.connection import Database
+from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import api_token, inbound_event, run
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import TransitionLocks
@@ -60,6 +61,7 @@ def poller(
         clock,
         limits,
         UNCERTAINTY,
+        identifiers=IdentifierGenerator(clock.now),
     )
 
 

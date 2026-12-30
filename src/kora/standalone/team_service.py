@@ -425,6 +425,7 @@ class TeamService:
                 clock,
                 limits,
                 self.profile.uncertainty,
+                identifiers=ids,
                 team=execution,
             ),
             AgentExecution(database, clock, ids, limits, self.records, team=execution),

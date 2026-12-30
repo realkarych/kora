@@ -13,6 +13,7 @@ from kora.cel_eval.thread import Evaluator
 from kora.db.claim_source_values import ClaimSourcesRejected, prepare_claim_sources
 from kora.db.connection import POSTGRESQL_WAL_SETTINGS_QUERY, Database, Dialect
 from kora.db.grant_history_v1 import ACK_FIELDS, TIP_FIELDS
+from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import (
     attempt,
     attempt_claim_read_admission,
@@ -170,12 +171,14 @@ class NativeClaimTransactions:
 def configured_poller(
     database: Database, default: timedelta, *, limits: ClaimPollLimits = POLL_LIMITS
 ) -> WorkerClaimPoll:
+    clock = AuthorityClock()
     return WorkerClaimPoll(
         database,
         {"local": replace(CAPABILITIES, default_stall_after=default)},
-        AuthorityClock(),
+        clock,
         limits,
         UNCERTAINTY,
+        identifiers=IdentifierGenerator(clock.now),
     )
 
 

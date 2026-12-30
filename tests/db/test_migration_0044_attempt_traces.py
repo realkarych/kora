@@ -363,6 +363,7 @@ async def recorded_turn(pilot: Pilot) -> str:
             service.clock,
             service.profile.limits,
             service.profile.uncertainty,
+            identifiers=service.identifiers,
             team=team,
         )
 

@@ -280,14 +280,15 @@ def worker_lifecycle_app(
     clock = SystemClock()
     runtimes = {"local": LocalRuntimeConfiguration(state_root=None).capabilities()}
     arguments = database, runtimes, clock, profile.limits, profile.uncertainty
+    identifiers = IdentifierGenerator(clock.now)
     poller: WorkerClaimPoll
     if recovery:
-        held_recovery = HeldWorkerRecovery(*arguments)
+        held_recovery = HeldWorkerRecovery(*arguments, identifiers=identifiers)
         held_recovery.release = release
         held_recovery.native_sigterm = native_sigterm
         poller = held_recovery
     else:
-        poller = WorkerClaimPoll(*arguments)
+        poller = WorkerClaimPoll(*arguments, identifiers=identifiers)
     application = create_application(
         StaticTokenAuthenticator({}, database),
         diagnostics,
@@ -298,7 +299,7 @@ def worker_lifecycle_app(
         ),
         worker_claims=WorkerClaimsRoute(poller),
         admission_initialization=AdmissionInitialization(
-            database, clock, IdentifierGenerator(clock.now).new
+            database, clock, identifiers.new
         ),
         single_claim=True,
     )

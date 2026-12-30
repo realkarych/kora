@@ -294,11 +294,15 @@ def _one(events: Iterable[JournalEvent], *kinds: str) -> JournalEvent | None:
     return matches[0] if matches else None
 
 
+class JournalOrderError(ValueError):
+    pass
+
+
 def _span(first: JournalEvent | None, last: JournalEvent | None) -> Interval | None:
     if first is None or last is None:
         return None
     if first.id >= last.id or first.at > last.at:
-        raise ValueError("inverted journal interval")
+        raise JournalOrderError("inverted journal interval")
     return first.at, last.at
 
 

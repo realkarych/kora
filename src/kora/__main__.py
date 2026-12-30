@@ -1192,6 +1192,7 @@ def serve_sqlite_api(
         selection = deployment_selection(harness, capabilities)
 
     reads = StartReads()
+    identifiers = IdentifierGenerator(clock.now)
 
     def application(database: "Database") -> ApiExchange:
         provider = load_provider(
@@ -1201,7 +1202,6 @@ def serve_sqlite_api(
             "Callable[[JsonObject, Database], StaticTokenAuthenticator]",
             provider.implementation,
         )
-        identifiers = IdentifierGenerator(clock.now)
         deployment = (
             None
             if preparer is None or selection is None
@@ -1220,6 +1220,7 @@ def serve_sqlite_api(
                     clock,
                     worker.limits,
                     worker.uncertainty,
+                    identifiers=identifiers,
                 )
             )
             initialization = AdmissionInitialization(database, clock, identifiers.new)
@@ -1250,7 +1251,7 @@ def serve_sqlite_api(
             database,
             worker.limits,
             clock.now,
-            IdentifierGenerator(clock.now),
+            identifiers,
             selection,
             capabilities,
         )
