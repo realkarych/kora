@@ -30,6 +30,18 @@ await test('only a bounded, unique vocabulary and blind fields reach the labelin
   assert(!queue({ ...blind, items: [{ ...row, source: { ...row.source, output: 'hold' } }] }))
 })
 
+await test('the previous two-field queue accepts no extra evidence or malformed choices', () => {
+  const previous = { instructions: 'Choose a support topic.', items: [] }
+
+  const original = queue(previous)
+  const leaked = queue({ ...previous, answer: 'billing' })
+  const broken = queue({ ...previous, outcomes: null })
+
+  assert(original)
+  assert(!leaked)
+  assert(!broken)
+})
+
 await test('series freeze distinct critical mistakes in their own vocabulary and retain the billing safeguard', () => {
   const legacy = { ...series, critical: 'billing_as_other' }
   const custom = { ...series, outcomes, critical }

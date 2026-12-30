@@ -5,7 +5,7 @@ import { stagingRoot } from './evaluations'
 import { allowedBrowserOrigin, hasExactKeys, instant, isRecord, prefixedId, readResponse, runBudget } from './runEvents'
 
 type Source = { item: string; source: { message: string }; revision: number; deadline: string }
-export type Queue = { instructions: string; outcomes: string[]; items: Source[] }
+export type Queue = { instructions: string; outcomes?: string[]; items: Source[] }
 type Interval = [number, number] | null
 type Arm = {
   assigned: number; correct: number; incorrect: number; unknown: number; labeled: number
@@ -28,8 +28,11 @@ export type Intake = {
 }
 
 export function queue(value: unknown): value is Queue {
-  return isRecord(value) && hasExactKeys(value, ['instructions', 'outcomes', 'items'])
-    && validOutcomes(value.outcomes) && typeof value.instructions === 'string'
+  if (!isRecord(value)) return false
+  const validChoices = 'outcomes' in value
+    ? hasExactKeys(value, ['instructions', 'outcomes', 'items']) && validOutcomes(value.outcomes)
+    : hasExactKeys(value, ['instructions', 'items'])
+  return validChoices && typeof value.instructions === 'string'
     && value.instructions.length <= 512 && Array.isArray(value.items) && value.items.length <= 48
     && value.items.every((row: unknown) => isRecord(row) && hasExactKeys(row, ['item', 'source', 'revision', 'deadline'])
       && prefixedId(row.item) && instant(row.deadline)

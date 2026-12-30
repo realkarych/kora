@@ -463,7 +463,7 @@ async def history(
         entries=tuple(entry for entry in records if entry.run_id == run),
         causes=tuple(group.view for group in groups.values()),
         can_review=available is not None,
-        checker=checker,
+        checker=checker if available != selected.graph.name else MISSING,
         outcomes=available.outcomes
         if available and available != selected.graph.name
         else (),

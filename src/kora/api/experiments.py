@@ -213,7 +213,7 @@ class ExperimentRoutes:
                     instructions=INSTRUCTIONS
                     if series.outcomes is MISSING
                     else REVIEW_INSTRUCTIONS,
-                    outcomes=series.topics,
+                    outcomes=series.outcomes,
                 )
             else:
                 view = authority.viewer and authority.transcripts

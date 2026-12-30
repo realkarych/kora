@@ -129,6 +129,7 @@ function IntakePanel({ view, submit }: { view: Intake; submit: Submit }) {
 
 function Labels({ view, submit }: { view: Queue; submit: Submit }) {
   const prefix = useId()
+  const choices = view.outcomes ?? supportTopics
   return <>
     <p>{view.instructions}</p>
     <p className="eval-reasons">Earlier evaluations may bias your judgment. Choose a topic from the first message alone before reading evaluation results.</p>
@@ -136,14 +137,14 @@ function Labels({ view, submit }: { view: Queue; submit: Submit }) {
     {view.items.map(item => <form key={item.item + String(item.revision)} className="eval-example" aria-labelledby={prefix + item.item} onSubmit={event => {
       event.preventDefault()
       const topic = new FormData(event.currentTarget).get('topic')
-      if (typeof topic !== 'string' || !view.outcomes.includes(topic)) return
+      if (typeof topic !== 'string' || !choices.includes(topic)) return
       submit({ action: 'label', item: item.item, revision: item.revision, label: { topic } })
     }}>
       <strong id={prefix + item.item}>Item <code>{item.item}</code></strong>
       <p className="eval-message"><bdi>{item.source.message}</bdi></p>
       <label>Topic<select required name="topic" defaultValue="" aria-describedby={prefix + item.item}>
         <option value="">Choose a topic</option>
-        {view.outcomes.map(value => <option key={value} value={value}>{value}</option>)}
+        {choices.map(value => <option key={value} value={value}>{value}</option>)}
       </select></label>
       <div className="eval-line"><button type="submit" className="primary" aria-describedby={prefix + item.item}>{item.revision ? 'Correct label' : 'Save label'}</button>
         <span>Due {time(item.deadline)}</span></div>

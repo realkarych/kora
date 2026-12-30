@@ -210,7 +210,7 @@ class ExperimentReport(WireRecord):
 
 class BlindQueue(WireRecord):
     instructions: StrictStr
-    outcomes: Outcomes
+    outcomes: Outcomes | MISSING = MISSING
     items: tuple[BlindItem, ...] = Field(repr=False, max_length=MAX_TICKETS)
 
 

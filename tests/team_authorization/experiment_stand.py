@@ -139,8 +139,7 @@ async def label(
     browser.cookies.clear()
 
     assert denied.status_code == 403
-    assert set(queue.json()) == {"instructions", "outcomes", "items"}
-    assert data.outcomes == ("billing", "delivery", "other")
+    assert set(queue.json()) == {"instructions", "items"}
     assert all(
         set(card) == {"item", "revision", "source", "deadline"}
         for card in queue.json()["items"]
