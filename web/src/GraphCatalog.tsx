@@ -331,7 +331,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
       {view.access === 'denied' && <p role="status">You need Operator access to start a run.</p>}
       {view.access === 'unavailable' && <p role="status">Starts are unavailable on this installation.</p>}
       {view.experiments && !locked &&
-        <Experiments key={view.details.graph_version_id} graph={view.details.graph} namespace={namespace}
+        <Experiments key={'experiments-' + view.details.graph_version_id} graph={view.details.graph} namespace={namespace}
           marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
       <div className="graph-inputs">
         <div>
@@ -362,7 +362,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
         </aside>
       </div>
       {document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
-        && <EvaluationPanel experiments={!!view.experiments} key={view.details.graph_version_id} graph={view.details.graph}
+        && <EvaluationPanel experiments={!!view.experiments} key={'evaluations-' + view.details.graph_version_id} graph={view.details.graph}
           namespace={namespace} version={view.details.graph_version_id}
           marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
     </>}

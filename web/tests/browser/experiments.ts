@@ -105,6 +105,9 @@ export async function experimentChecks(output: string) {
     await intake.press('Enter')
     const message = dialog.getByLabel('First message')
     await message.waitFor()
+    assert.equal(await page.locator('dialog.experiment-dialog[open]').count(), 1)
+    assert.equal(await page.getByRole('button', { name: 'Experiments', exact: true, includeHidden: true }).count(), 1)
+    assert.equal(await page.getByRole('button', { name: 'Blind labels', exact: true, includeHidden: true }).count(), 1)
     await page.setViewportSize({ width: 320, height: 568 })
     await page.evaluate(async () => { await document.fonts.ready })
     for (const colorScheme of ['light', 'dark'] as const) {
