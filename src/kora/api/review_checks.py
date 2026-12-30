@@ -70,17 +70,10 @@ class Fixture:
         return sha256((name + ".plain.v1").encode()).hexdigest()
 
 
-async def fixture(
-    reader: AsyncConnection, ns: str, item: ReviewSource, rule: Contract | None = None
-) -> Fixture:
+async def fixture_inputs(
+    reader: AsyncConnection, ns: str, item: ReviewSource
+) -> tuple[JsonObject, str]:
     graph = item.graph
-    if rule is None:
-        rule = await contract(reader, ns, item)
-    if rule is None:
-        raise ReviewInputError(
-            ("graph",),
-            "Declare a review rule for this graph. Check can_review first.",
-        )
     data = await read_params_preview(
         reader,
         RunInputBinding(ns, graph.graph_id, graph.version_id, item.id),
@@ -92,7 +85,20 @@ async def fixture(
             ("graph", "params"), "Review requires available run inputs within 16 KiB."
         )
     params = decode_run_input_value(data, max_bytes=16384)
-    digest = sha256(data).hexdigest()
+    return params, sha256(data).hexdigest()
+
+
+async def fixture(
+    reader: AsyncConnection, ns: str, item: ReviewSource, rule: Contract | None = None
+) -> Fixture:
+    if rule is None:
+        rule = await contract(reader, ns, item)
+    if rule is None:
+        raise ReviewInputError(
+            ("graph",),
+            "Declare a review rule for this graph. Check can_review first.",
+        )
+    params, digest = await fixture_inputs(reader, ns, item)
     if isinstance(rule, ReviewRule):
         return Fixture(rule.task, digest, None, rule, params=params)
     if rule is Legacy.CI:

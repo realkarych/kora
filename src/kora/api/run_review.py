@@ -18,7 +18,12 @@ from kora.api.console_routes import ConsoleRoutes
 from kora.api.errors import deployment_validation_error
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.improvement_evidence import record_remark
-from kora.api.improvement_routes import graph_draft, guard_review, propose
+from kora.api.improvement_routes import (
+    ImprovementVerification,
+    graph_draft,
+    guard_review,
+    propose,
+)
 from kora.api.judge_actions import JudgeReview
 from kora.api.judge_worker import JudgeInstallation
 from kora.api.live_benchmark import Observation, PreparedMatrix, observe, prepare_matrix
@@ -218,7 +223,11 @@ class Action:
         )
 
     async def store_entry(
-        self, entry: ReviewEntry, *, previous: ReviewEntry | None = None
+        self,
+        entry: ReviewEntry,
+        *,
+        previous: ReviewEntry | None = None,
+        verification: ImprovementVerification | None = None,
     ) -> None:
         access = self.access
         await access.current()
@@ -229,7 +238,12 @@ class Action:
                 raise Refused(Code.NOT_FOUND)
             if previous is None:
                 await guard_review(
-                    writer, access.namespace, access.selected, access.now, entry
+                    writer,
+                    access.namespace,
+                    access.selected,
+                    access.now,
+                    entry,
+                    verification,
                 )
                 await store.reserve(
                     writer,
@@ -339,7 +353,7 @@ class Action:
         prepared: Prepared,
         *,
         target_reason: str | None = None,
-    ) -> tuple[ReviewEntry, tuple[Trial, ...]]:
+    ) -> tuple[ReviewEntry, tuple[Trial, ...], ImprovementVerification | None]:
         access = self.access
         preview = prepared.preview
         current = ReviewEntry.model_validate(
@@ -352,9 +366,13 @@ class Action:
         )
         if isinstance(operation, Matrix):
             if operation.action == "preview":
-                return ReviewEntry.model_validate(
-                    {**self.entry.model_dump(), "comparison": preview}
-                ), ()
+                return (
+                    ReviewEntry.model_validate(
+                        {**self.entry.model_dump(), "comparison": preview}
+                    ),
+                    (),
+                    None,
+                )
             if operation.plan_digest != preview.plan_digest or (
                 preview.budget in ("unknown", "over")
                 and not operation.accept_unknown_or_over
@@ -362,18 +380,24 @@ class Action:
                 raise Refused()
             await self.store_entry(current)
         rows: tuple[Trial, ...] = ()
+        verification = None
         for pair in operation.cases:
             for repeat, recording in enumerate(recordings(pair), start=1):
                 await access.current()
                 before = prepared.inputs[recording.baseline_run_id]
                 after = prepared.inputs[recording.candidate_run_id]
                 expected = pair.example.expected
+                baseline = await access.read_result(before.source, before.sample)
+                if target_reason and recording.baseline_run_id == self.entry.run_id:
+                    verification = ImprovementVerification.from_result(
+                        prepared, baseline
+                    )
                 answers = (
                     check(before.sample, expected, None, plain=True),
                     check(
                         before.sample,
                         expected,
-                        await access.read_result(before.source, before.sample),
+                        baseline,
                         failed=before.source.status == "failed",
                     ),
                     check(
@@ -398,17 +422,19 @@ class Action:
                 if isinstance(operation, Matrix):
                     await self.store_entry(updated, previous=current)
                 current = updated
-        return current, rows
+        return current, rows, verification
 
     async def decision(
         self, operation: Decide | Handoff | Propose | GraphDraft
     ) -> ReviewEntry:
         access = self.access
         handoff = None
+        proposed = None
+        verification = None
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
-            _, groups = await history(
+            view, groups = await history(
                 reader,
                 access.namespace,
                 access.selected,
@@ -446,6 +472,7 @@ class Action:
                 items.extend(record.source for record in prepared.inputs.values())
                 base = self.include(tuple(dict.fromkeys(items))).entry
                 if isinstance(operation, Propose):
+                    proposed = prepared
                     proposal, _ = await propose(
                         reader, access.namespace, group, prepared, operation
                     )
@@ -502,16 +529,24 @@ class Action:
                         }
                     )
                     handoff = (prepared, benchmark.comparison, evidence)
+        if proposed is not None:
+            before = proposed.inputs[self.entry.run_id]
+            result = (
+                await access.read_result(before.source, before.sample)
+                if any(row.assessment for row in view.entries)
+                else None
+            )
+            verification = ImprovementVerification.from_result(proposed, result)
         if handoff is not None and isinstance(operation, (Handoff, GraphDraft)):
             replay, original, proof = handoff
-            checked, rows = await self.benchmark(
+            checked, rows, verification = await self.benchmark(
                 operation, replay, target_reason=proof.observations[0].reason
             )
             if checked.comparison != original or not proof.ready_for_review(
                 compare(replay.plan, rows), "candidate"
             ):
                 raise Refused()
-        await self.store_entry(entry)
+        await self.store_entry(entry, verification=verification)
         return entry
 
     async def matrix(
@@ -764,7 +799,7 @@ class Action:
         elif isinstance(operation, Matrix):
             if prepared is None:
                 raise Refused()
-            result, _ = await self.include(
+            result, _, _ = await self.include(
                 tuple(row.source for row in prepared.inputs.values())
             ).benchmark(operation, prepared)
         else:

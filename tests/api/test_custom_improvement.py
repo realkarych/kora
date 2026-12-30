@@ -149,12 +149,19 @@ async def pin_candidate(database: Database) -> None:
         )
 
 
-async def assess(client: httpx.AsyncClient, run_id: str, task: str) -> None:
+async def assess(
+    client: httpx.AsyncClient,
+    run_id: str,
+    task: str,
+    expected: str = "property",
+    *,
+    key: str = "assess",
+) -> None:
     response = await client.post(
         PATH.format(run=run_id),
         json={
-            "key": "assess",
-            "operation": {"action": "assess", "task_id": task, "expected": "property"},
+            "key": key,
+            "operation": {"action": "assess", "task_id": task, "expected": expected},
         },
         headers=HEADERS,
     )
@@ -299,3 +306,76 @@ async def test_remarks_cannot_bridge_different_rules_with_the_same_task(
     assert cause["allowed_changes"] == []
     assert cause["follow_up"]["status"] == "no_observations"
     assert not cause["follow_up"]["rollback_recommended"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflicting", [False, True])
+async def test_proposal_cannot_relabel_a_confirmed_failure(
+    database: Database, api_capture: Capture, tmp_path: Path, conflicting: bool
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", "insurance_claim")
+    pairs = saved.request.cases
+    target = pairs[0].baseline_run_id
+    path = PATH.format(run=target)
+    async with client_for(saved.app(api_capture)) as client:
+        await assess(client, target, "T1", "vehicle")
+        if conflicting:
+            await assess(client, target, "T1", "property", key="second")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        proposal, benchmark, draft, view = await proposal_commands(
+            client, saved, "property"
+        )
+
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        history = await client.get(path, headers=HEADERS)
+
+    assert view.causes[0].reason == "wrong_action"
+    assert compared.status_code == 200
+    assert compared.json()["entry"]["comparison"]["cases"][0]["change"] == "fixed"
+    assert (proposed.status_code, reviewed.status_code) == (422, 422)
+    assert all(
+        not row["proposal"] and not row["graph_draft"]
+        for row in history.json()["entries"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reuse", ["task", "fixture", "candidate_repeat", "independent"]
+)
+async def test_controls_exclude_all_confirmed_tasks_and_inputs(
+    database: Database, api_capture: Capture, tmp_path: Path, reuse: str
+) -> None:
+    saved = await claims(database, tmp_path / "graph.py", "insurance_claim")
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    if reuse == "fixture":
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run_inputs)
+                .where(run_inputs.c.run_id == pairs[4].baseline_run_id[4:])
+                .values(params=canonical_bytes({"damage": "fire"}))
+            )
+    async with client_for(saved.app(api_capture)) as client:
+        await assess(client, pairs[0].baseline_run_id, "T1")
+        await assess(client, pairs[4].baseline_run_id, "T2")
+        if reuse == "task":
+            await assess(client, pairs[2].baseline_run_id, "T2")
+        if reuse == "candidate_repeat":
+            await assess(client, pairs[3].candidate_run_id, "T2")
+        if reuse == "independent":
+            await assess(client, pairs[2].baseline_run_id, "control")
+            await assess(client, pairs[3].candidate_run_id, "control")
+        proposal, benchmark, draft, _ = await proposal_commands(
+            client, saved, "property"
+        )
+
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    assert compared.status_code == 200
+    expected = 200 if reuse == "independent" else 422
+    assert (proposed.status_code, reviewed.status_code) == (expected, expected)
