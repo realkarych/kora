@@ -32,6 +32,26 @@ The [static parser](../src/kora/graph/constructors.py) checks constructor argume
 
 A `DSL016` size diagnostic gives the measured byte or token count and the limit. If you already use `BaseModel`, trim unused fields and move long descriptions out of the schema. Assign even a single `node.agent(...)` call to a local variable. For `DSL003` on a parameter binding, use a named port such as `inputs=[Input("tickets", PARAMS)]` or select a field as shown in [personal graphs](#compose-personal-graphs). For `DSL011`, compare your keyword spelling with the supported names in the diagnostic hint.
 
+### Declare outcomes and critical errors
+
+For a [recorded Team comparison](evals.md#paired-staging-evaluations), declare a `Review` on the graph and use the same ordered string choices in the `topic` field of the classifier's output. For example, a return decision can use `topic: Literal["accept", "deny", "escalate"]` and this rule.
+
+```python
+Review(
+    task="returns",
+    step="classify",
+    field="topic",
+    outcomes=["accept", "deny", "escalate"],
+    refusals=["escalate"],
+    baseline="escalate",
+    critical=[{"expected": "deny", "observed": "accept"}],
+)
+```
+
+Each critical error pairs the reviewer's expected label with a different observed answer. Give 1 to 32 distinct pairs from the declared outcomes to enable [blind labeling](experiments.md). If both `billing` and `other` are choices, include the error of answering `other` when the reviewer expects `billing`. Omit `critical` to compare the versions without opening a blind queue.
+
+Independently, `criterion="Does the request meet the return policy?"` gives the [optional judge](run-review.md#configurable-judge) a question. Use 1 to 512 printable characters with at least one non-space character. Keep sensitive information out of the question. Declaring it grants no access and never enables a judge. Both optional fields belong to the versioned rule. Omitting them preserves the original IR and rule digest.
+
 ### Rehearse a review offline
 
 After [installing Kora from a trusted checkout](../docs/src/content/docs/install.md#install-from-source), run this from the repository root. Use your installation path if you chose a different one.

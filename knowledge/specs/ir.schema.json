@@ -757,6 +757,27 @@
       "title": "Concurrency",
       "type": "object"
     },
+    "CriticalPair": {
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          "title": "Expected",
+          "type": "string"
+        },
+        "observed": {
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+          "title": "Observed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected",
+        "observed"
+      ],
+      "title": "CriticalPair",
+      "type": "object"
+    },
     "CronTrigger": {
       "additionalProperties": false,
       "patternProperties": {
@@ -1869,6 +1890,22 @@
         "baseline": {
           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
           "title": "Baseline",
+          "type": "string"
+        },
+        "critical": {
+          "items": {
+            "$ref": "#/$defs/CriticalPair"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Critical",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "criterion": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Criterion",
           "type": "string"
         }
       },
