@@ -216,7 +216,7 @@ class PendingHeadObserver:
                     and index < len(candidates)
                     and len(in_flight) < self.pool.capacity
                     and self.pool.available > 0
-                    and budget.remaining > 0
+                    and physical_calls + len(in_flight) < self.per_tick_budget
                 ):
                     task = asyncio.create_task(
                         self._check_one(candidates[index], budget)

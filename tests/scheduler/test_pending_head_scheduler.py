@@ -466,8 +466,9 @@ async def test_observer_cancels_in_flight_calls_and_releases_credits_on_stop(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [1, 2])
 async def test_observer_enforces_per_tick_budget_and_defers_remaining(
-    database: Database, tmp_path: Path, kora_capture: Capture
+    database: Database, tmp_path: Path, kora_capture: Capture, budget: int
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
@@ -477,27 +478,75 @@ async def test_observer_enforces_per_tick_budget_and_defers_remaining(
     await _add_bound_approval(database, case, ref, world.base, suffix="c")
     scripted = _ScriptedReader([world.base, world.base, world.base])
     pool = ObservationCreditPool(capacity=2)
+    checks = 0
+
+    def context() -> ProtocolContext:
+        nonlocal checks
+        checks += 1
+        return world.context()
+
     observer = PendingHeadObserver(
         database,
         scripted,
-        world.context,
+        context,
         case.clock.now,
         case.identifiers,
         pool=pool,
-        per_tick_budget=1,
+        per_tick_budget=budget,
     )
     sweep = PendingHeadSweep(page_size=10)
 
     async with database.read_transaction() as conn:
         page = await sweep.next_page(conn)
     batch = await observer.process_page(page, lambda: False)
-    assert batch.deferred is True
-    assert batch.physical_calls == 1
     sweep.rewind_to(batch.rewind_cursor, batch.rewind_ceiling)
     async with database.read_transaction() as conn:
         next_page = await sweep.next_page(conn)
 
-    assert len(next_page.candidates) == 2
+    assert len(page.candidates) == 3
+    assert batch.deferred is True
+    assert checks == scripted.calls == batch.physical_calls == budget
+    assert batch.rewind_cursor == page.candidates[budget - 1].approval_id
+    assert next_page.candidates == page.candidates[budget:]
+    assert pool.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_backoff_leaves_tick_budget_for_next_approval(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await open_case_approval(database, case, make_spec(case, world, repo=GONE_REPO))
+    ref = make_ref(world, world.base)
+    await _add_bound_approval(database, case, ref, world.base, suffix="b")
+    await _add_bound_approval(database, case, ref, world.base, suffix="c")
+    sweep = PendingHeadSweep(page_size=10)
+    pool = ObservationCreditPool(capacity=2)
+    observer = PendingHeadObserver(
+        database,
+        world.provider,
+        world.context,
+        case.clock.now,
+        case.identifiers,
+        pool=pool,
+        per_tick_budget=1,
+    )
+    async with database.read_transaction() as conn:
+        page = await sweep.next_page(conn)
+    first = await observer.process_page(page, lambda: False)
+
+    second = await observer.process_page(page, lambda: False)
+    sweep.rewind_to(second.rewind_cursor, second.rewind_ceiling)
+    async with database.read_transaction() as conn:
+        remaining = await sweep.next_page(conn)
+    last = await observer.process_page(remaining, lambda: False)
+
+    assert first.physical_calls == second.physical_calls == last.physical_calls == 1
+    assert first.rewind_cursor == page.candidates[0].approval_id
+    assert second.rewind_cursor == page.candidates[1].approval_id
+    assert remaining.candidates == page.candidates[2:]
+    assert last.deferred is False
     assert pool.in_use == 0
 
 
