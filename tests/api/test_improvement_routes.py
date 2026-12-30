@@ -474,9 +474,10 @@ async def test_pinned_observations_exclude_records_used_in_the_comparison(
     database: Database, api_capture: Capture, action: str
 ) -> None:
     saved = await comparison(database)
+    clock = AuthorityClock()
     pair = saved.request.cases[0]
     path = PATH.format(run=pair.baseline_run_id)
-    async with client_for(saved.app(api_capture)) as client:
+    async with client_for(application(saved, api_capture, clock)) as client:
         proposal, benchmark, draft, _ = await commands(client, saved)
         if action == "graph_draft":
             proposed = await client.post(path, json=proposal, headers=HEADERS)
@@ -488,7 +489,16 @@ async def test_pinned_observations_exclude_records_used_in_the_comparison(
         created = await client.post(path, json=benchmark, headers=HEADERS)
         if action != "benchmark":
             assert created.status_code == 200
+            clock.moment += timedelta(seconds=1)
             created = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+            assert created.status_code == 200, created.text
+            assessment = deepcopy(ASSESS)
+            child(assessment, "operation")["judge"] = False
+            for index in range(15):
+                refreshed = await client.post(
+                    path, json=assessment | {"key": f"check-{index}"}, headers=HEADERS
+                )
+                assert refreshed.status_code == 200, refreshed.text
         async with database.transaction() as writer:
             graph_id = await writer.scalar(select(graph.c.id))
             await writer.execute(
@@ -520,6 +530,10 @@ async def test_pinned_observations_exclude_records_used_in_the_comparison(
         after = await client.get(path, headers=HEADERS)
 
     assert created.status_code == 200, created.text
+    if action != "benchmark":
+        entries = RunReview.model_validate_json(before.content).entries
+        assert len(entries) == 16
+        assert {entry.action for entry in entries} == {action, "assess"}
     assert before.json()["causes"][0]["follow_up"]["status"] == "no_observations"
     effect = after.json()["causes"][0]["follow_up"]
     assert effect["status"] == "incomplete"
