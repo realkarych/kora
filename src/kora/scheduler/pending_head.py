@@ -225,8 +225,6 @@ class PendingHeadObserver:
                     index += 1
                 if not in_flight:
                     break
-                if stopped():
-                    break
                 done, _ = await asyncio.wait(
                     in_flight, return_when=asyncio.FIRST_COMPLETED
                 )

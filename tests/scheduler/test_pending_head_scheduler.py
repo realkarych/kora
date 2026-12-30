@@ -63,10 +63,18 @@ class _TrackingReader:
 
 
 class _SlowReader:
-    def __init__(self, sha: str, started: asyncio.Event, gate: asyncio.Event) -> None:
+    def __init__(
+        self,
+        sha: str,
+        started: asyncio.Event,
+        gate: asyncio.Event,
+        *,
+        ready_after: int = 1,
+    ) -> None:
         self.sha = sha
         self.started = started
         self.gate = gate
+        self.ready_after = ready_after
         self.calls = 0
         self.active = 0
         self.max_active = 0
@@ -76,7 +84,8 @@ class _SlowReader:
         self.calls += 1
         self.active += 1
         self.max_active = max(self.max_active, self.active)
-        self.started.set()
+        if self.active == self.ready_after:
+            self.started.set()
         try:
             await self.gate.wait()
             return self.sha
@@ -429,16 +438,19 @@ async def test_observer_persists_backoff_across_restart_and_skips_credits(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [1, 2])
 async def test_observer_cancels_in_flight_calls_and_releases_credits_on_stop(
-    database: Database, tmp_path: Path, kora_capture: Capture
+    database: Database, tmp_path: Path, kora_capture: Capture, capacity: int
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
     await open_case_approval(database, case, make_spec(case, world))
+    await _add_bound_approval(
+        database, case, make_ref(world, world.base), world.base, suffix="b"
+    )
     started = asyncio.Event()
-    gate = asyncio.Event()
-    slow = _SlowReader(world.base, started, gate)
-    pool = ObservationCreditPool(capacity=1)
+    slow = _SlowReader(world.base, started, asyncio.Event(), ready_after=capacity)
+    pool = ObservationCreditPool(capacity=capacity)
     observer = PendingHeadObserver(
         database,
         slow,
@@ -454,50 +466,66 @@ async def test_observer_cancels_in_flight_calls_and_releases_credits_on_stop(
         page = await sweep.next_page(conn)
     task = asyncio.create_task(observer.process_page(page, lambda: stopped))
     await asyncio.wait_for(started.wait(), timeout=5.0)
-    assert pool.in_use == 1
+    assert pool.in_use == capacity
     stopped = True
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert slow.cancelled == 1
+    assert slow.cancelled == capacity
     assert slow.active == 0
     assert pool.in_use == 0
-    assert pool.available == 1
+    assert pool.available == capacity
 
 
 @pytest.mark.asyncio
-async def test_scheduler_stop_drains_current_head_without_starting_another(
-    database: Database, tmp_path: Path, kora_capture: Capture
+@pytest.mark.parametrize("capacity", [1, 2])
+async def test_scheduler_stop_drains_heads_without_starting_another(
+    database: Database, tmp_path: Path, kora_capture: Capture, capacity: int
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
     await open_case_approval(database, case, make_spec(case, world))
     ref = make_ref(world, world.base)
     await _add_bound_approval(database, case, ref, world.base, suffix="b")
-    started, gate = asyncio.Event(), asyncio.Event()
-    reader = _SlowReader(world.base, started, gate)
-    pool = ObservationCreditPool(capacity=1)
+    await _add_bound_approval(database, case, ref, world.base, suffix="c")
+    readers = [
+        _SlowReader(world.base, asyncio.Event(), asyncio.Event()) for _ in range(3)
+    ]
+    pending = iter(readers)
+
+    class ControlledReader:
+        async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
+            reader = next(pending)
+            if reader is readers[0]:
+                task = asyncio.current_task()
+                assert task is not None
+                task.add_done_callback(lambda _: readers[1].gate.set())
+            return await reader.head_sha(ref, ctx)
+
+    pool = ObservationCreditPool(capacity=capacity)
     observer = PendingHeadObserver(
         database,
-        reader,
+        ControlledReader(),
         world.context,
         case.clock.now,
         case.identifiers,
         pool=pool,
-        per_tick_budget=2,
+        per_tick_budget=3,
     )
     owner = scheduler(database, case.clock, 55, pending_heads=observer)
 
     async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
         tasks.create_task(owner.run())
-        await started.wait()
+        for reader in readers[:capacity]:
+            await reader.started.wait()
         owner.stop()
-        gate.set()
+        readers[0].gate.set()
 
-    assert reader.calls == 1
-    assert reader.cancelled == reader.active == 0
-    assert pool.available == 1
+    assert [r.calls for r in readers] == [1, capacity - 1, 0]
+    assert all(r.cancelled == 0 for r in readers)
+    assert all(r.active == 0 for r in readers)
+    assert pool.available == capacity
     assert database.units_in_flight() == 0
 
 
