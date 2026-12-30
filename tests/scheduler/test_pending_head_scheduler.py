@@ -38,6 +38,7 @@ from tests.engine.test_bound_approval import (
     seed_bound_case,
 )
 from tests.plugins.vcs.git_support import GONE_REPO, make_world
+from tests.scheduler.test_first_claim_scheduler import scheduler
 
 
 @pytest.fixture
@@ -62,10 +63,18 @@ class _TrackingReader:
 
 
 class _SlowReader:
-    def __init__(self, sha: str, started: asyncio.Event, gate: asyncio.Event) -> None:
+    def __init__(
+        self,
+        sha: str,
+        started: asyncio.Event,
+        gate: asyncio.Event,
+        *,
+        ready_after: int = 1,
+    ) -> None:
         self.sha = sha
         self.started = started
         self.gate = gate
+        self.ready_after = ready_after
         self.calls = 0
         self.active = 0
         self.max_active = 0
@@ -75,7 +84,8 @@ class _SlowReader:
         self.calls += 1
         self.active += 1
         self.max_active = max(self.max_active, self.active)
-        self.started.set()
+        if self.active == self.ready_after:
+            self.started.set()
         try:
             await self.gate.wait()
             return self.sha
@@ -428,16 +438,19 @@ async def test_observer_persists_backoff_across_restart_and_skips_credits(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [1, 2])
 async def test_observer_cancels_in_flight_calls_and_releases_credits_on_stop(
-    database: Database, tmp_path: Path, kora_capture: Capture
+    database: Database, tmp_path: Path, kora_capture: Capture, capacity: int
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
     await open_case_approval(database, case, make_spec(case, world))
+    await _add_bound_approval(
+        database, case, make_ref(world, world.base), world.base, suffix="b"
+    )
     started = asyncio.Event()
-    gate = asyncio.Event()
-    slow = _SlowReader(world.base, started, gate)
-    pool = ObservationCreditPool(capacity=1)
+    slow = _SlowReader(world.base, started, asyncio.Event(), ready_after=capacity)
+    pool = ObservationCreditPool(capacity=capacity)
     observer = PendingHeadObserver(
         database,
         slow,
@@ -453,21 +466,73 @@ async def test_observer_cancels_in_flight_calls_and_releases_credits_on_stop(
         page = await sweep.next_page(conn)
     task = asyncio.create_task(observer.process_page(page, lambda: stopped))
     await asyncio.wait_for(started.wait(), timeout=5.0)
-    assert pool.in_use == 1
+    assert pool.in_use == capacity
     stopped = True
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert slow.cancelled == 1
+    assert slow.cancelled == capacity
     assert slow.active == 0
     assert pool.in_use == 0
-    assert pool.available == 1
+    assert pool.available == capacity
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [1, 2])
+async def test_scheduler_stop_drains_heads_without_starting_another(
+    database: Database, tmp_path: Path, kora_capture: Capture, capacity: int
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await open_case_approval(database, case, make_spec(case, world))
+    ref = make_ref(world, world.base)
+    await _add_bound_approval(database, case, ref, world.base, suffix="b")
+    await _add_bound_approval(database, case, ref, world.base, suffix="c")
+    readers = [
+        _SlowReader(world.base, asyncio.Event(), asyncio.Event()) for _ in range(3)
+    ]
+    pending = iter(readers)
+
+    class ControlledReader:
+        async def head_sha(self, ref: VcsRef, ctx: ProtocolContext) -> str:
+            reader = next(pending)
+            if reader is readers[0]:
+                task = asyncio.current_task()
+                assert task is not None
+                task.add_done_callback(lambda _: readers[1].gate.set())
+            return await reader.head_sha(ref, ctx)
+
+    pool = ObservationCreditPool(capacity=capacity)
+    observer = PendingHeadObserver(
+        database,
+        ControlledReader(),
+        world.context,
+        case.clock.now,
+        case.identifiers,
+        pool=pool,
+        per_tick_budget=3,
+    )
+    owner = scheduler(database, case.clock, 55, pending_heads=observer)
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(owner.run())
+        for reader in readers[:capacity]:
+            await reader.started.wait()
+        owner.stop()
+        readers[0].gate.set()
+
+    assert [r.calls for r in readers] == [1, capacity - 1, 0]
+    assert all(r.cancelled == 0 for r in readers)
+    assert all(r.active == 0 for r in readers)
+    assert pool.available == capacity
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [1, 2])
 async def test_observer_enforces_per_tick_budget_and_defers_remaining(
-    database: Database, tmp_path: Path, kora_capture: Capture
+    database: Database, tmp_path: Path, kora_capture: Capture, budget: int
 ) -> None:
     world = make_world(tmp_path, kora_capture)
     case = await seed_bound_case(database)
@@ -477,27 +542,75 @@ async def test_observer_enforces_per_tick_budget_and_defers_remaining(
     await _add_bound_approval(database, case, ref, world.base, suffix="c")
     scripted = _ScriptedReader([world.base, world.base, world.base])
     pool = ObservationCreditPool(capacity=2)
+    checks = 0
+
+    def context() -> ProtocolContext:
+        nonlocal checks
+        checks += 1
+        return world.context()
+
     observer = PendingHeadObserver(
         database,
         scripted,
-        world.context,
+        context,
         case.clock.now,
         case.identifiers,
         pool=pool,
-        per_tick_budget=1,
+        per_tick_budget=budget,
     )
     sweep = PendingHeadSweep(page_size=10)
 
     async with database.read_transaction() as conn:
         page = await sweep.next_page(conn)
     batch = await observer.process_page(page, lambda: False)
-    assert batch.deferred is True
-    assert batch.physical_calls == 1
     sweep.rewind_to(batch.rewind_cursor, batch.rewind_ceiling)
     async with database.read_transaction() as conn:
         next_page = await sweep.next_page(conn)
 
-    assert len(next_page.candidates) == 2
+    assert len(page.candidates) == 3
+    assert batch.deferred is True
+    assert checks == scripted.calls == batch.physical_calls == budget
+    assert batch.rewind_cursor == page.candidates[budget - 1].approval_id
+    assert next_page.candidates == page.candidates[budget:]
+    assert pool.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_backoff_leaves_tick_budget_for_next_approval(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await open_case_approval(database, case, make_spec(case, world, repo=GONE_REPO))
+    ref = make_ref(world, world.base)
+    await _add_bound_approval(database, case, ref, world.base, suffix="b")
+    await _add_bound_approval(database, case, ref, world.base, suffix="c")
+    sweep = PendingHeadSweep(page_size=10)
+    pool = ObservationCreditPool(capacity=2)
+    observer = PendingHeadObserver(
+        database,
+        world.provider,
+        world.context,
+        case.clock.now,
+        case.identifiers,
+        pool=pool,
+        per_tick_budget=1,
+    )
+    async with database.read_transaction() as conn:
+        page = await sweep.next_page(conn)
+    first = await observer.process_page(page, lambda: False)
+
+    second = await observer.process_page(page, lambda: False)
+    sweep.rewind_to(second.rewind_cursor, second.rewind_ceiling)
+    async with database.read_transaction() as conn:
+        remaining = await sweep.next_page(conn)
+    last = await observer.process_page(remaining, lambda: False)
+
+    assert first.physical_calls == second.physical_calls == last.physical_calls == 1
+    assert first.rewind_cursor == page.candidates[0].approval_id
+    assert second.rewind_cursor == page.candidates[1].approval_id
+    assert remaining.candidates == page.candidates[2:]
+    assert last.deferred is False
     assert pool.in_use == 0
 
 

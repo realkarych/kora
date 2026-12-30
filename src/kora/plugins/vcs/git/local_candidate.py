@@ -80,6 +80,17 @@ def _valid_path(path: str) -> bool:
     )
 
 
+def validate_candidate_target(repo: str, base_commit: str, path: str) -> None:
+    if (
+        not _valid_name(repo)
+        or not _valid_path(path)
+        or type(base_commit) is not str
+        or not is_object_id(base_commit)
+        or not base_commit.strip("0")
+    ):
+        raise LocalCandidateError("invalid_configuration")
+
+
 def _require_text(data: bytes) -> None:
     if type(data) is not bytes or len(data) > MAX_FILE_BYTES:
         raise LocalCandidateError("invalid_text")
@@ -103,14 +114,7 @@ class LocalCandidateRepository:
         path: str,
         search_path: Sequence[str],
     ) -> None:
-        if (
-            not _valid_name(repo)
-            or not _valid_path(path)
-            or type(base_commit) is not str
-            or not is_object_id(base_commit)
-            or not base_commit.strip("0")
-        ):
-            raise LocalCandidateError("invalid_configuration")
+        validate_candidate_target(repo, base_commit, path)
         self.repo = repo
         self.base_commit = base_commit
         self.path = path

@@ -3,7 +3,7 @@ import { checkedInbox, quoteFacts } from './checked-review.ts'
 import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
 import { checkKeyboardFocus } from './page.ts'
 
-const graph = 'support_topic'
+const graph = 'return_routing'
 const version = { graph, number: 1, graph_version_id: 'gv_' + '0'.repeat(26) }
 const plan = 'ev_' + '1'.repeat(26)
 const candidate = 'rc_' + '2'.repeat(26)
@@ -30,7 +30,8 @@ export async function evaluationChecks(output: string) {
     const example = { id: 'late-courier', expected: { topic: 'delivery' }, params: { message }, rule: 'Late shipments are delivery issues.' }
     const report = {
       plan: {
-        id: plan, namespace: 'default', revision: 1, baseline, trial, environment, max_runs: 2,
+        id: plan, namespace: 'default', namespace_id: '4'.repeat(26), graph_id: '3'.repeat(26),
+        revision: 1, baseline, trial, environment, max_runs: 2,
         suite: { cases: [example], name: 'support' }, candidate: { graph, number: 1, candidate_id: candidate },
         rules: { check: 'support_topic.exact.v1', repeats: 1, seconds: 300, require_price: false }, expires_at: at,
       },
@@ -54,7 +55,7 @@ export async function evaluationChecks(output: string) {
     let expiredRequests = 0
     await page.route(origin + root + 'launchable-graphs?**', route => route.fulfill({ json: { items: [version], next_cursor: null } }))
     await page.route(origin + root + 'launchable-graphs/' + graph, route => route.fulfill({
-      headers: { 'X-Kora-Start': 'request' }, json: { ...version, params_schema: {} },
+      headers: { 'X-Kora-Start': 'request', 'X-Kora-Evaluations': 'recorded' }, json: { ...version, params_schema: {} },
     }))
     await page.route(origin + root + 'graphs/' + graph + '/candidates', route => route.fulfill({ json: {
       graph, graph_id: '3'.repeat(26), namespace_id: '4'.repeat(26), default_version: version.graph_version_id,
@@ -109,7 +110,7 @@ export async function evaluationChecks(output: string) {
 
     await page.goto(session)
     await page.getByRole('button', { name: 'default' }).press('Enter')
-    await page.getByRole('button', { name: 'support_topic Version 1' }).press('Enter')
+    await page.getByRole('button', { name: graph + ' Version 1' }).press('Enter')
     await page.getByText('Evaluations and decisions').press('Enter')
     await page.getByText('Release blocked').waitFor()
     await page.getByText(example.id, { exact: true }).locator('..').press('Enter')
@@ -274,6 +275,13 @@ export async function evaluationChecks(output: string) {
     expired = false
     await refresh.press('Enter')
     await page.getByText(example.id, { exact: true }).waitFor()
+    report.plan.candidate.graph = 'support_topic'
+    await refresh.press('Enter')
+    await page.getByText(/Could not verify this evaluation/u).waitFor()
+    assert.equal(await page.getByText(example.id, { exact: true }).count(), 0)
+    report.plan.candidate.graph = graph
+    await refresh.press('Enter')
+    await page.getByText(example.id, { exact: true }).waitFor()
     malformed = true
     await refresh.press('Enter')
     await page.getByText(/Could not verify this evaluation/u).waitFor()
@@ -320,7 +328,7 @@ export async function evaluationChecks(output: string) {
     } }))
     await page.goto(session)
     await page.getByRole('button', { name: 'default' }).press('Enter')
-    await page.getByRole('button', { name: 'support_topic Version 1' }).press('Enter')
+    await page.getByRole('button', { name: graph + ' Version 1' }).press('Enter')
     await disclosure.press('Enter')
     await page.getByText(/Transcript access is required/u).waitFor()
     assert(await selected.isEnabled())

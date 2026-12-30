@@ -67,7 +67,7 @@ claude auth status --json | jq -e '.loggedIn == true'
 | `DSL016` | Неизвестный аргумент декоратора графа, ошибка импорта, превышение лимита в 1 024 токена, 64 KiB или 16 уровней вложенности, либо позиционный аргумент вместе с `default=` в `Field(...)` | Используйте по одной [разрешённой инструкции импорта](./dsl.md#разрешённые-импорты) на модуль и укажите каждое имя один раз. Сократите [схемы](./schemas.md) с помощью `BaseModel` и уберите лишние поля. |
 | `API003` в IR | Неверная форма документа, например неизвестный `kind` узла | В `error.details.errors[]` проверьте путь `path` и пояснение `message`. Сверьте поле с результатом `kora compile graph.py --format json`. |
 | `IR018` в `config.harness` | Требуемый клиент недоступен | Проверьте указанную программу в `PATH` сервиса или задайте `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` либо `KORA_PERSONAL_PI` и перезапустите Personal. В Team нужен закреплённый клиент. |
-| `IR028` | Запрещённый в персональном профиле параметр (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, секреты) или неверная тема `topic` в `feedback_report` | Уберите неподдерживаемые поля. В группировке `feedback_report` ограничьте `topic` значениями `billing` и `delivery` через `Literal`, `enum` или `const`, либо используйте отдельный агент. |
+| `IR028` | Запрещённый в персональном профиле параметр (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, секреты) или неверная тема `topic` в `feedback_report` | Уберите неподдерживаемые поля. В Kora 0.1.3 для `topic` используйте только `billing` и `delivery`. В ветке `master` сделайте `topic` обязательным в каждой группе и задайте до 128 разных идентификаторов через `Literal`, `enum` или `const`. Каждый должен соответствовать шаблону `[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}`. |
 
 В IR поле `secrets.aliases` сопоставляет имена со ссылками, например `{"API_TOKEN":"secret://env/API_TOKEN"}`. В `config.secret_env` узел сопоставляет имя переменной окружения с псевдонимом. Поля `secrets.scope` нет. Personal отклоняет даже `"secrets":{}`. Уберите это поле и никогда не записывайте значения секретов в граф.
 
@@ -136,5 +136,16 @@ tail -n 50 "$HOME/.local/share/kora/personal/service.log"
 - `standalone.personal_startup_refused` и `api.serving_refused` объясняют отказ запуска с кодом выхода `78`.
 - `standalone.personal_artifact_invalid` связывает `attempt_id` с точным правилом `artifact_invalid` без вывода отклонённых значений.
 - `engine.branch.failed` показывает сработавший лимит `values_limit_256` или `bytes_limit_4096`.
+
+На `master` после v0.1.3 при сбое Pi или Codex в Personal в журнале может появиться запись `standalone.personal_harness_failed`. Сверьте `run_id` и `attempt_id`, затем посмотрите поле `stage`.
+
+| Стадия | Что произошло |
+| --- | --- |
+| `stream_incomplete` | Поток данных клиента оборвался до получения полного ответа. |
+| `protocol_item_invalid` | Kora отклонила элемент ответа Codex. |
+| `protocol_response_invalid` | Kora не смогла прочитать сообщение, получила неожиданное событие или отклонила сообщение о завершении. |
+| `turn_failed` | Ход прервался по другой причине, например во время проверки списка инструментов. |
+
+По одной стадии нельзя установить причину сбоя. Это поле есть только в журнале службы. Даже неудачная попытка может расходовать квоту. Перед повтором проверьте [расходы запуска](./runs.md#cost).
 
 При ручном запуске `kora api` в терминале эти логи идут в stderr, а `KORA_TOKEN` и `KORA_MCP_TOKEN` печатаются в stdout один раз при первом старте. Храните `credentials` и `service.log` приватными.

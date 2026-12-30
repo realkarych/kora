@@ -60,14 +60,20 @@ def remark(saved: Saved, index: int, task: str) -> JsonObject:
     }
 
 
-async def comparison(database: Database) -> Saved:
-    saved = await recorded(database, 6)
+async def add_reviewer(saved: Saved) -> None:
+    database = saved.database
     reviewer = await token(database, saved.namespace, REVIEWER, transcripts=True)
     async with database.transaction() as writer:
         await writer.execute(
             update(api_token).where(api_token.c.id == reviewer).values(owner="reviewer")
         )
         await writer.execute(update(api_token).values(approve=True))
+
+
+async def comparison(database: Database) -> Saved:
+    saved = await recorded(database, 6)
+    await add_reviewer(saved)
+    async with database.transaction() as writer:
         for number, document in enumerate(graphs(), start=1):
             version = prepare(document)
             await writer.execute(
@@ -114,7 +120,9 @@ async def comparison(database: Database) -> Saved:
     return saved
 
 
-async def cases(client: httpx.AsyncClient, saved: Saved) -> list[JsonValue]:
+async def cases(
+    client: httpx.AsyncClient, saved: Saved, expected: str = "get_upstream_log"
+) -> list[JsonValue]:
     result: list[JsonValue] = []
     for index, task in ((0, "T1"), (2, "control")):
         pair, extra = saved.request.cases[index : index + 2]
@@ -129,7 +137,7 @@ async def cases(client: httpx.AsyncClient, saved: Saved) -> list[JsonValue]:
                 "task_id": task,
                 "source": "failure" if index == 0 else "success",
                 "partition": "training",
-                "expected": "get_upstream_log",
+                "expected": expected,
                 "label_revision": 1,
                 "sanitization": "reviewed_clean",
                 "reviewer_id": "curator",
@@ -177,9 +185,16 @@ async def commands(
             json=remark(saved, 5, "T3"),
             headers=HEADERS,
         )
-    view = RunReview.model_validate_json(
-        (await client.get(path, headers=HEADERS)).content
-    )
+    return await proposal_commands(client, saved)
+
+
+async def proposal_commands(
+    client: httpx.AsyncClient, saved: Saved, expected: str = "get_upstream_log"
+) -> tuple[JsonObject, JsonObject, JsonObject, RunReview]:
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    response = await client.get(path, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    view = RunReview.model_validate_json(response.content)
     cause = view.causes[0].cause_id
     await client.post(
         path,
@@ -189,7 +204,7 @@ async def commands(
         },
         headers=HEADERS,
     )
-    suite = await cases(client, saved)
+    suite = await cases(client, saved, expected)
     preview = await client.post(
         path,
         json={"key": "preview", "operation": {"action": "preview", "cases": suite}},
@@ -454,17 +469,36 @@ async def test_production_recurrence_recommends_rollback_without_repinning(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["graph_draft", "handoff", "benchmark"])
 async def test_pinned_observations_exclude_records_used_in_the_comparison(
-    database: Database, api_capture: Capture
+    database: Database, api_capture: Capture, action: str
 ) -> None:
     saved = await comparison(database)
+    clock = AuthorityClock()
     pair = saved.request.cases[0]
     path = PATH.format(run=pair.baseline_run_id)
-    async with client_for(saved.app(api_capture)) as client:
+    async with client_for(application(saved, api_capture, clock)) as client:
         proposal, benchmark, draft, _ = await commands(client, saved)
-        await client.post(path, json=proposal, headers=HEADERS)
-        await client.post(path, json=benchmark, headers=HEADERS)
-        created = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        if action == "graph_draft":
+            proposed = await client.post(path, json=proposal, headers=HEADERS)
+            assert proposed.status_code == 200
+        elif action == "handoff":
+            operation = child(draft, "operation")
+            operation["action"] = action
+            del operation["proposal_key"]
+        created = await client.post(path, json=benchmark, headers=HEADERS)
+        if action != "benchmark":
+            assert created.status_code == 200
+            clock.moment += timedelta(seconds=1)
+            created = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+            assert created.status_code == 200, created.text
+            assessment = deepcopy(ASSESS)
+            child(assessment, "operation")["judge"] = False
+            for index in range(15):
+                refreshed = await client.post(
+                    path, json=assessment | {"key": f"check-{index}"}, headers=HEADERS
+                )
+                assert refreshed.status_code == 200, refreshed.text
         async with database.transaction() as writer:
             graph_id = await writer.scalar(select(graph.c.id))
             await writer.execute(
@@ -496,6 +530,10 @@ async def test_pinned_observations_exclude_records_used_in_the_comparison(
         after = await client.get(path, headers=HEADERS)
 
     assert created.status_code == 200, created.text
+    if action != "benchmark":
+        entries = RunReview.model_validate_json(before.content).entries
+        assert len(entries) == 16
+        assert {entry.action for entry in entries} == {action, "assess"}
     assert before.json()["causes"][0]["follow_up"]["status"] == "no_observations"
     effect = after.json()["causes"][0]["follow_up"]
     assert effect["status"] == "incomplete"
@@ -585,3 +623,122 @@ async def test_matching_check_on_a_new_task_can_show_not_seen(
     assert effect["status"] == "not_seen"
     assert effect["checked"] == 1
     assert not effect["rollback_recommended"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["graph_draft", "handoff"])
+@pytest.mark.parametrize("change", ["quote", "attempt", "control", "candidate_repeat"])
+async def test_replay_checks_original_assessment_and_control_identity(
+    database: Database, api_capture: Capture, action: str, change: str
+) -> None:
+    saved = await comparison(database)
+    pairs = saved.request.cases
+    target = pairs[0].baseline_run_id
+    path = PATH.format(run=target)
+    async with client_for(saved.app(api_capture)) as client:
+        proposal, benchmark, draft, _ = await commands(client, saved)
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        if action == "handoff":
+            operation = child(draft, "operation")
+            operation["action"] = action
+            del operation["proposal_key"]
+        if change == "quote":
+            saved.records[target].output["quote"] = "still invented"
+        elif change == "attempt":
+            saved.records[target] = saved.records[target].model_copy(
+                update={
+                    "attempt_id": saved.records[pairs[1].baseline_run_id].attempt_id
+                }
+            )
+        else:
+            control = change == "control"
+            run = pairs[3].baseline_run_id if control else pairs[1].candidate_run_id
+            assessed = await client.post(
+                PATH.format(run=run),
+                json={
+                    "key": change,
+                    "operation": {
+                        "action": "assess",
+                        "task_id": "T2" if control else "T1",
+                        "expected": "get_upstream_log" if control else "inspect_runner",
+                    },
+                },
+                headers=HEADERS,
+            )
+            assert assessed.status_code == 200
+
+        refused = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        history = await client.get(path, headers=HEADERS)
+
+    assert proposed.status_code == compared.status_code == 200
+    assert refused.status_code == 422
+    assert all(row["action"] != action for row in history.json()["entries"])
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_unassessed_remark_still_requires_a_reproducible_failure(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await comparison(database)
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(run_inputs)
+            .where(run_inputs.c.run_id == pairs[4].baseline_run_id[4:])
+            .values(params=canonical_bytes({"job": "no-log"}))
+        )
+    async with client_for(saved.app(api_capture)) as client:
+        for index, task in ((0, "T1"), (4, "T2")):
+            posted = await client.post(
+                PATH.format(run=pairs[index].baseline_run_id),
+                json=remark(saved, index, task),
+                headers=HEADERS,
+            )
+            assert posted.status_code == 200
+        proposal, benchmark, draft, _ = await proposal_commands(client, saved)
+
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    assert proposed.status_code == compared.status_code == reviewed.status_code == 200
+    assert reviewed.json()["entry"]["graph_draft"]["proposal"]["repeats"] == 2
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_ci_handoff_cannot_relabel_wrong_action(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await comparison(database)
+    pairs = saved.request.cases
+    path = PATH.format(run=pairs[0].baseline_run_id)
+    for pair in pairs[:2]:
+        saved.records[pair.baseline_run_id].output["next_action"] = "inspect_test"
+    async with client_for(saved.app(api_capture)) as client:
+        assessed = await client.post(
+            path,
+            json={
+                "key": "wrong",
+                "operation": {
+                    "action": "assess",
+                    "task_id": "T1",
+                    "expected": "inspect_runner",
+                },
+            },
+            headers=HEADERS,
+        )
+        _, benchmark, handoff, _ = await proposal_commands(client, saved)
+        operation = child(handoff, "operation")
+        operation["action"] = "handoff"
+        del operation["proposal_key"]
+
+        compared = await client.post(path, json=benchmark, headers=HEADERS)
+        refused = await client.post(path, json=handoff, headers=HEADERS)
+
+    assert assessed.json()["entry"]["assessment"]["reason"] == "wrong_action"
+    assert compared.json()["entry"]["comparison"]["cases"][0]["change"] == "fixed"
+    assert refused.status_code == 422

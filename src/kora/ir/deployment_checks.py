@@ -8,6 +8,7 @@ from kora.ir.agent_secrets import (
     NamespaceSecretPolicy,
     RuntimeEnforcement,
     agent_secret_findings,
+    execution_nodes,
 )
 from kora.ir.agent_workspace import (
     HARNESS_FIELDS,
@@ -32,6 +33,7 @@ from kora.ir.export_types import validate_export_types
 from kora.ir.expression_syntax import validate_expression_syntax
 from kora.ir.fan_out_types import validate_fan_out_types
 from kora.ir.feedback import (
+    FEEDBACK_COMMAND,
     report_branch,
     report_join,
     valid_feedback_node,
@@ -45,7 +47,7 @@ from kora.ir.input_paths import validate_input_paths
 from kora.ir.network_policies import network_policy_findings
 from kora.ir.output_schemas import validate_output_schemas
 from kora.ir.parameter_issue import ParameterIssue
-from kora.ir.personal_dag import general_graph, supported_dag
+from kora.ir.personal_dag import BUILTIN, general_graph, supported_dag
 from kora.ir.personal_extensions import EXTENSIONS
 from kora.ir.retry_expressions import validate_retry_expressions
 from kora.ir.root_previous_attempts import validate_root_previous_attempt_refs
@@ -382,6 +384,27 @@ def _literal_agent_graph(
     return literal_parameter(node) is not None
 
 
+def _command_hint(
+    document: GraphDocument, selection: DeploymentSelection
+) -> str | None:
+    if not selection.supports_dag or not any(
+        isinstance(node.config, CommandConfig)
+        and node.config.cmd[0] != BUILTIN
+        and node.config.cmd != FEEDBACK_COMMAND
+        for _, node, _ in execution_nodes(document)
+    ):
+        return None
+    if selection.personal:
+        return (
+            "Personal cannot run arbitrary commands. Use a built-in operation "
+            "or node.step with a pinned Python module."
+        )
+    return (
+        "Local Team agents cannot run arbitrary commands as graph steps. "
+        "Use a built-in operation or run the check outside the graph."
+    )
+
+
 def installation_findings(
     document: GraphDocument, selection: DeploymentSelection
 ) -> DiagnosticCollection:
@@ -464,7 +487,8 @@ def installation_findings(
                 code="IR028",
                 message="The graph is incompatible with team agent execution.",
                 path=("graph", "nodes"),
-                hint=(
+                hint=_command_hint(document, selection)
+                or (
                     "Use a bounded local graph or a single agent with an Inbox review."
                     if selection.supports_dag
                     else f"Use one {selection.runtime_name} agent step with a literal "
@@ -501,7 +525,8 @@ def installation_findings(
                 code="IR028",
                 message="The graph is incompatible with personal agent execution.",
                 path=("graph", "nodes"),
-                hint=(
+                hint=_command_hint(document, selection)
+                or (
                     "Use local Claude Code, Codex or Pi agents with literal prompts, "
                     "typed inputs, object schemas, checked branches and built-in "
                     "commands."

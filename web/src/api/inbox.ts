@@ -29,7 +29,7 @@ function digest(value: unknown): value is string {
 function item(ns: string, value: unknown): value is Item {
   if (!isRecord(value)) return false
   if (value.version === 3) {
-    if (!proof(value.proof) || value.graph !== 'support_topic' || value.agent !== 'classify' || value.step !== 'review') return false
+    if (!proof(value.proof) || value.agent !== 'classify' || value.step !== 'review') return false
   } else if (value.version !== 1) return false
   const fields = ['version', 'question', 'deadline', 'run_id', 'graph_version_id', ...digests, ...ids, ...names]
   if (value.version === 3) fields.push('proof')

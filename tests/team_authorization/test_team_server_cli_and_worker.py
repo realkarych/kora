@@ -1512,6 +1512,65 @@ async def test_action_reads_only_on_team_user_listener(
         } == expected
 
 
+@pytest.mark.asyncio
+async def test_two_grants_can_pin_different_commits_of_the_same_checkout(
+    tmp_path: Path,
+) -> None:
+    from kora.plugins.vcs.git.personal import WorktreeError
+    from kora.standalone.personal_repositories import PersonalRepositories
+    from tests.plugins.vcs.git_support import git
+    from tests.plugins.vcs.test_personal_worktree import ATTEMPT, checkout
+
+    home = tmp_path.resolve()
+    profile, first = checkout(home)
+    source = profile.repositories[0].source
+    (source / "data").write_text("new rate\n")
+    git(home, "commit", "-am", "Update freight rate", cwd=source)
+    current = replace(first, repo="rates_current")
+    trial = replace(
+        current,
+        repo="rates_trial",
+        rev=git(home, "rev-parse", "HEAD", cwd=source),
+        mcp=True,
+    )
+    projects = {
+        request.repo: {"rev": request.rev, "mcp": request.mcp}
+        for request in (current, trial)
+    }
+    server = read_team_server_settings(
+        {
+            **_base_server_env(home, write_tls_material(home), 8443),
+            "KORA_TEAM_REPOSITORIES": json.dumps(projects),
+        }
+    )
+    worker = PersonalRepositories.configured(
+        json.dumps(
+            {name: {**pin, "path": str(source)} for name, pin in projects.items()}
+        ),
+        "/bin",
+        home,
+        team=True,
+    )
+    stop = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + 30
+
+    for wrong in (replace(current, rev=trial.rev), replace(current, mcp=True)):
+        with pytest.raises(WorktreeError):
+            await worker.prepare(wrong, ATTEMPT, stop=stop, deadline=deadline)
+    _, original = await worker.prepare(current, ATTEMPT, stop=stop, deadline=deadline)
+    _, updated = await worker.prepare(
+        trial, ATTEMPT[:-1] + "W", stop=stop, deadline=deadline
+    )
+
+    assert server.repository_grants == worker.projects
+    assert (original.root / "data").read_text() == "original\n"
+    assert (updated.root / "data").read_text() == "new rate\n"
+    assert not original.mcp
+    assert updated.mcp
+    assert git(home, "rev-parse", "HEAD", cwd=original.root) == current.rev
+    assert git(home, "rev-parse", "HEAD", cwd=updated.root) == trial.rev
+
+
 def test_team_repository_grants_and_webhook_keys_are_server_settings(
     tmp_path: Path, api_capture: Capture
 ) -> None:

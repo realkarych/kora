@@ -26,10 +26,10 @@ from kora.protocols.first_agent import FirstAgentMismatch
 from kora.standalone.feedback_report import (
     FeedbackInvalid,
     candidate_ids,
-    checked_report,
     validate_data,
+    worker_report,
 )
-from kora.standalone.report_process import report_revision
+from kora.standalone.report_process import LEGACY_FEEDBACK_REVISION, report_revision
 
 
 def selection_parameter_issue(payload: bytes) -> ParameterIssue | None:
@@ -136,10 +136,42 @@ class ReportRequest:
             return {"op": op, "ports": list(ports), "spec": spec, "inputs": inputs}
         return inputs
 
+    def _worker_input(self) -> JsonObject:
+        document = self.document()
+        topics = self.source.topics
+        if topics is None:
+            return document
+        return {
+            "request": document,
+            "topics": [list(row) for row in (*topics.prefix, topics.items)],
+        }
+
+    @property
+    def supports_legacy_report(self) -> bool:
+        if self.builtin:
+            return False
+        topics = self.source.topics
+        if topics is not None:
+            return topics.legacy and self.summaries.keys() == {"groups"}
+        return self.summaries.keys() in (
+            {"matches"},
+            {"suggestions"},
+            {"left", "right"},
+        )
+
     def stdin(self) -> bytes:
         if self.resolved is not None:
             return canonical_bytes(self.resolved)
-        return canonical_bytes(self.document())
+        if self.source.topics is not None and self.source.topics.legacy:
+            return canonical_bytes(self.document())
+        return canonical_bytes(self._worker_input())
+
+    def verify_saved(self, value: JsonObject, revision: str) -> None:
+        if revision != self.revision and (
+            revision != LEGACY_FEEDBACK_REVISION or not self.supports_legacy_report
+        ):
+            raise FeedbackInvalid()
+        self.verify(value)
 
     def verify(self, value: JsonObject) -> None:
         spec = self.extension
@@ -162,7 +194,7 @@ class ReportRequest:
                 raise FeedbackInvalid()
             return
         expected = parse_json_object(
-            checked_report(dict(self.document())), max_bytes=1024 * 1024
+            worker_report(dict(self._worker_input())), max_bytes=1024 * 1024
         )
         if not same_descriptor(value, expected):
             raise FeedbackInvalid()
@@ -173,9 +205,13 @@ class ReportResult:
     payload: bytes
     duration_ms: int
 
-    def checked(self, request: ReportRequest) -> tuple[JsonObject, JsonObject]:
+    def checked(
+        self, request: ReportRequest, *, revision: str | None = None
+    ) -> tuple[JsonObject, JsonObject]:
         value = parse_json_object(
             parse_structured_output_json(self.payload).value, max_bytes=1024 * 1024
         )
-        request.verify(value)
-        return value, command_receipt(request.revision, self.duration_ms)
+        if revision is None:
+            revision = request.revision
+        request.verify_saved(value, revision)
+        return value, command_receipt(revision, self.duration_ms)

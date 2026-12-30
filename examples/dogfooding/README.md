@@ -19,7 +19,7 @@ account, network service or live pilot is required.
 ```sh
 uv run --no-sync kora compile examples/dogfooding/ci_triage/graph.py --format json
 uv run --no-sync kora compile examples/dogfooding/contract_fix/graph.py --format json
-KORA_TEST_DATABASES=sqlite uv run --no-sync pytest -q tests/examples/test_dogfooding.py
+KORA_TEST_DATABASES=sqlite uv run --no-sync pytest -q tests/examples
 ```
 
 Live Personal runs spend quota and run with the operator's permissions.
@@ -109,8 +109,58 @@ records suppress the ratio. Compare `returned` with `recurrence_assessed`,
 `quality_unknown`, regressions and post-merge rework. A partial price contributes
 only its known amount. Any pricing or inventory gap leaves `total_usd` null.
 
-Calibration and marked synthetic exercises always block a benefit claim.
-The [synthetic 80 versus 100 minutes](../outcomes/README.md) illustrate
-arithmetic only. Even with `benefit_blocked=false`, an `unverified_worksheet`
-needs independent reconciliation. Check both task classes, acceptance,
-recurrence, regressions, time and budget before interpreting the pilot.
+This command checks the worksheet arithmetic. Without cost exports it reports
+`kora_cost_exports_checked=0` and keeps `benefit_blocked=true`.
+
+## Check Kora costs offline
+
+Independently inventory the runs for this stage using the task links,
+[`kora runs` and `kora events`](../outcomes/README.md#reconcile-both-groups).
+Follow all pages. Confirm that each run finished **before** collecting its
+cost. The cost response has attempt states but lacks the run status.
+
+Create one private directory for this snapshot. Keep it outside Git and
+separate from the worksheet and other stages.
+
+```sh
+umask 077
+costs=$(mktemp -d "$HOME/kora-costs.XXXXXXXX")
+```
+
+For each Kora run in the Kora arm, set `run` to its actual ID and save the
+unedited CLI output. This collection step contacts the configured service.
+
+```sh
+kora cost "${run:?}" --namespace default --json > "${costs:?}/$run.json"
+```
+
+In `runs.csv`, use the full `run_` ID and all space-separated attempt IDs,
+including failures and retries. Use the [cost row helper](../outcomes/README.md#prepare-one-cost-row-offline)
+with `--terminal "$run"` to check the amount and coverage. For other tools
+in the Kora arm, use a unique `external-` alias such as `external-editor42`
+in the existing `run` column and keep the original ID privately. These rows
+still count toward inventory and budget. The usual arm keeps its own IDs.
+Check external tools and the usual arm independently.
+
+With the worksheet and exports held fixed, run the following from the
+checkout. Passing `--terminal-costs` confirms you checked run completion.
+
+```sh
+uv run --no-sync python -m examples.dogfooding.pilot_ledger "$stage" "$ledger" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --terminal-costs "$costs"
+```
+
+The [check](cost_audit.py) matches IDs inside the files. Supply 1–128 regular
+files, up to 4 MiB per CLI export and 32 MiB together. Each decoded cost
+response must fit Kora's 1 MiB limit. Exit 2 means invalid input. Check for
+missing, extra or duplicate runs, mismatched attempts, unsettled work,
+snapshots taken before assignment or after the cutoff, or differences in
+known USD or coverage. Refresh the entire snapshot after late reports. A matching
+partial price or unknown subscription cost still leaves `total_usd` null.
+
+`kora_cost_exports_checked` counts matches. Calibration and marked synthetic
+exercises always block a benefit claim. The [synthetic 80 versus 100 minutes](../outcomes/README.md)
+illustrate arithmetic only. Even with `benefit_blocked=false`, the source
+remains an `unverified_worksheet`. The files cannot authenticate a run,
+prove model use or acceptance, or reveal work absent from both sources.
+Verify freshness, task links, graph versions, assignments, time, budget,
+reviewed heads, merges and follow-up CI independently for both classes.

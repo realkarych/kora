@@ -26,7 +26,7 @@ Set `KORA_REPOSITORIES` before starting a personal service. The fallback is `KOR
 
 For explicit aliases, revisions or MCP permission, supply a strict JSON object mapping each project name to `path` (absolute canonical Git root), `rev` (full commit ID) and optional `mcp` (boolean, default false). Both Personal forms store worktrees and patches under the state directory by default (the working directory for manual service startup). Set `KORA_WORKTREES_DIR` to override the root with a trusted absolute path. Team retains `~/src/worktrees/<checkout-name>`. Both forms have a 64 KiB limit. The worktree parent must be outside the checkout and pass directory checks at registration and before use. See the [walkthrough](../docs/src/content/docs/coding.md). Team registration always requires JSON.
 
-Apply the [project name rules](graph.md#work-on-a-trusted-project) to the directory name for path registration or the key for JSON registration. To register a directory with spaces, use a JSON alias and reference it in `repo`. The patch directory still uses the checkout name. Personal startup distinguishes an invalid project name, a bad checkout path and an unsafe worktree root in its hints without printing supplied values. These failures retain `API003` and exit status 78.
+Apply the [project name rules](graph.md#work-on-a-trusted-project) to the directory name for path registration or the key for JSON registration. To register a directory with spaces, use a JSON alias and reference it in `repo`. The patch directory still uses the checkout name. Two JSON aliases may point at the same checkout with different full commits. Each alias has its own revision and MCP grant. A request must satisfy all three fields of one grant. Personal startup distinguishes an invalid project name, a bad checkout path and an unsafe worktree root in its hints without printing supplied values. These failures retain `API003` and exit status 78.
 
 The service checks each [pinned workspace](graph.md#work-on-a-trusted-project) against the startup map at publication, launch and admission. Normal deployment and trigger permissions apply, including for Kora MCP clients. The Console, `kora trigger`, schedules and signed webhooks all use the same checks. `kora run` pins the deployed release. Use `--graph-version` to select an explicit release with `kora trigger`. For [local Team execution](#team-server-and-decoupled-worker), provision the same project pins on the server and the worker. Recorded evaluations and Docker execution receive no project grant. Native MCP inside an agent requires a separate [owner grant](trust.md#trusted-personal-coding) and `mcp=True` on that node.
 
@@ -218,13 +218,13 @@ Verify `unprotected` and a higher revision before removing the setting. Deactiva
 
 ### Evaluate a recorded team candidate
 
-The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected `support_topic` graph and a recorded Codex worker. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.
+The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected graph and a recorded Codex worker. Resolve its name from the protected namespace and graph ID. The example calls it `support_topic`. Another compatible graph can have its own name. Checker identities and evidence requirements stay fixed. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.
 
 A [checked pair](evals.md#paired-staging-evaluations) uses the same routes with `rules.check` set to `support_topic.quote.v1`. Its observations include the typed topic and quote plus verified `evidence` on complete answers. A candidate can block release with `wrong_topic`, `unmatched_quote` or both. The API rereads the original sources at decision time.
 
 Reports contain one pair per case in suite order for each repeat, up to eight pairs. Clients check each completed answer against the checker and bind quote evidence to the original case message and the corresponding version’s prompt and execution contract. Topic-only answers omit evidence. Unavailable results retain their status without an answer or evidence.
 
-Use the following operations under `/api/v1/namespaces/{ns}/graphs/support_topic`. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
+Use the following operations under `/api/v1/namespaces/{ns}/graphs/{graph}`. Substitute the protected graph name for `support_topic` in the CLI examples. The OIDC Console uses the same operations under `/console/api/v1` with a live session, same-origin checks and CSRF protection. Responses use `no-store`.
 
 | HTTP | CLI | Operating MCP | Python client |
 | --- | --- | --- | --- |
@@ -251,7 +251,7 @@ Each successful action returns HTTP 200 with a staging receipt, actor, action, t
 
 ### Run a synthetic experiment
 
-The [recorded queue](experiments.md) uses the same graph path and authorization as paired staging. Use `/api/v1/namespaces/{ns}/graphs/support_topic` as the prefix. The Console uses the session equivalent with same-origin and CSRF checks.
+The [recorded queue](experiments.md) uses the same graph path and authorization as paired staging. Use `/api/v1/namespaces/{ns}/graphs/{graph}` as the prefix with the same protected name. The Console uses the session equivalent with same-origin and CSRF checks.
 
 | HTTP | CLI | Operating MCP | Python client |
 | --- | --- | --- | --- |
@@ -410,11 +410,13 @@ Send `POST /api/v1/hooks/default/feedback/orders` with the graph parameters as t
 | `webhook-timestamp` | Decimal Unix seconds within five minutes of the API clock. Refresh it and sign again for a late retry. |
 | `webhook-signature` | `v1,` followed by the standard Base64 HMAC-SHA256 of `id.timestamp.body`. Use the decoded key bytes. A space-separated list may contain several signatures, up to 1,024 bytes total. |
 
-The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Ordinary deliveries use the active default at acceptance. For the [configured checkout label](architecture.md#receiving-a-checkout-repair-request), the server selects the pinned repair version even if the default changes. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. An HTTP 200 replay of an accepted delivery returns the original receipt with `status: "pending"` even after the run succeeds. A separately authorized reader can check the current state with `kora events run_ID` and read successful output with `kora result run_ID`.
+The body contains parameters only. It cannot select a version, supply grants or override secret enforcement. Ordinary deliveries use the active default at acceptance. For the [configured repair label](architecture.md#receiving-a-checkout-repair-request), the server selects the pinned repair version even if the default changes. The default overlap policy for webhooks is `queue`. A new run returns 201. A skip or a [saved receipt](data.md#webhook-receipts) returns 200, including after changing the default. An HTTP 200 replay of an accepted delivery returns the original receipt with `status: "pending"` even after the run succeeds. A separately authorized reader can check the current state with `kora events run_ID` and read successful output with `kora result run_ID`.
 
 Invalid authentication returns 401 (`API007`). Paused bindings and lost permission return 403. Invalid inputs return 422. Reusing a delivery ID with different canonical parameters returns 409 (`API004`). A full backlog returns 409 (`API002`) without consuming the ID or capacity. Retry a transient failure with the same ID and parameters.
 
-The [GitHub label adapter](../examples/ci-intake/github-label.md) sends the same three headers and a bare parameter object to `POST /api/v1/hooks/default/review_checkout_repair/checkout_issue`. The binding ID, owner and [derived delivery ID](data.md#webhook-receipts) must match the server configuration. A mismatched owner or delivery is forbidden. The sender accepts only an accepted run receipt for the pinned version. The Inbox form shows the requesting GitHub user ID, issue number, repository ID and failed attempt beside the local change. If publication is configured, the reviewer also sees the destination and whether it is simulated or live.
+The [GitHub label adapter](../examples/ci-intake/github-label.md) sends the same three headers and a bare parameter object to `POST /api/v1/hooks/{ns}/{graph}/{trigger_name}` on the loopback Team listener. With a [product binding](architecture.md#receiving-a-checkout-repair-request), the adapter requires the administrator's private `product` settings for the route names, exact Actions job and local parameters. Without that binding it accepts only the checkout example, using `default/review_checkout_repair/checkout_issue`, `e2e-checkout` and the tutorial inputs. GitHub supplies no parameters.
+
+The binding ID, owner and [derived delivery ID](data.md#webhook-receipts) must match the server configuration. A mismatched owner or delivery is forbidden. The sender accepts only an accepted run receipt for the pinned version. The Inbox form shows the requesting GitHub user ID, issue number, repository ID and failed attempt beside the local change. If publication is configured, the reviewer also sees the destination and whether it is simulated or live.
 
 ### Graph access from the console
 
@@ -423,6 +425,8 @@ When both the console and graph services are enabled, the [console](../src/kora/
 The HTML advertises the version reader with the `kora-topology` meta tag set to `enabled`. The console matches the graph name, version ID and number to the event page before displaying a map.
 
 The details route accepts the same optional `graph_version` selector. The response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. A retired release or an unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
+
+For the configured recorded evaluation target, the session details response includes `X-Kora-Evaluations: recorded` when the namespace ID, graph ID and name match. The exact classifier also gets `X-Kora-Experiments: recorded`. These display hints confer no access. They are absent from bearer responses, topology and retired versions.
 
 The console POST requires the configured origin, matching CSRF cookie and header, an idempotency key and a JSON body pinning `graph_version`. It rejects secret enforcement overrides and query parameters. The server rechecks the session after reading the body. Both entry points share the [trigger handler](../src/kora/api/run_trigger_route.py), including permission, replay, graph account, input and capacity checks. Viewing a release or receiving a run ID grants no result access.
 

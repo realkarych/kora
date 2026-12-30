@@ -117,6 +117,7 @@ async def test_team_request_through_scheduler_to_tool_free_claim(
         clock,
         LIMITS,
         UNCERTAINTY,
+        identifiers=setup.processor.identifiers,
         team=execution,
     )
     worker_app = create_application(

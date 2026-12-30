@@ -1,5 +1,6 @@
 import asyncio
 import json
+import subprocess
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -9,6 +10,8 @@ import pytest
 
 from kora.engine.report_inputs import SummarySource
 from kora.ir import transforms
+from kora.ir.feedback import feedback_topics
+from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_dag import builtin_config
 from kora.protocols.evidence import (
@@ -18,7 +21,9 @@ from kora.protocols.evidence import (
 )
 from kora.runner.registry import FirstClosureRecord
 from kora.standalone import feedback_report
+from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.report_process import (
+    LEGACY_FEEDBACK_REVISION,
     ReportInvalid,
     ReportProcessError,
     report_launch,
@@ -64,6 +69,7 @@ def test_only_the_pinned_code_is_supplied_to_the_isolated_interpreter(
         "-B",
         "-c",
         script.decode("ascii"),
+        *(() if builtin else ("--kora-worker",)),
     )
 
 
@@ -268,3 +274,165 @@ def test_interruption_settles_the_registered_group(
     assert closure.evidence is not None
     assert isinstance(closure.evidence.runtime, TerminationReceipt)
     assert closure.evidence.runtime.scope == EvidenceScope.LEADER_GROUP
+
+
+def _rank_request(
+    topic: JsonObject, labels: tuple[str, ...], first: JsonObject | None = None
+) -> ReportRequest:
+    def group(rule: JsonObject) -> JsonObject:
+        return {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {"topic": rule},
+        }
+
+    groups: JsonObject = {"type": "array", "items": group(topic)}
+    if first is not None:
+        groups["prefixItems"] = [group(first)]
+    rules = feedback_topics(
+        {
+            "type": "object",
+            "required": ["groups"],
+            "properties": {"groups": groups},
+        }
+    )
+    assert rules is not None
+    params: JsonObject = {
+        "messages": [
+            {"id": str(i), "customer_id": "C1", "text": "Incident"}
+            for i in range(len(labels))
+        ]
+    }
+    summary: JsonObject = {
+        "groups": [
+            {"topic": name, "message_ids": [str(i)]} for i, name in enumerate(labels)
+        ]
+    }
+    source = SummarySource("run", "version", "rank", (), params, topics=rules)
+    return ReportRequest(source, {"groups": summary})
+
+
+@pytest.mark.parametrize(
+    "labels", [("returns", "damage"), ("damage", "billing"), ("loss", "returns")]
+)
+@pytest.mark.asyncio
+async def test_pinned_report_enforces_each_group_position(
+    tmp_path: Path, labels: tuple[str, ...]
+) -> None:
+    closure = local_closure(tmp_path.resolve())
+    request = _rank_request(
+        {"enum": ["returns", "warehouse"]},
+        labels,
+        first={"const": "damage", "enum": ["damage", "loss", "returns"]},
+    )
+
+    with pytest.raises(ReportInvalid) as child:
+        await run_report(
+            payload=request.stdin(),
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=asyncio.Event(),
+            closure=closure,
+        )
+    with pytest.raises(FeedbackInvalid) as reader:
+        request.verify_saved({}, request.revision)
+
+    assert child.value.reason == reader.value.reason == "invalid_topic"
+    assert closure.evidence is not None
+    assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
+
+
+@pytest.mark.parametrize("args", [(), ("--kora-worker",)])
+def test_public_module_rejects_worker_vocabulary(
+    tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    request = _rank_request({"const": "damage"}, ("damage",))
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-m", "kora.standalone.feedback_report", *args],
+        input=request.stdin(),
+        cwd=tmp_path,
+        env={},
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert result.returncode == feedback_report.ReportFailure.INVALID_REPORT_INPUT
+    assert not (tmp_path / "report.json").exists()
+
+
+@pytest.mark.parametrize("revision", [LEGACY_FEEDBACK_REVISION, report_revision()])
+def test_legacy_stdin_preserves_server_checks_for_each_position(revision: str) -> None:
+    request = _rank_request(
+        {"const": "billing"}, ("billing", "delivery"), first={"const": "delivery"}
+    )
+    stdin = json.loads(request.stdin())
+    result = ReportResult(json.dumps(feedback_report.checked_report(stdin)).encode(), 5)
+
+    with pytest.raises(FeedbackInvalid) as error:
+        result.checked(request, revision=revision)
+
+    assert stdin == request.document()
+    assert error.value.reason == "invalid_topic"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"enum": ["billing", "returns"]},
+        {"enum": ["billing", "returns"], "const": "billing"},
+    ],
+)
+def test_old_report_revision_requires_the_old_vocabulary(rule: JsonObject) -> None:
+    prior = "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
+    old = _rank_request({"enum": ["billing", "delivery"]}, ("billing",))
+    overlap = _rank_request(rule, ("billing",))
+    new = _rank_request({"const": "damage"}, ("damage",))
+    original: JsonObject = {
+        "topics": [{"topic": "billing", "customers": 1, "message_ids": ["0"]}]
+    }
+    damage: JsonObject = {
+        "topics": [{"topic": "damage", "customers": 1, "message_ids": ["0"]}]
+    }
+
+    old.verify_saved(original, prior)
+    overlap.verify_saved(original, overlap.revision)
+    new.verify_saved(damage, new.revision)
+
+    assert old.revision == new.revision == report_revision()
+    assert old.revision != prior
+    with pytest.raises(FeedbackInvalid):
+        overlap.verify_saved(original, prior)
+    with pytest.raises(FeedbackInvalid):
+        new.verify_saved(damage, prior)
+    with pytest.raises(FeedbackInvalid):
+        old.verify_saved(original, "0" * 64)
+    with pytest.raises(FeedbackInvalid):
+        old.verify_saved(damage, prior)
+    with pytest.raises(FeedbackInvalid):
+        new.verify_saved(original, new.revision)
+    with pytest.raises(FeedbackInvalid):
+        new.verify_saved(
+            {"topics": [{"topic": "damage", "customers": True, "message_ids": ["0"]}]},
+            new.revision,
+        )
+
+
+def test_report_uses_items_after_the_last_prefix_constraint() -> None:
+    request = _rank_request(
+        {"enum": ["returns", "warehouse"]},
+        ("damage", "warehouse", "returns"),
+        first={"const": "damage"},
+    )
+    value: JsonObject = {
+        "topics": [
+            {"topic": "damage", "customers": 1, "message_ids": ["0"]},
+            {"topic": "returns", "customers": 1, "message_ids": ["2"]},
+            {"topic": "warehouse", "customers": 1, "message_ids": ["1"]},
+        ]
+    }
+    result = ReportResult(json.dumps(value).encode(), 5)
+
+    output, receipt = result.checked(request)
+
+    assert output == value
+    assert receipt["commit"] == request.revision

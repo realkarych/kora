@@ -7,6 +7,7 @@ from kora.engine.deterministic_eval import Check, Control, DeterministicEvaluato
 from kora.protocols.boundary import BoundaryModel
 
 DELAYS = (0, 1, 3, 4)
+CHECKOUT_FILE = "tests/test_checkout.py"
 PENDING = "AssertionError: expected ready, got pending"
 Observation: TypeAlias = Literal[
     "late_update",

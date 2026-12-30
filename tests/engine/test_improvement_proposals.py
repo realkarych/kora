@@ -20,6 +20,7 @@ from kora.engine.graph_version_identity import (
     read_graph_version_identity,
 )
 from kora.engine.improvement_proposals import (
+    INSTRUCTION,
     QUOTE,
     QUOTE_LENGTH,
     SKILL,
@@ -29,6 +30,7 @@ from kora.engine.improvement_proposals import (
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.graph_json import TextBudget, render_object
 from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.review import ReviewRule
 from kora.protocols.improvement import GraphEdit
 from tests.db.seed import START
 from tests.engine.eval_support import example, plan_for, trials_for
@@ -77,12 +79,14 @@ def prepare(raw: JsonObject) -> PreparedGraphVersionIdentity:
     )
 
 
-def checked(raw: JsonObject, version: str) -> CheckedGraphVersionIdentity:
+def checked(
+    raw: JsonObject, version: str, *, graph_id: str = "graph"
+) -> CheckedGraphVersionIdentity:
     prepared = prepare(raw)
     digests = prepared.digests
     row = GraphVersionRow(
         version,
-        "graph",
+        graph_id,
         1,
         prepared.values.ir,
         digests.ir_digest,
@@ -97,7 +101,7 @@ def checked(raw: JsonObject, version: str) -> CheckedGraphVersionIdentity:
         START,
         "active",
     )
-    pin = GraphVersionPin("graph", version, digests.execution_contract_digest)
+    pin = GraphVersionPin(graph_id, version, digests.execution_contract_digest)
     return read_graph_version_identity(row, pin, limits=LIMITS)
 
 
@@ -183,3 +187,117 @@ def test_configurable_threshold_and_manual_escalation_are_distinct() -> None:
     assert severe
     assert not single.qualifies(2, None)
     assert not group.qualifies(3, "critical_failure")
+
+
+@pytest.mark.parametrize("edit", [QUOTE, WAIT])
+def test_built_in_changes_survive_a_graph_rename(edit: GraphEdit) -> None:
+    before, after = graphs(edit)
+    task, step = (
+        ("flaky_test", "propose") if edit == WAIT else ("ci_decision", "triage")
+    )
+    for raw in (before, after):
+        child(raw, "graph")["id"] = "incident_response"
+    baseline, candidate = checked(before, "v1"), checked(after, "v2")
+
+    verified = check_graph_edit(baseline, candidate, task, step, edit)
+
+    assert verified == edit
+
+
+@pytest.fixture(scope="module")
+def declared_rule() -> tuple[JsonObject, JsonObject, ReviewRule]:
+    before, after = graphs()
+    rule = ReviewRule(
+        kind="field_equals.v1",
+        task="ci_decision",
+        step="triage",
+        field="next_action",
+        outcomes=("inspect_test", "inspect_runner", "get_upstream_log"),
+        refusals=(),
+        baseline="inspect_test",
+    )
+    for raw in (before, after):
+        child(raw, "graph")["review"] = rule.model_dump(mode="json")
+    return before, after, rule
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"prompt": "Replacement"},
+        {"permission_mode": "bypass"},
+        {"workspace": {"repo": "changed"}},
+        {"mcp": True},
+        {"skills": ["skills/other/SKILL.md"]},
+        {"sandbox": "full_access"},
+        {"system_prompt_append": "Override"},
+        {"model": "other"},
+    ],
+)
+def test_declared_rule_rejects_changes_beyond_one_append(
+    declared_rule: tuple[JsonObject, JsonObject, ReviewRule], change: JsonObject
+) -> None:
+    before, after, rule = deepcopy(declared_rule)
+    child(after, "graph", "nodes", "triage", "config").update(change)
+    baseline, candidate = checked(before, "v1"), checked(after, "v2")
+
+    with pytest.raises(ValueError, match="prompt append|beyond") as error:
+        check_graph_edit(baseline, candidate, rule, "triage", INSTRUCTION)
+
+    assert str(error.value) in (
+        "expected a prompt append",
+        "candidate differs beyond the approved graph edit",
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["", "  ", "one\ntwo", "{{data}}", "{resource_root}", "я" * 257, "inspect_test"],
+)
+def test_instruction_is_one_new_bounded_literal(
+    declared_rule: tuple[JsonObject, JsonObject, ReviewRule], line: str
+) -> None:
+    before, after, rule = deepcopy(declared_rule)
+    prompt = child(before, "graph", "nodes", "triage", "config")["prompt"]
+    child(after, "graph", "nodes", "triage", "config")["prompt"] = f"{prompt}\n{line}"
+    baseline, candidate = checked(before, "v1"), checked(after, "v2")
+
+    with pytest.raises(ValueError, match="literal") as error:
+        check_graph_edit(baseline, candidate, rule, "triage", INSTRUCTION)
+
+    assert "instruction" in str(error.value)
+
+
+def test_named_custom_rule_cannot_take_a_legacy_edit_or_change_the_checker(
+    declared_rule: tuple[JsonObject, JsonObject, ReviewRule],
+) -> None:
+    before, after, rule = deepcopy(declared_rule)
+    baseline, candidate = checked(before, "v1"), checked(after, "v2")
+    child(after, "graph", "review")["baseline"] = "inspect_runner"
+    changed = checked(after, "v2")
+
+    with pytest.raises(ValueError, match="unapproved") as legacy:
+        check_graph_edit(baseline, candidate, rule.task, rule.step, QUOTE)
+    with pytest.raises(ValueError, match="unexpected") as mismatch:
+        check_graph_edit(baseline, changed, rule, rule.step, INSTRUCTION)
+
+    assert "graph comparison" in str(legacy.value)
+    assert "review rule" in str(mismatch.value)
+
+
+@pytest.mark.parametrize(("graph_id", "version"), [("other", "v2"), ("graph", "v1")])
+def test_proposal_requires_two_versions_of_the_same_graph(
+    declared_rule: tuple[JsonObject, JsonObject, ReviewRule],
+    graph_id: str,
+    version: str,
+) -> None:
+    before, after, rule = deepcopy(declared_rule)
+    baseline, candidate = (
+        checked(before, "v1"),
+        checked(after, version, graph_id=graph_id),
+    )
+
+    with pytest.raises(ValueError, match="unapproved") as error:
+        check_graph_edit(baseline, candidate, rule, rule.step, INSTRUCTION)
+
+    assert "graph comparison" in str(error.value)

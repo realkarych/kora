@@ -174,7 +174,9 @@ Use `kora demo --run` in a personal shell after setup to classify four messages.
 
 ### Weekly report with customer deduplication
 
-`weekly_report` pairs an agent (`triage`) with the built-in `feedback_report` step (`rank`). Python rejects invented, missing, or duplicate message IDs and counts unique `customer_id` values per topic (`groups` mode accepts only `billing` and `delivery`).
+`weekly_report` pairs an agent (`triage`) with the built-in `feedback_report` step (`rank`). Python rejects invented, missing, or duplicate message IDs and counts unique `customer_id` values per topic.
+
+Kora 0.1.3 accepts only `billing` and `delivery` in `groups` mode. On `master`, set the topics in the agent’s output schema. For warehouse incidents, change the prompt, set `enum=["warehouse", "damage", "returns"]` on `topic` and use `max_items=3` on `groups`. Use up to 128 distinct topics with the same syntax as message IDs.
 
 In this batch, customer `C1` sends two delivery complaints (`M1` and `M3`), `C3` sends `M4`, and `C2` sends one billing message (`M2`).
 

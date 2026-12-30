@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 
 from kora.engine.attempt_inputs import BoundAttemptInput
+from kora.ir.feedback import FeedbackTopics
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.transforms import InvalidTransform, project
 from kora.ir.validation_diagnosis import ValidationDiagnosis, pointer_child
@@ -50,6 +51,7 @@ class SummarySource:
     config: JsonObject | None = None
     branch_values: tuple[BranchValue, ...] = field(default=(), compare=False)
     branch_pending: frozenset[str] = field(default=frozenset(), compare=False)
+    topics: FeedbackTopics | None = None
 
     def resolve(self, summaries: dict[str, JsonObject]) -> JsonObject:
         if self.bound is None:

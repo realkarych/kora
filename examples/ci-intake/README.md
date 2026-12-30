@@ -2,6 +2,8 @@
 
 `e2e-checkout` failed on `test_order_ready_banner`. Should an engineer request a fix, or just ask where to look next? For a Team start, use the [GitHub label adapter](github-label.md) with a pinned engineer, issue, failed attempt and repair version. A label requests a change. A different authorized reviewer decides whether to approve it. A direct CI signal only suggests a diagnosis.
 
+For your own repository, use the [product settings](github-label.md#configure-your-product) with a reviewed graph, one Git path and your own checker. The [invoice test](../../tests/team_authorization/test_product_label.py) exercises two incidents with a temporary repository and simulated GitHub. The checkout job, banner assertion, fixed event schedule and public signing key below are tutorial fixtures.
+
 ## Try the routing offline
 
 From a trusted checkout with the [development environment](../../design/verification.md#local-checks) installed, run the synthetic exercise.
@@ -32,7 +34,7 @@ For a trusted local sender, [rehearse the Team webhook](team-webhook.md) through
 
 ## Prepare one manual Team start offline
 
-Use this path only when `KORA_TEAM_REPAIR_LABEL` is unset. The Operator first confirms that user 41 may request a fix for issue #17 and
+This synthetic checkout exercise requires both `KORA_TEAM_REPAIR_LABEL` and `intake` to be absent. The [manual helper](label.py) cannot authorize a product webhook. The Operator first confirms that user 41 may request a fix for issue #17 and
 that run 61, attempt 2 is still the linked failure. Keep [that record](confirmed.json)
 separate from the event. Its delivery UUID and SHA-256 identify the exact body.
 For a different checkout, use a private copy with the independently confirmed CI

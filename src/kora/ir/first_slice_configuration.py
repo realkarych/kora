@@ -16,6 +16,7 @@ from kora.ir.feedback import (
     FEEDBACK_COMMAND,
     FEEDBACK_RETRY_HINT,
     FEEDBACK_RETRY_REFUSAL,
+    MAX_FEEDBACK_TOPICS,
     ReportBranchIssue,
     check_report_branch,
     report_join,
@@ -297,13 +298,14 @@ class ConfigurationChecks:
             agent = graph.nodes[agent_name]
             if not valid_feedback_topics(agent):
                 self.refuse(
-                    "Built-in feedback_report supports only billing and delivery.",
+                    "Built-in feedback_report requires bounded topic identifiers.",
                     ("graph", "nodes", agent_name, "config", "output_schema"),
                     agent.source,
                     agent_name,
                     hint=(
                         "Require a groups array and a topic in each group. "
-                        'Set the topic enum to ["billing", "delivery"] or a subset.'
+                        f"Use const or a unique enum with up to {MAX_FEEDBACK_TOPICS} "
+                        "distinct topics overall. Use the message ID syntax."
                     ),
                 )
         edges: dict[str, set[str]] = {name: set() for name in graph.nodes}

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.api.graph_services import GraphServices
 from kora.api.launchable_graphs import CheckedDetails, describe
 from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
-from kora.db.graph_catalog import InvalidGraphEntry, read_graph_entries
+from kora.db.graph_catalog import GRAPH_NAME, InvalidGraphEntry, read_graph_entries
 from kora.db.graph_value_json import ObjectReader
 from kora.db.protection import (
     Protection,
@@ -226,12 +226,12 @@ async def configure_protection(
     namespace: str,
     namespace_id: str,
     settings: ProtectionSettings,
-) -> None:
+) -> str:
     if namespace_id != settings.namespace_id:
         raise ProtectionRejected()
     deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
 
-    async def apply(writer: AsyncConnection) -> None:
+    async def apply(writer: AsyncConnection) -> str:
         graph_id = settings.graph_id
         await TransitionLocks(writer).acquire_scopes(
             (
@@ -244,6 +244,7 @@ async def configure_protection(
         name = await lock_protection_graph(writer, namespace_id, graph_id)
         if not isinstance(name, str) or not await writer.run_sync(protection_available):
             raise ProtectionRejected()
+        name = GRAPH_NAME.validate_python(name)
         if isinstance(settings, ProtectGraph) and not supports_protection(services):
             raise ProtectionRejected()
         latest = await protection(writer)
@@ -251,7 +252,7 @@ async def configure_protection(
         if previous is not None and previous.settings_digest == settings.digest(
             services.selection.harness
         ):
-            return
+            return name
         if latest is not None and latest.enabled and latest.graph_id != graph_id:
             raise ProtectionRejected()
         if settings.expected_revision != (previous.revision if previous else 0):
@@ -294,5 +295,6 @@ async def configure_protection(
             payload,
             now,
         )
+        return name
 
-    await services.database.run(apply)
+    return await services.database.run(apply)

@@ -89,6 +89,7 @@ def worker(
         AuthorityClock(case.clock.now()),
         LIMITS,
         UNCERTAINTY,
+        identifiers=case.identifiers,
         team=team,
     )
 

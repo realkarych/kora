@@ -9,6 +9,7 @@ import stat
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
+from enum import Enum
 from functools import partial
 from itertools import count
 from pathlib import Path
@@ -19,19 +20,23 @@ from pydantic import MISSING, ValidationError
 from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.app_server_errors import NativeErrorRefused
-from kora.plugins.harness.codex.app_server_messages import MessageRefused
+from kora.plugins.harness.codex.app_server_messages import (
+    MessageFailure,
+    MessageRefused,
+)
 from kora.plugins.harness.codex.app_server_output import OutputRefused
-from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, RpcError
+from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, RpcError, RpcFailure
 from kora.plugins.harness.codex.app_server_session import SessionRefused
 from kora.plugins.harness.codex.app_server_startup import StartupError
-from kora.plugins.harness.codex.app_server_tools import ToolRefused
-from kora.plugins.harness.codex.app_server_turn import TurnError
+from kora.plugins.harness.codex.app_server_tools import ToolFailure, ToolRefused
+from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.app_server_usage import UsageError
 from kora.plugins.harness.codex.chatgpt import (
     PERSONAL_DISABLED,
     PERSONAL_ENABLED,
     ChatGPTRefused,
     ChatGPTTurn,
+    NativeItemRefused,
     run_chatgpt_turn,
     shell_environment,
 )
@@ -75,8 +80,38 @@ TURN_FAILURES = (
 T = TypeVar("T")
 
 
+class TurnStage(Enum):
+    STREAM_INCOMPLETE = "stream_incomplete"
+    ITEM_INVALID = "protocol_item_invalid"
+    RESPONSE_INVALID = "protocol_response_invalid"
+    TURN_FAILED = "turn_failed"
+
+
 class PersonalTurnError(Exception):
-    pass
+    def __init__(
+        self, reason: str, *, stage: TurnStage = TurnStage.TURN_FAILED
+    ) -> None:
+        self.stage = stage
+        super().__init__(reason)
+
+
+def _codex_stage(error: Exception) -> TurnStage:
+    match error:
+        case (
+            NativeItemRefused()
+            | ToolRefused(reason=ToolFailure.INVALID_OBSERVATION)
+            | MessageRefused(reason=MessageFailure.INVALID_MESSAGE)
+        ):
+            return TurnStage.ITEM_INVALID
+        case RpcError(reason=RpcFailure.DISCONNECTED | RpcFailure.TRUNCATED):
+            return TurnStage.STREAM_INCOMPLETE
+        case (
+            RpcError(reason=RpcFailure.INVALID_FRAME)
+            | TurnError(reason=TurnFailure.INVALID_COMPLETION)
+        ):
+            return TurnStage.RESPONSE_INVALID
+        case _:
+            return TurnStage.TURN_FAILED
 
 
 class _ShutdownUnconfirmed(PersonalTurnError):
@@ -363,7 +398,12 @@ async def run_gated_chatgpt_turn(
             authorize=authorize,
         )
         if profile is None:
-            return await turn
+            try:
+                return await turn
+            except TURN_FAILURES as error:
+                raise PersonalTurnError(
+                    error.reason.value, stage=_codex_stage(error)
+                ) from None
         return await _team_turn(turn, stop, deadline)
     finally:
         await joined(
@@ -502,28 +542,25 @@ async def run_personal_turn(
     search_path: str = os.defpath,
     options: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ChatGPTTurn:
-    try:
-        async with personal_process(
-            executable=executable,
-            profile=".codex",
-            build_launch=partial(personal_launch, settings=options),
+    async with personal_process(
+        executable=executable,
+        profile=".codex",
+        build_launch=partial(personal_launch, settings=options),
+        deadline=deadline,
+        stop=stop,
+        closure=closure,
+        worktree=worktree,
+        search_path=search_path,
+    ) as (gate, home, root, workspace):
+        return await run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=workspace,
+            scratch=root / "scratch",
+            prompt=prompt,
+            output_schema=output_schema,
+            sink=sink,
             deadline=deadline,
             stop=stop,
             closure=closure,
-            worktree=worktree,
-            search_path=search_path,
-        ) as (gate, home, root, workspace):
-            return await run_gated_chatgpt_turn(
-                gate,
-                home=home,
-                workspace=workspace,
-                scratch=root / "scratch",
-                prompt=prompt,
-                output_schema=output_schema,
-                sink=sink,
-                deadline=deadline,
-                stop=stop,
-                closure=closure,
-            )
-    except TURN_FAILURES as error:
-        raise PersonalTurnError(error.reason.value) from None
+        )

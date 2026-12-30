@@ -1,16 +1,16 @@
 import { QuoteEvidence } from './QuoteEvidence'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, sessionRequest } from './api/currentSession'
-import { checked, receipt, type Action, type Evaluations, type Observation, type Report } from './api/evaluations'
+import { checked, receipt, stagingRoot, type Action, type Evaluations, type Observation, type Report } from './api/evaluations'
 import { valid, type Status } from './api/candidates'
-import { allowedBrowserOrigin, exactMatch, isRecord, namespacePattern, readResponse, runBudget } from './api/runEvents'
+import { allowedBrowserOrigin, isRecord, readResponse, runBudget } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
 import { restoreFocus } from './runNavigation'
 import Experiments from './Experiments'
 import './evaluations.css'
 
 type Props = {
-  experiments?: boolean; namespace: string; version: string; marker: string; expire: () => void; unconfirmed: () => void
+  experiments?: boolean; namespace: string; graph: string; version: string; marker: string; expire: () => void; unconfirmed: () => void
 }
 class ReportConflict extends Error {}
 
@@ -151,7 +151,7 @@ function hasControl(text: string) {
   return false
 }
 
-export default function EvaluationPanel({ experiments, namespace, version, marker, expire, unconfirmed }: Props) {
+export default function EvaluationPanel({ experiments, namespace, graph, version, marker, expire, unconfirmed }: Props) {
   const [view, setView] = useState<View>()
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
@@ -201,8 +201,8 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
     let notice = ''
     let invalid = false
     try {
-      if (!allowedBrowserOrigin(location.origin) || !exactMatch(namespacePattern, namespace)) throw new Error()
-      const root = '/console/api/v1/namespaces/' + namespace + '/graphs/support_topic/'
+      if (!allowedBrowserOrigin(location.origin)) throw new Error()
+      const root = stagingRoot(namespace, graph)
       async function exchange(path: string, body?: string) {
         budget.check()
         if (csrfToken() !== marker) throw new Error()
@@ -218,7 +218,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
         if (!response.ok) {
           if (response.status < 500) submitting.current = false
           notice = response.status === 403 ? 'Access changed. Check your team permissions.'
-            : response.status === 404 ? 'Recorded evaluations are unavailable on this installation.'
+            : response.status === 404 ? 'Recorded evaluations are unavailable for this graph.'
               : 'Check the frozen files, selection and permissions, then refresh.'
           throw new Error()
         }
@@ -229,7 +229,14 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
       }
       async function read(id?: string) {
         const value = await exchange('evals' + (id ? '?plan=' + id : ''))
-        if (!checked(value, namespace, id)) throw new Error()
+        if (!checked(value, namespace, graph, id)) throw new Error()
+        return value
+      }
+      async function candidatesFor(current: Evaluations) {
+        const value = await exchange('candidates')
+        const pinned = current.report?.plan
+        if (!valid(value, graph) || !value.can_stage || value.revision !== current.revision || value.default_version !== current.selected
+          || (pinned && (value.graph_id !== pinned.graph_id || value.namespace_id !== pinned.namespace_id))) throw new Error()
         return value
       }
       async function inspect(id: string) {
@@ -251,6 +258,8 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
         const reviewed = data.items.find(item => item.plan_id === requested)
         const decision = action === 'release' || action === 'reject'
         if (current.revision !== data.revision || current.selected !== data.selected || !permitted(current, action, plan)
+          || (current.report && data.report && (current.report.plan.graph_id !== data.report.plan.graph_id
+            || current.report.plan.namespace_id !== data.report.plan.namespace_id))
           || (!independent && (!target || target.plan_id !== plan || target.plan_digest !== reviewed?.plan_digest
             || target.revision !== reviewed.revision || target.state !== reviewed.state
             || current.can_read !== data.can_read || (!metadata && current.report?.plan.id !== plan)))
@@ -267,9 +276,12 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
             reason: action === 'start' ? undefined : reason.current?.value.trim() }
           let body = JSON.stringify(command)
           if (action === 'propose') {
-            invalid = true
             const candidate = trial.current?.value
-            if (!candidate || !view.candidates?.candidates.some(row => row.candidate_id === candidate)) throw new Error()
+            const fresh = await candidatesFor(current)
+            if (!candidate || !view.candidates?.candidates.some(row => row.candidate_id === candidate)
+              || fresh.graph_id !== view.candidates.graph_id || fresh.namespace_id !== view.candidates.namespace_id
+              || !fresh.candidates.some(row => row.candidate_id === candidate)) throw new Error()
+            invalid = true
             body = JSON.stringify({ ...base, candidate_id: candidate }).slice(0, -1) + ',"suite":' + proposal(suite.current) + ',"rules":' + proposal(rules.current) + '}'
             if (new TextEncoder().encode(body).length > 32768) throw new Error()
             invalid = false
@@ -282,12 +294,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
           current = current.can_read && !metadata && action !== 'rollback' ? await inspect(result.plan_id) : await read()
         }
       }
-      let candidates: Status | undefined
-      if (current.can_propose) {
-        const value = await exchange('candidates')
-        if (!valid(value, 'support_topic') || value.revision !== current.revision || value.default_version !== current.selected) throw new Error()
-        candidates = value
-      }
+      const candidates = current.can_propose ? await candidatesFor(current) : undefined
       setChoice(undefined)
       const selection = !current.can_read && current.items.some(item => item.plan_id === requested) ? requested : undefined
       setView({ data: current, candidates, selection })
@@ -321,7 +328,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
     <summary data-focus="evaluations">Evaluations and decisions</summary>
     <div className="eval-line">
       <div ref={focus} tabIndex={-1} role="status" aria-live="polite">
-        <strong>Recorded staging only</strong>{data && <> · Live v{data.selected_number} · Revision {data.revision}</>}
+        <strong>Recorded staging only</strong>{data && <> · Default v{data.selected_number} · Revision {data.revision}</>}
         {busy ? <p>Checking current evidence…</p> : message && <p>{message}</p>}
       </div>
       <button type="button" disabled={busy} onClick={() => { void load(plan) }}>Refresh evaluations</button>
@@ -330,7 +337,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
       {version !== data.selected && <p className="eval-reasons">The launch form above stays pinned to its version. Reopen the graph to use the new default.</p>}
       {!data.available && <p>The recorded worker is unavailable.</p>}
       {!data.can_read && <p>Transcript access is required to inspect pairs.</p>}
-      {data.items.length === 0 ? <p>No saved evaluations. Stage a prompt under Release candidates to begin.</p>
+      {data.items.length === 0 ? <p>No saved evaluations.{data.can_propose && ' Stage a prompt under Release candidates to begin.'}</p>
         : <label>Saved evaluations
           <select value={plan ?? ''} disabled={busy} onChange={event => { void load(event.currentTarget.value) }}>
             {!plan && <option value="">{data.can_read ? 'Select a report' : 'Select a plan'}</option>}
@@ -346,7 +353,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
           onClick={event => { if (action === 'start') void load(plan, action); else choose(action, event.currentTarget) }}>{labels[action]}</button>)}
         {experiments && digest && data.report?.plan.rules.check === 'support_topic.exact.v1'
           && data.report.eligible && data.report.actions.includes('release') && !data.report.experiment_decision &&
-          <Experiments namespace={namespace} marker={marker} expire={expire} unconfirmed={unconfirmed} proposal={{
+          <Experiments graph={graph} namespace={namespace} marker={marker} expire={expire} unconfirmed={unconfirmed} proposal={{
             plan_id: data.report.plan.id, digest, report_digest: data.report.report_digest,
             baseline: data.report.plan.baseline.number, trial: data.report.plan.trial.number, reload: () => { void load(plan) },
           }} />}
@@ -387,7 +394,7 @@ export default function EvaluationPanel({ experiments, namespace, version, marke
       </form>}
       {data.can_propose && !!view.candidates?.candidates.length && <details key={String(data.revision) + ':' + (plan ?? '')}>
         <summary>Plan a new evaluation</summary>
-        <p>Use the installation’s pinned files. A different person must confirm this plan before an operator starts it.</p>
+        <p>Use the pinned files with billing, delivery or other as the expected topic. A different person must confirm the plan before an operator starts it.</p>
         <form onSubmit={event => { event.preventDefault(); void load(plan, 'propose') }}>
           <label>Staged candidate<select ref={trial} required disabled={busy}>
             {view.candidates.candidates.map(item => <option key={item.candidate_id} value={item.candidate_id}>

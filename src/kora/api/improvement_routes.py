@@ -1,14 +1,17 @@
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.api.review_contract import contract, review_task
+from kora.api.review_checks import evidence_digest, fixture_inputs
+from kora.api.review_contract import read_contract, review_source
 from kora.api.review_history import Group, cause_groups, unpack
 from kora.api.review_matrix import Prepared, recordings
 from kora.db import run_reviews as store
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.protection import lock_protection_graph
 from kora.engine.eval_causes import GraphChangeEvidence
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_version_identity import (
     CheckedGraphVersionIdentity,
     GraphVersionIdentityLimits,
@@ -18,7 +21,8 @@ from kora.engine.graph_version_identity import (
 )
 from kora.engine.improvement_proposals import check_graph_edit, improvement_id
 from kora.models.improvement import GraphDraft, GraphPullRequest, Proposal, Propose
-from kora.models.run_review import ReviewEntry
+from kora.models.run_result import RunResult
+from kora.models.run_review import Assessment, ReviewEntry, ReviewInputError
 
 LIMITS = GraphVersionIdentityLimits(262144, graph_version_read_hash_bytes(262144))
 
@@ -37,7 +41,10 @@ async def _graph(
     if row is None:
         raise ValueError("missing graph version")
     pin = GraphVersionPin(graph.graph_id, graph.version_id, source.contract_digest)
-    return read_graph_version_identity(row, pin, limits=LIMITS)
+    checked = read_graph_version_identity(row, pin, limits=LIMITS)
+    if object_at(checked.values.ir, ["graph"]).get("id") != graph.name:
+        raise ValueError("unexpected published graph identity")
+    return checked
 
 
 async def propose(
@@ -51,6 +58,8 @@ async def propose(
     if (
         request.plan_digest != prepared.preview.plan_digest
         or group.view.cause_id != request.cause_id
+        or group.checker is not None
+        and group.checker != prepared.preview.checker
         or not group.review.group.qualifies(request.min_tasks, request.severe_reason)
     ):
         raise ValueError("unconfirmed threshold or verification plan")
@@ -65,10 +74,12 @@ async def propose(
     ):
         raise ValueError("control repeats must be independent")
     edit = evidence.checked_edit()
+    if group.rule is None or edit not in group.view.allowed_changes:
+        raise ValueError("unsupported improvement")
     first = request.cases[0]
     before = await _graph(reader, ns, prepared.inputs[first.example.run_id].source)
     after = await _graph(reader, ns, prepared.inputs[first.candidate_run_id].source)
-    check_graph_edit(before, after, key.task_class, key.step, edit)
+    edit = check_graph_edit(before, after, group.rule, key.step, edit)
     proposal = Proposal(
         improvement_id=improvement_id(
             key.task_class, key.version_id, key.step, key.reason
@@ -142,12 +153,141 @@ async def graph_draft(
     ), proof
 
 
+async def _entries(
+    reader: AsyncConnection, source: store.ReviewSource, now: datetime
+) -> tuple[ReviewEntry, ...]:
+    return tuple(
+        unpack(row, source)
+        for row in await store.entries(reader, source.id, now)
+        if row.document
+    )
+
+
+def _require_task(entries: tuple[ReviewEntry, ...], task: str) -> None:
+    for entry in entries:
+        previous = entry.remark or entry.assessment
+        if previous and previous.task_id != task:
+            raise ValueError("inconsistent task identity")
+
+
+async def assessed_targets(
+    reader: AsyncConnection,
+    prepared: Prepared,
+    group: Group,
+    sample: tuple[str, ...],
+    now: datetime,
+) -> tuple[str, ...]:
+    names: list[str] = []
+    for recording in recordings(prepared.pairs[0]):
+        for name in (recording.baseline_run_id, recording.candidate_run_id):
+            if name in sample:
+                assessed = name in group.assessed_runs
+            else:
+                entries = await _entries(reader, prepared.inputs[name].source, now)
+                assessed = any(row.assessment for row in entries)
+            if assessed:
+                names.append(name)
+    return tuple(names)
+
+
+def _latest_assessments(entries: tuple[ReviewEntry, ...]) -> tuple[Assessment, ...]:
+    latest: dict[str | None, datetime] = {}
+    for entry in entries:
+        if entry.assessment:
+            attempt = entry.assessment.attempt_id
+            latest[attempt] = max(entry.at, latest.get(attempt, entry.at))
+    return tuple(
+        row.assessment
+        for row in entries
+        if row.assessment and row.at == latest[row.assessment.attempt_id]
+    )
+
+
+@dataclass(frozen=True)
+class TargetResult:
+    attempt: str
+    step: str
+    evidence: str
+
+
+@dataclass(frozen=True)
+class ImprovementVerification:
+    prepared: Prepared
+    targets: dict[str, TargetResult] = field(default_factory=dict[str, TargetResult])
+
+    def observe(self, name: str, result: RunResult | None) -> None:
+        if result is not None:
+            example = self.prepared.plan.cases[0]
+            sample = self.prepared.inputs[name].sample
+            self.targets[name] = TargetResult(
+                result.attempt_id,
+                result.node_path,
+                evidence_digest(sample, result, example.expected),
+            )
+
+    def check_target(
+        self, group: Group, name: str, entries: tuple[ReviewEntry, ...]
+    ) -> None:
+        observed = self.targets.get(name)
+        assessments = _latest_assessments(entries)
+        if len({(row.check, row.reason) for row in assessments}) > 1:
+            raise ValueError("conflicting target assessments")
+        for assessment in assessments:
+            if (
+                observed is None
+                or assessment.evidence != observed.evidence
+                or assessment.attempt_id != observed.attempt
+                or assessment.step != observed.step
+                or assessment.step != group.view.step
+                or assessment.checker != self.prepared.preview.checker
+            ):
+                raise ValueError("target differs from recorded assessment")
+
+    async def check_recordings(
+        self,
+        writer: AsyncConnection,
+        ns: str,
+        group: Group,
+        sources: dict[str, store.ReviewSource],
+        sampled: dict[str, tuple[ReviewEntry, ...]],
+        now: datetime,
+    ) -> None:
+        controls = self.prepared.pairs[1:]
+        fixtures = {pair.example.conditions.fixture_sha256 for pair in controls}
+        for run in group.view.runs:
+            _, digest = await fixture_inputs(writer, ns, sources[run])
+            if digest in fixtures:
+                raise ValueError("control repeats an affected fixture")
+        for index, pair in enumerate(self.prepared.pairs):
+            for recording in recordings(pair):
+                for name in (recording.baseline_run_id, recording.candidate_run_id):
+                    if index and name in group.view.runs:
+                        raise ValueError("control repeats an affected run")
+                    source = self.prepared.inputs[name].source
+                    entries = sampled.get(name)
+                    if entries is None:
+                        entries = await _entries(writer, source, now)
+                    if await store.history_truncated(
+                        writer, source.id, now, len(entries)
+                    ):
+                        raise ReviewInputError(
+                            ("operation", "cases", index),
+                            "Review history must be complete and readable. "
+                            "Choose recordings with at most "
+                            f"{store.ENTRY_LIMIT} retained entries.",
+                        )
+                    _require_task(entries, pair.example.task_id)
+                    if index == 0:
+                        self.check_target(group, name, entries)
+
+
 async def guard_review(
     writer: AsyncConnection,
     ns: str,
     selected: store.ReviewSource,
     now: datetime,
     entry: ReviewEntry,
+    verification: ImprovementVerification | None,
 ) -> None:
     if entry.action not in (
         "assess",
@@ -166,33 +306,39 @@ async def guard_review(
         raise ValueError("graph unavailable")
     signal = entry.remark or entry.assessment
     if signal:
-        for row in await store.entries(writer, selected.id, now):
-            if row.document:
-                other = unpack(row, selected)
-                previous = other.remark or other.assessment
-                if previous and previous.task_id != signal.task_id:
-                    raise ValueError("inconsistent task identity")
+        _require_task(await _entries(writer, selected, now), signal.task_id)
         return
     if not entry.cause_id:
         raise ValueError("missing cause")
     records: list[ReviewEntry] = []
+    sources: dict[str, store.ReviewSource] = {}
+    sampled: dict[str, tuple[ReviewEntry, ...]] = {}
     for identity in await store.recent(writer, ns, selected):
-        item = await store.source(writer, ns, identity)
+        item = await review_source(writer, ns, identity)
         if item.eligible(now):
-            records.extend(
-                unpack(row, item)
-                for row in await store.entries(writer, identity, now)
-                if row.document
-            )
+            run_id = "run_" + identity
+            sources[run_id] = item
+            sampled[run_id] = await _entries(writer, item, now)
+            records.extend(sampled[run_id])
     records.sort(key=lambda row: (row.at, row.action == "reject"), reverse=True)
-    task = review_task(await contract(writer, ns, selected), selected.graph.name)
-    latest = cause_groups(task, records).get(entry.cause_id)
+    rule, graph = await read_contract(writer, ns, selected)
+    latest = cause_groups(selected.graph.name, records, rule, graph).get(entry.cause_id)
     if not latest or entry.run_id not in latest.view.runs:
         raise ValueError("cause changed")
     if entry.action in ("confirm", "reject"):
         return
     if latest.review.status != "confirmed":
         raise ValueError("cause is no longer confirmed")
+    if verification is None:
+        raise ValueError("missing verification evidence")
+    if entry.action == "propose" and len(sampled[entry.run_id]) + 2 > store.ENTRY_LIMIT:
+        raise ReviewInputError(
+            ("operation", "cases", 0),
+            "The target run needs room for both the proposal and benchmark. "
+            f"Choose a confirmed target with at most {store.ENTRY_LIMIT - 2} "
+            "retained entries and preview the plan again.",
+        )
+    await verification.check_recordings(writer, ns, latest, sources, sampled, now)
     if entry.action in ("propose", "graph_draft"):
         proposal = entry.graph_draft.proposal if entry.graph_draft else entry.proposal
         if not proposal or proposal.confirmed_by != latest.review.reviewer_id:

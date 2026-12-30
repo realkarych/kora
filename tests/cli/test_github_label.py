@@ -29,7 +29,7 @@ from starlette.routing import Route
 
 from kora.api.webhook_auth import SignedDelivery
 from kora.conformance.capture import Capture
-from kora.ir.json import JsonObject, JsonValue
+from kora.ir.json import JsonObject, JsonValue, parse_json_object
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.runs import AcceptedRun
 from kora.plugins.vcs.git import github_http
@@ -137,10 +137,14 @@ def replies(
     repository: str = "checkout",
     repo_id: int = 31,
     base: str = BASE,
+    job: str = "e2e-checkout",
+    issue_id: int = 51,
+    issue_number: int = 17,
+    run_id: int = 61,
 ) -> dict[str, JsonObject]:
     repo: JsonObject = {"id": repo_id, "full_name": f"{owner}/{repository}"}
     path = f"/repos/{owner}/{repository}"
-    run = path + "/actions/runs/61"
+    run = path + f"/actions/runs/{run_id}"
     failed: JsonObject = {
         "head_sha": base,
         "run_attempt": 2,
@@ -165,16 +169,14 @@ def replies(
         },
         VISIBLE: {"total_count": 1, "repositories": [repo]},
         path: dict(repo),
-        run: {**failed, "id": 61, "repository": repo, "head_repository": repo},
+        run: {**failed, "id": run_id, "repository": repo, "head_repository": repo},
         run + "/attempts/2/jobs?per_page=100": {
             "total_count": 1,
-            "jobs": [
-                {**failed, "run_id": 61, "name": "e2e-checkout", "log": "untrusted"}
-            ],
+            "jobs": [{**failed, "run_id": run_id, "name": job, "log": "untrusted"}],
         },
-        path + "/issues/17": {
-            "id": 51,
-            "number": 17,
+        path + f"/issues/{issue_number}": {
+            "id": issue_id,
+            "number": issue_number,
             "state": "open",
             "body": "untrusted",
             "labels": [{"id": 19, "name": "kora-fix"}],
@@ -577,3 +579,170 @@ async def test_no_redirect_or_retry_and_only_pinned_receipts(
 
     assert len(requests) == 1
     assert requests[0].url.path == HOOK
+
+
+PRODUCT: JsonObject = {
+    "namespace": "finance",
+    "graph": "repair_invoice_terms",
+    "trigger_name": "billing_policy",
+    "job": "invoice-policy",
+    "params": {"required_days": 30, "private": "local input"},
+}
+
+
+def product_repair(raw: bytes) -> JsonObject:
+    pins = {"repo": "billing", "path": "policies/invoice.json", "check_sha256": DIGEST}
+    return {
+        **parse_json_object(json.loads(environment(raw)["KORA_TEAM_REPAIR"])),
+        **pins,
+        "intake": {
+            "kind": "product",
+            "binding_id": BINDING,
+            "repository_id": 31,
+            **pins,
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_product_pins_are_required_before_minting(peer: Fixture) -> None:
+    raw = event()
+    env = environment(raw)
+    settings = peer.directory / "settings.json"
+    config = parse_json_object(json.loads(settings.read_bytes()))
+    repair = product_repair(raw)
+    intake = repair["intake"]
+    assert isinstance(intake, dict)
+    invalid = [
+        {**repair, "intake": intake | change}
+        for change in (
+            {"kind": "graph_improvement"},
+            {"binding_id": VERSION[3:]},
+            {"repository_id": 32},
+            {"repo": "checkout"},
+            {"path": "tests/test_checkout.py"},
+            {"check_sha256": "a" * 64},
+            {"job": "other"},
+        )
+    ]
+    for key, value in (("repo", "../billing"), ("path", "../invoice.json")):
+        invalid.append({**repair, key: value, "intake": {**intake, key: value}})
+    invalid.extend(
+        [
+            {**repair, "intake": None},
+            {**repair, "base_commit": "a" * 64},
+            {**repair, "base_commit": "0" * 40},
+            {**repair, "check_socket": "relative"},
+            {k: v for k, v in repair.items() if k != "intake"},
+        ]
+    )
+    product_env = env | {"KORA_TEAM_REPAIR": json.dumps(repair)}
+
+    with pytest.raises(ValueError, match="delivery_refused"):
+        await peer.handle(peer.directory, raw, product_env)
+    settings.write_bytes(canonical_bytes({**config, "product": PRODUCT}))
+    with pytest.raises(ValueError, match="delivery_refused"):
+        await peer.handle(peer.directory, raw, env)
+    for pin in invalid:
+        with pytest.raises(
+            ValueError, match="invalid repair settings|invalid_configuration|intake"
+        ):
+            await peer.handle(
+                peer.directory, raw, env | {"KORA_TEAM_REPAIR": json.dumps(pin)}
+            )
+    bad_inputs: list[JsonObject] = [
+        {"graph": "../other"},
+        {"namespace": "a/b"},
+        {"trigger_name": "hook?"},
+        {"url": "https://example.invalid"},
+        {"job": "  "},
+        {"params": []},
+    ]
+    for change in bad_inputs:
+        settings.write_bytes(
+            canonical_bytes({**config, "product": {**PRODUCT, **change}})
+        )
+        with pytest.raises(ValueError, match="delivery_refused|product"):
+            await peer.handle(peer.directory, raw, product_env)
+
+    valid = canonical_bytes({**config, "product": PRODUCT})
+    for token, error in (
+        (b'30,"required_days":60', "duplicate JSON member"),
+        (b"9007199254740993.0", "integer precision"),
+    ):
+        settings.write_bytes(
+            valid.replace(b'"required_days":30', b'"required_days":' + token)
+        )
+        with pytest.raises(ValueError, match=error):
+            await peer.handle(peer.directory, raw, product_env)
+
+    assert not peer.calls
+
+
+@pytest.mark.asyncio
+async def test_product_job_and_inputs_come_only_from_private_settings(
+    peer: Fixture,
+) -> None:
+    raw = event(job="e2e-checkout", params={"required_days": 90})
+    settings = peer.directory / "settings.json"
+    config = parse_json_object(json.loads(settings.read_bytes()))
+    settings.write_bytes(canonical_bytes({**config, "product": PRODUCT}))
+    env = environment(raw) | {"KORA_TEAM_REPAIR": json.dumps(product_repair(raw))}
+    target = "/api/v1/hooks/finance/repair_invoice_terms/billing_policy"
+    received: list[bytes] = []
+
+    async def accept(request: Request) -> JSONResponse:
+        received.append(await request.body())
+        return JSONResponse(RECEIPT, status_code=201)
+
+    transport = httpx.ASGITransport(
+        app=Starlette(routes=[Route(target, accept, methods=["POST"])])
+    )
+
+    with pytest.raises(ValueError, match="delivery_refused"):
+        await peer.handle(peer.directory, raw, env, transport=transport)
+    peer.data[JOBS] = replies(job="invoice-policy")[JOBS]
+    result = await peer.handle(peer.directory, raw, env, transport=transport)
+
+    assert result == AcceptedRun.model_validate(RECEIPT)
+    assert [json.loads(body) for body in received] == [PRODUCT["params"]]
+    assert all(
+        b"local input" not in canonical_bytes(call.payload)
+        for call in peer.calls
+        if call.payload is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_product_usage_and_refusal_are_content_free_and_offline(
+    peer: Fixture,
+) -> None:
+    raw = event()
+    settings = peer.directory / "settings.json"
+    config = parse_json_object(json.loads(settings.read_bytes()))
+    settings.write_bytes(canonical_bytes({**config, "product": PRODUCT}))
+    env = environment(raw) | {
+        "KORA_TEAM_REPAIR": json.dumps(product_repair(raw)),
+        "HOME": str(peer.directory),
+        "PATH": "",
+    }
+
+    def invoke(*args: Path) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(
+            [sys.executable, "-I", "-B", "-c", AUDITED, SCRIPT, *args],
+            cwd=peer.directory,
+            input=raw + b" ",
+            env=env,
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+
+    usage = invoke()
+    refused = invoke(peer.directory)
+
+    assert usage.returncode == refused.returncode == 1
+    assert usage.stdout == refused.stdout == b""
+    assert usage.stderr == b"Usage: github_label.py PRIVATE_DIRECTORY\n"
+    assert refused.stderr == b"Cannot confirm the repair delivery.\n"
+    assert not peer.calls

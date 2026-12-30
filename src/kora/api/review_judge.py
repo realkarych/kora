@@ -45,7 +45,7 @@ RUBRIC = Rubric(
         impact="human_review",
     ),
 )
-PHRASES = (
+CI_PHRASES = (
     "Upload cancelled",
     "Upstream build failed before packaging",
     "Upstream build failed",
@@ -289,10 +289,10 @@ def configured_judge(environment: Mapping[str, str]) -> RemoteJudge | None:
         raise ValueError("incomplete judge configuration") from None
 
 
-def approved_excerpt(log: str, quote: str) -> str | None:
-    if quote not in PHRASES:
+def ci_excerpt(log: str, quote: object) -> str | None:
+    if not isinstance(quote, str) or quote not in CI_PHRASES or quote not in log:
         return None
-    fragments = sorted((log.index(text), text) for text in PHRASES if text in log)
+    fragments = sorted((log.index(text), text) for text in CI_PHRASES if text in log)
     selected: list[str] = []
     end = 0
     for start, phrase in sorted(fragments, key=lambda pair: (pair[0], -len(pair[1]))):
@@ -322,7 +322,7 @@ async def judge(
         )
     run = "unavailable" if result is None else result.run_id
     answer = checked.answer
-    excerpt = approved_excerpt(sample.ci.log, answer.quote) if answer else None
+    excerpt = ci_excerpt(sample.ci.log, answer.quote) if answer else None
     facts: tuple[Fact, ...] = ()
     if result and event_id and excerpt and answer and checked.check == "pass":
         facts = (

@@ -19,6 +19,7 @@ from kora.engine.admission_processing import AdmissionProcessor
 from kora.models.graphs import DeployResponse
 from kora.models.runs import AcceptedRun
 from kora.scheduler.loop import Scheduler, first_claim_scheduler
+from kora.scheduler.pending_head import PendingHeadObserver
 from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import GRAPH, preparer
 from tests.api.deployment_cases import SELECTION as INSTALLATION
@@ -44,7 +45,12 @@ RELEASE_CYCLES = 1_000
 
 
 def scheduler(
-    database: Database, clock: FakeClock, seed: int, *, page_size: int = 100
+    database: Database,
+    clock: FakeClock,
+    seed: int,
+    *,
+    page_size: int = 100,
+    pending_heads: PendingHeadObserver | None = None,
 ) -> Scheduler:
     return first_claim_scheduler(
         AdmissionProcessor(
@@ -60,6 +66,7 @@ def scheduler(
             initial_root_only=True,
         ),
         page_size=page_size,
+        pending_heads=pending_heads,
     )
 
 

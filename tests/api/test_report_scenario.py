@@ -110,6 +110,7 @@ def recorded_service(
     interrupt: bool = False,
     pair: RecordedPair | None = None,
     codex_frames: bytes | None = None,
+    pi_frames: bytes | None = None,
     projects: PersonalRepositories | None = None,
     additional_agents: dict[PersonalHarness, Path] | None = None,
     edit: Callable[[AgentWorkspace], None] | None = None,
@@ -200,7 +201,9 @@ def recorded_service(
         root, answer, barrier = next_turn(prompt)
         assert barrier is None
         assert not interrupt
-        gate = pi_peer(root, prompt=prompt, schema=output_schema, answer=answer)
+        gate = pi_peer(
+            root, prompt=prompt, schema=output_schema, answer=answer, frames=pi_frames
+        )
         return await run_gated_pi_turn(
             gate,
             prompt=prompt,

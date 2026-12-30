@@ -6,7 +6,9 @@ import pytest
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.capture import Capture
+from kora.models.run_events import RunEventPage
 from kora.models.run_result import RunResult
+from kora.models.run_review import ReviewReceipt, RunReview
 from scripts.ci.check_docs import FENCE, check_examples
 from tests.api.deployment_cases import preparer
 from tests.api.personal_mcp import running_worker
@@ -159,6 +161,67 @@ async def test_readme_ci_decision_command_runs_and_replays_with_recorded_reply(
     assert saved.output == expected == json.loads(output)
     assert payload["job"] == "e2e-checkout"
     assert expected["quote"] in payload["log"]
+
+
+@pytest.mark.asyncio
+async def test_warehouse_guide_detects_a_wrong_destination_without_a_model(
+    tmp_path: Path,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    blocks = check_examples(GUIDES / "improve.md", GUIDES / "ru/improve.md")
+    source, run, read, assess = blocks[-4:]
+    graph = tmp_path / "graph.py"
+    graph.write_text(source, encoding="utf-8")
+    publish = shlex.split(run)
+    pipe, command = assess.split("|")
+    body = shlex.split(pipe)
+
+    async with (
+        personal(storage_dir, api_capture, preparer, []) as app,
+        running_worker(app.service),
+    ):
+        result = RunResult.model_validate_json(
+            await app.cli("run", str(graph), *publish[3:])
+        )
+        events = RunEventPage.model_validate_json(
+            await app.cli("events", result.run_id, "--json")
+        )
+        query = shlex.split(read.replace("run_ID", result.run_id))
+        view = RunReview.model_validate_json(await app.cli(*query[1:]))
+        submit = shlex.split(command.replace("run_ID", result.run_id))
+        receipt = ReviewReceipt.model_validate_json(
+            await app.cli(*submit[1:], stdin=body[2].encode())
+        )
+
+    assert publish[:3] == ["kora", "run", "graph.py"]
+    assert body[:2] == ["printf", r"%s\n"]
+    assert query[0] == submit[0] == "kora"
+    assert not app.turns
+    assert result.output == {"destination": "stock"}
+    transitions = [
+        item
+        for item in reversed(events.items)
+        if item.kind in {"node.queued", "attempt.claimed", "attempt.succeeded"}
+    ]
+    assert [item.kind for item in transitions] == [
+        "node.queued",
+        "attempt.claimed",
+        "attempt.succeeded",
+    ]
+    assert {item.attempt_id for item in transitions} == {result.attempt_id}
+    assert len({item.at for item in transitions}) == 1
+    assert view.can_review
+    assert view.version_id == result.graph_version_id
+    assert view.outcomes == ("stock", "inspect", "return")
+    assert receipt.entry is not None
+    assert receipt.entry.assessment is not None
+    assessment = receipt.entry.assessment
+    assert assessment.attempt_id == result.attempt_id
+    assert assessment.check == "fail"
+    assert assessment.reason == "wrong_action"
+    assert assessment.judge == "not_selected"
 
 
 def tutorial_graph(page: str, directory: Path) -> Path:

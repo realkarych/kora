@@ -249,7 +249,10 @@ class LaunchableGraphsRoute:
     services: GraphServices
     authenticator: Authenticator
     clock: Clock
-    experiments: Callable[[str, str], bool] | None = None
+    recorded_panels: (
+        Callable[[str, str, str, str], Literal["evaluations", "experiments"] | None]
+        | None
+    ) = None
 
     async def page(self, ns: str, request: Request) -> Response:
         return await bounded_run_read(
@@ -447,8 +450,14 @@ class LaunchableGraphsRoute:
         if entry.retired:
             response.headers["X-Kora-Start"] = "unavailable"
             return response
-        if self.experiments and self.experiments(entry.graph_id, details.canonical_ir):
-            response.headers["X-Kora-Experiments"] = "recorded"
+        if self.recorded_panels:
+            panels = self.recorded_panels(
+                namespace, entry.graph_id, entry.name, details.canonical_ir
+            )
+            if panels is not None:
+                response.headers["X-Kora-Evaluations"] = "recorded"
+            if panels == "experiments":
+                response.headers["X-Kora-Experiments"] = "recorded"
         response.headers["X-Kora-Start"] = (
             "request"
             if permits(principal, namespace, NamespaceOperation.START)

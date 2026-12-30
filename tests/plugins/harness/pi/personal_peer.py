@@ -14,7 +14,7 @@ from kora.runner.processes import GatedProcess, start_gated
 PEER = """
 import json, os, sys
 assert not os.listdir()
-payload, answer = sys.argv[1:]
+payload, answer, *tail = sys.argv[1:]
 assert sys.stdin.buffer.read() == payload.encode()
 user = {"role": "user", "content": [{"type": "text", "text": payload}]}
 assistant = {
@@ -55,6 +55,9 @@ for event in (
 ):
     send("message_update", assistantMessageEvent={"contentIndex":0,**event},
          usage=final["usage"])
+if tail:
+    sys.stdout.write(tail[0])
+    sys.exit(0)
 send("message_end", message=final)
 send("turn_end", message=final, toolResults=[])
 send("agent_end", messages=[system, user, final], willRetry=False)
@@ -63,7 +66,12 @@ send("agent_settled", aborted=False)
 
 
 def pi_peer(
-    root: Path, *, prompt: str, schema: JsonObject, answer: str
+    root: Path,
+    *,
+    prompt: str,
+    schema: JsonObject,
+    answer: str,
+    frames: bytes | None = None,
 ) -> GatedProcess:
     home, workspace = root / "home", root / "workspace"
     home.mkdir()
@@ -75,7 +83,8 @@ def pi_peer(
         AgentWorkspace.scratch(workspace, "/usr/bin:/bin"),
     )
     payload = f"Output JSON schema\n{canonical_bytes(schema).decode()}\n\n{prompt}"
-    argv = (sys.executable, "-I", "-c", PEER, payload, answer)
+    tail = () if frames is None else (frames.decode(),)
+    argv = (sys.executable, "-I", "-c", PEER, payload, answer, *tail)
     clock = SystemClock()
     descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
     try:

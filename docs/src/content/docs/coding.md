@@ -24,6 +24,8 @@ Set `KORA_TEAM_REPOSITORIES` on both `kora serve-team` and `kora worker --runtim
 
 Replace the example revision with the full commit ID on both hosts and in the graph. Only the worker needs the checkout and permission to create Git worktrees. In Compose, pass the two values through service-specific overrides and mount the project on the worker. Restart both services after changing pins.
 
+To keep two revisions available together, register two JSON keys, such as `rates_current` and `rates_trial`. Give each its own full `rev` and MCP setting on both hosts. Both worker entries can point to the same trusted `path`. Each graph must pair its `repo` with the matching `rev`. Personal accepts the same aliases in its JSON mapping.
+
 To enable native MCP, set `"mcp":true` on both sides and `mcp=True` on the agent. Review the worker's private `mcp.toml` (Codex) or `mcp.json` (Claude Code or Pi) in `KORA_WORKER_AGENT_DIR`. A Claude Code attempt with MCP enabled requires this file. The worker copies it to a fresh profile and accepts only servers from that configuration. The token used to operate Kora through MCP stays with the external client.
 
 ## <span id="register-a-personal-project"></span>How to connect a project in Personal
@@ -161,6 +163,8 @@ else
   printf 'Empty patch. No changes.\n'
 fi
 ```
+
+`git apply --check` tests whether the patch fits the current files. It can pass on a different commit. For a handoff, use the [offline checker in the Kora source tree](https://github.com/realkarych/kora/tree/master/examples/local-coding#verify-a-private-patch-offline) and a matching Python environment. On `master` after v0.1.3, `inspect` checks a separate clone’s `HEAD` against the full revision in the graph and prints the patch SHA-256 and resulting tree ID. The recipient runs `verify` on their own copy with the expected digest. Compare the project, attempt, revision and tree ID over a trusted channel. Share only the authorized patch. Keep the worktree and service profile on the worker.
 
 A successful step saves a private patch up to 8 MiB, including new non-ignored files. An empty file means there is no diff. Review the patch and repeat the checks independently. Kora validates the JSON answer. A successful answer alone does not prove the tests passed. After failure or cancellation a partial worktree may remain. Kora keeps worktrees and branches for inspection and does not automatically apply, push or open a pull request.
 

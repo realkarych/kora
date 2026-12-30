@@ -37,6 +37,7 @@ export async function candidateChecks() {
     await page.getByRole('button', { name: 'support_topic Version 1' }).press('Enter')
     await page.getByText('Release candidates').press('Enter')
     await page.getByText('Protected · Revision 3').waitFor()
+    assert.equal(await page.getByText('Evaluations and decisions', { exact: true }).count(), 0)
 
     const draft = page.getByLabel('Compiled graph JSON')
     const stage = page.getByRole('button', { name: 'Stage for trial' })

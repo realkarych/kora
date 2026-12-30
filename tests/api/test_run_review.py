@@ -6,6 +6,7 @@ from datetime import timedelta
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import case as sql_case
 from sqlalchemy import insert, select, update
 
 from kora.api.application import create_application
@@ -186,6 +187,42 @@ async def recorded(database: Database, count: int = 1) -> Saved:
                 }
             )
     return saved
+
+
+@pytest.mark.asyncio
+async def test_review_reports_inconsistent_history_without_rewriting_events(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    disputed = ("node.queued", "attempt.claimed")
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(event)
+            .where(event.c.run_id == identity[4:], event.c.kind.in_(disputed))
+            .values(
+                kind=sql_case(
+                    (event.c.kind == disputed[0], disputed[1]), else_=disputed[0]
+                )
+            )
+        )
+
+    async with client_for(saved.app(api_capture)) as client:
+        view = await client.get(PATH.format(run=identity), headers=HEADERS)
+
+    assert view.status_code == 422, view.text
+    [finding] = view.json()["error"]["details"]["errors"]
+    assert finding["path"] == ["run_id"]
+    assert "saved events are out of order" in finding["message"]
+    assert identity not in view.text
+    assert "private-canary" not in view.text
+    async with database.read_snapshot() as reader:
+        recorded_kinds = await reader.scalars(
+            select(event.c.kind)
+            .where(event.c.run_id == identity[4:], event.c.kind.in_(disputed))
+            .order_by(event.c.id)
+        )
+    assert tuple(recorded_kinds) == tuple(reversed(disputed))
 
 
 def application(

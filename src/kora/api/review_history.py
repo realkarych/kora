@@ -5,7 +5,15 @@ from hashlib import sha256
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.improvement_evidence import observations, signals
-from kora.api.review_contract import Legacy, contract, review_task
+from kora.api.review_checks import fixture
+from kora.api.review_contract import (
+    Contract,
+    Legacy,
+    contract,
+    read_contract,
+    review_source,
+    review_task,
+)
 from kora.api.run_cost_route import cost_tree
 from kora.api.run_event_route import DEBUG_KINDS, decode_run_event, event_debug_fields
 from kora.db import run_reviews as store
@@ -20,8 +28,18 @@ from kora.engine.eval_causes import (
     after_release,
     recurring_causes,
 )
-from kora.engine.improvement_proposals import allowed_edits
-from kora.engine.run_analytics import RunJournal, analyze_history, timing
+from kora.engine.improvement_proposals import (
+    allowed_edits,
+    editable_agent,
+    improvement_id,
+)
+from kora.engine.run_analytics import (
+    JournalOrderError,
+    RunJournal,
+    analyze_history,
+    timing,
+)
+from kora.ir.topology import Graph
 from kora.models.improvement import Finding
 from kora.models.run_events import RunEvent
 from kora.models.run_review import (
@@ -31,6 +49,7 @@ from kora.models.run_review import (
     Pending,
     ReleaseEffect,
     ReviewEntry,
+    ReviewInputError,
     RunReview,
     StepStats,
     TransitionStats,
@@ -81,8 +100,10 @@ def unpack(row: store.SavedReview, item: store.ReviewSource) -> ReviewEntry:
 class Group:
     view: Cause
     review: CauseReview
+    rule: Contract | None
     checker: str | None
     sources: tuple[str, ...]
+    assessed_runs: frozenset[str]
     verification_runs: frozenset[str]
     control_tasks: frozenset[str]
 
@@ -93,11 +114,25 @@ def _cause_id(group: CauseGroup) -> str:
     ).hexdigest()
 
 
-def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
+def _comparison_runs(entries: list[ReviewEntry]) -> set[str]:
+    return {
+        run
+        for entry in entries
+        if entry.action in ("benchmark", "matrix_run", "handoff")
+        for run in entry.sources
+    }
+
+
+def cause_groups(
+    name: str, entries: list[ReviewEntry], rule: Contract | None, graph: Graph | None
+) -> dict[str, Group]:
+    task = review_task(rule, name)
     evidence = {
         (signal.attempt_id, signal.evidence): entry
         for entry, signal in signals(entries)
     }
+    compared = _comparison_runs(entries)
+    assessed = frozenset(row.run_id for row in entries if row.assessment)
     groups: dict[str, Group] = {}
     for group in recurring_causes(observations(task, entries), min_tasks=1):
         digest = _cause_id(group)
@@ -110,7 +145,12 @@ def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
             None,
         )
         reason = group.key.reason
-        edits = allowed_edits(task, reason)
+        edits = (
+            allowed_edits(rule, group.key.step, reason)
+            if rule is not None
+            and (graph is None or editable_agent(graph, group.key.step))
+            else ()
+        )
         review = CauseReview(
             group,
             "confirmed"
@@ -132,7 +172,7 @@ def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
             else Finding(
                 owner="graph_owner",
                 refusal_reason="unsupported_task_class"
-                if task not in ("ci_decision", "flaky_test")
+                if rule is None
                 else "no_bounded_change",
             ),
             reason=reason,
@@ -156,21 +196,23 @@ def cause_groups(task: str, entries: list[ReviewEntry]) -> dict[str, Group]:
         if len(checkers) > 1:
             raise ValueError("inconsistent assessment checkers")
         sources = tuple(sorted({run for row in contributing for run in row.sources}))
-        proposals = [
-            item for item in entries if item.cause_id == digest and item.proposal
-        ]
+        identity = improvement_id(task, group.key.version_id, group.key.step, reason)
+        verification_runs = compared.copy()
+        control_tasks: set[str] = set()
+        for item in entries:
+            proposal = item.graph_draft.proposal if item.graph_draft else item.proposal
+            if proposal and proposal.improvement_id == identity:
+                verification_runs.update(item.sources)
+                control_tasks.update(proposal.control_tasks)
         groups[digest] = Group(
             view,
             review,
+            rule,
             next(iter(checkers), None),
             sources,
-            frozenset(run for item in proposals for run in item.sources),
-            frozenset(
-                task_id
-                for item in proposals
-                if item.proposal
-                for task_id in item.proposal.control_tasks
-            ),
+            assessed,
+            frozenset(verification_runs),
+            frozenset(control_tasks),
         )
     return groups
 
@@ -190,34 +232,35 @@ async def follow_up(
     deadlines: list[datetime] = []
     release = PinnedRelease(version_id="gv_" + sample.version, pinned_at=sample.pinned)
     observed: list[tuple[list[ReviewEntry], datetime]] = []
-    pinned_task: str | None = None
+    compared: set[str] = set()
+    pinned_rule: Contract | None = None
     for identity, at in sample.runs:
-        source = await store.source(reader, ns, identity)
+        source = await review_source(reader, ns, identity)
         if not source.eligible(now):
             continue
-        if pinned_task is None:
-            pinned_task = review_task(
-                await contract(reader, ns, source), source.graph.name
-            )
+        if not observed:
+            pinned_rule = await contract(reader, ns, source)
         records = [
             unpack(saved, source)
             for saved in await store.entries(reader, identity, now)
             if saved.document
         ]
         observed.append((records, at))
+        compared.update(_comparison_runs(records))
         deadlines.extend(row.expires_at for row in records if row.expires_at)
     for digest, group in groups.items():
         checks: list[FollowUp] = []
         for records, at in observed:
             for entry, result in signals(records):
                 if (
-                    pinned_task != group.view.task_class
+                    pinned_rule != group.rule
                     or result.step != group.view.step
                     or (
                         isinstance(result, Assessment)
                         and group.checker is not None
                         and result.checker != group.checker
                     )
+                    or entry.run_id in compared
                     or entry.run_id in group.verification_runs
                     or result.task_id in group.control_tasks
                 ):
@@ -288,7 +331,7 @@ async def history(
         item = (
             selected
             if identity == selected.id
-            else await store.source(reader, ns, identity)
+            else await review_source(reader, ns, identity)
         )
         if identity != selected.id and (
             item.origin != selected.origin or item.origin != "production"
@@ -316,9 +359,16 @@ async def history(
             for row in await store.entries(reader, identity, now):
                 if row.document:
                     records.append(unpack(row, item))
-    analyzed = analyze_history(
-        version, journals, allowed_run_ids=frozenset(j.run_id for j in journals)
-    )
+    try:
+        analyzed = analyze_history(
+            version, journals, allowed_run_ids=frozenset(j.run_id for j in journals)
+        )
+    except JournalOrderError:
+        raise ReviewInputError(
+            ("run_id",),
+            "Review timing is unavailable because saved events are out of order. "
+            "Inspect the run history for this version with the operator.",
+        ) from None
     current = analyzed.runs[run]
     total = timing(current.steps.values())
     intervals: list[Interval] = []
@@ -344,13 +394,18 @@ async def history(
                     )
                 )
     records.sort(key=lambda row: (row.at, row.action == "reject"), reverse=True)
-    rule = (
-        await contract(reader, ns, selected)
+    rule, graph = (
+        await read_contract(reader, ns, selected)
         if transcripts and selected.eligible(now)
-        else None
+        else (None, None)
     )
-    task = review_task(rule, selected.graph.name)
-    groups = cause_groups(task, records)
+    available = rule if operator else None
+    if available is not None:
+        try:
+            await fixture(reader, ns, selected, available)
+        except ReviewInputError:
+            available = None
+    groups = cause_groups(selected.graph.name, records, rule, graph)
     deadlines = await follow_up(reader, ns, selected, now, groups)
     deadlines.extend(row.expires_at for row in records if row.expires_at)
     if transcripts and selected.eligible(now) and selected.expires_at:
@@ -405,10 +460,10 @@ async def history(
         usd_estimate=money_text(analyzed.spend.total_usd),
         entries=tuple(entry for entry in records if entry.run_id == run),
         causes=tuple(group.view for group in groups.values()),
-        can_review=operator and rule is not None,
-        outcomes=rule.outcomes
-        if operator and rule and rule != selected.graph.name
+        can_review=available is not None,
+        outcomes=available.outcomes
+        if available and available != selected.graph.name
         else (),
-        judge_enabled=operator and judge_enabled and rule is Legacy.CI,
+        judge_enabled=judge_enabled and available is Legacy.CI,
     )
     return view, groups

@@ -17,18 +17,26 @@ from kora.api.launchable_graphs import CheckedDetails, describe
 from kora.api.run_trigger_limits import START_PREPARATION, START_READ_SECONDS
 from kora.db import evaluations as storage
 from kora.db.graph_deployment_reads import active_version_by_deployment_digest
-from kora.db.graph_value_json import ObjectReader
+from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, ObjectReader
+from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.identifiers import Randomness
 from kora.db.namespace_reads import read_namespace_secret_policy
 from kora.db.protection import Protection, protection
+from kora.db.protection_v1 import CANDIDATE_BYTES
 from kora.db.retention import resolve_retention_snapshot
 from kora.db.team_authentication import CandidateAccess, TeamDirectory
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.graph_command_manifests import GraphDeploymentSelectors
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import acquire_graph_snapshot
+from kora.engine.graph_version_identity import (
+    GraphVersionIdentityLimits,
+    GraphVersionPin,
+    graph_version_read_hash_bytes,
+    read_graph_version_identity,
+)
 from kora.engine.team_execution import TeamExecution, supported_attempt_policy
-from kora.ir.checked_review import ANSWER_SCHEMA
+from kora.ir.checked_review import ANSWER_SCHEMA, TOPICS, valid_params
 from kora.ir.json import JsonObject
 from kora.ir.structured_output import same_descriptor
 from kora.models.candidates import Candidate
@@ -41,7 +49,6 @@ from kora.models.evaluations import (
 from kora.models.launchable_graphs import LaunchableGraph
 from kora.protocols.authentication import Principal
 
-GRAPH = "support_topic"
 CHECKER = sha256(
     b"kora.support_topic.exact.v1:classify.summary:full-json:all-repeats"
 ).hexdigest()
@@ -49,12 +56,13 @@ QUOTE_CHECKER = sha256(
     b"kora.support_topic.quote.v1:classify.summary.topic:quote_in_input.v1:all-repeats"
 ).hexdigest()
 
+PROPOSAL_LIMITS = GraphVersionIdentityLimits(
+    2 * CANDIDATE_BYTES, graph_version_read_hash_bytes(2 * CANDIDATE_BYTES)
+)
 
 OUTPUT: JsonObject = {
     "type": "object",
-    "properties": {
-        "topic": {"type": "string", "enum": ["billing", "delivery", "other"]}
-    },
+    "properties": {"topic": {"type": "string", "enum": list(TOPICS)}},
     "required": ["topic"],
     "additionalProperties": False,
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -104,7 +112,7 @@ async def checked_plan(
 
 
 async def candidate(
-    connection: AsyncConnection, graph_id: str, identity: str
+    connection: AsyncConnection, graph_id: str, name: str, identity: str
 ) -> tuple[Candidate, str]:
     row = await storage.Store(connection, graph_id).candidate(identity)
     if row is None:
@@ -116,23 +124,66 @@ async def candidate(
         or profile.source != stored.source_digest
     ):
         raise Conflict()
-    return candidate_receipt(stored, GRAPH), ir
+    return candidate_receipt(stored, name), ir
+
+
+def compatible(ir: str, ns: str, name: str, *, checked: bool) -> bool:
+    document = ObjectReader(ir).object()
+    graph = document.get("graph")
+    if (
+        not isinstance(graph, dict)
+        or not isinstance(params := graph.get("params"), dict)
+        or not isinstance(nodes := graph.get("nodes"), dict)
+        or not isinstance(node := nodes.get("classify"), dict)
+        or not isinstance(config := node.get("config"), dict)
+    ):
+        return False
+    return (
+        valid_params(params)
+        and (checked or set(nodes) == {"classify"})
+        and same_descriptor(
+            config.get("output_schema"), ANSWER_SCHEMA if checked else OUTPUT
+        )
+        and graph.get("id") == name
+        and graph.get("namespace") == ns
+        and graph.keys() <= {"nodes", "id", "namespace", "params", "triggers", "source"}
+        and set(node) == {"source", "inputs", "kind", "outputs", "config"}
+        and node.get("kind") == "agent"
+        and node.get("outputs")
+        == {
+            "summary": {"type": "StructuredOutput"},
+            "session": {"type": "AgentSession"},
+        }
+        and node.get("inputs")
+        == {"data": {"type": "StructuredOutput", "from": "$params"}}
+        and set(config) == {"harness", "prompt", "workspace", "output_schema"}
+        and config["harness"] == "codex"
+        and config["workspace"] == {"repo": "local"}
+        and document.get("runtime") == {"runtime": "local", "vcs": "git"}
+    )
 
 
 async def target(
     connection: AsyncConnection,
-    services: GraphServices,
-    ns: str,
+    env: "Environment",
     scope: GraphResourceScope,
     status: str,
 ) -> tuple[Target, str]:
+    services = env.services
+    if (
+        scope.graph_id != env.settings.graph_id
+        or scope.namespace_id != env.settings.namespace_id
+    ):
+        raise Conflict()
     row = await storage.Store(connection, scope.graph_id).version(
         scope.version_id, status
     )
     if row is None:
         raise Conflict()
     release = LaunchableGraph(
-        graph=GRAPH, graph_version_id="gv_" + scope.version_id, number=row.number
+        graph=env.graph_name,
+        graph_version_id="gv_" + scope.version_id,
+        number=row.number,
     )
     async with services.preparer.reserve(
         read_deadline=asyncio.get_running_loop().time() + START_READ_SECONDS
@@ -143,58 +194,14 @@ async def target(
             connection, scope, START_PREPARATION.snapshot
         )
         details = await slot.run(
-            partial(describe, services.selection, ns, release, scope, snapshot)
+            partial(describe, services.selection, env.ns, release, scope, snapshot)
         )
     if not isinstance(details, CheckedDetails):
         raise Conflict()
     ir = details.canonical_ir
     profile = prompt_profile(ir, "codex")
-    document = ObjectReader(ir).object()
-    graph = document.get("graph")
-    if (
-        not isinstance(graph, dict)
-        or not isinstance(params := graph.get("params"), dict)
-        or not isinstance(nodes := graph.get("nodes"), dict)
-        or not isinstance(node := nodes.get("classify"), dict)
-        or not isinstance(config := node.get("config"), dict)
-    ):
-        raise Conflict()
-    properties = params.get("properties")
-    if not isinstance(properties, dict) or not isinstance(
-        message := properties.get("message"), dict
-    ):
-        raise Conflict()
-    message.pop("description", None)
-    if (
-        not same_descriptor(
-            params,
-            {
-                "type": "object",
-                "properties": {"message": {"type": "string", "minLength": 1}},
-                "required": ["message"],
-                "additionalProperties": False,
-            },
-        )
-        or not same_descriptor(
-            config.get("output_schema"), ANSWER_SCHEMA if profile.checked else OUTPUT
-        )
-        or graph.get("id") != GRAPH
-        or graph.get("namespace") != ns
-        or set(graph) - {"nodes", "id", "namespace", "params", "triggers", "source"}
-        or set(node) != {"source", "inputs", "kind", "outputs", "config"}
-        or node.get("kind") != "agent"
-        or node.get("outputs")
-        != {
-            "summary": {"type": "StructuredOutput"},
-            "session": {"type": "AgentSession"},
-        }
-        or node.get("inputs")
-        != {"data": {"type": "StructuredOutput", "from": "$params"}}
-        or set(config) != {"harness", "prompt", "workspace", "output_schema"}
-        or config["harness"] != "codex"
-        or config["workspace"] != {"repo": "local"}
-        or document.get("runtime") != {"runtime": "local", "vcs": "git"}
-        or row.source_digest != profile.source
+    if row.source_digest != profile.source or not compatible(
+        ir, env.ns, env.graph_name, checked=profile.checked
     ):
         raise Conflict()
     digests = details.digests
@@ -235,6 +242,7 @@ class Environment:
     settings: ProtectGraph
     team: TeamExecution
     ns: str
+    graph_name: str
     randomness: Randomness = token_bytes
 
     @property
@@ -246,14 +254,65 @@ class Environment:
         if self.team.harness != "codex" or self.services.selection.harness != "codex":
             raise Conflict()
         graph_id, release, digest = await working_version(
-            connection, settings.namespace_id, GRAPH
+            connection, settings.namespace_id, self.graph_name
         )
+        if graph_id != settings.graph_id:
+            raise Conflict()
         record = await protection(connection, graph_id)
         if record is None or not self.routes.configured(
             record, release.graph_version_id, digest
         ):
             raise Conflict()
         return record
+
+    async def supports_proposal(
+        self, connection: AsyncConnection, record: Protection, version: storage.Version
+    ) -> bool:
+        try:
+            saved = await acquire_graph_version(
+                connection,
+                record.namespace_id,
+                record.graph_id,
+                record.baseline_id,
+                max_encoded_bytes=PROPOSAL_LIMITS.max_encoded_bytes,
+            )
+            if saved is None:
+                return False
+            pin = GraphVersionPin(
+                record.graph_id,
+                record.baseline_id,
+                saved.digests[1].decode(saved.encoding),
+            )
+            checked = read_graph_version_identity(saved, pin, limits=PROPOSAL_LIMITS)
+        except GraphValueRejected as error:
+            if error.reason is GraphValueFailure.BUDGET:
+                return False
+            raise
+        profile = prompt_profile(checked.canonical_ir, "codex")
+        if (
+            saved.digests[2].decode(saved.encoding) != record.baseline_digest
+            or profile.source != version.source_digest
+            or profile.shape != record.shape_digest
+            or profile.prompt != record.prompt_digest
+        ):
+            raise Conflict()
+        return (
+            not profile.checked or self.services.selection.recorded_codex
+        ) and compatible(
+            checked.canonical_ir, self.ns, self.graph_name, checked=profile.checked
+        )
+
+    async def plan(
+        self, connection: AsyncConnection, identity: str
+    ) -> tuple[storage.PlanRecord, EvaluationPlan]:
+        job, plan = await checked_plan(connection, self.settings.graph_id, identity)
+        if (
+            plan.namespace_id != self.settings.namespace_id
+            or plan.namespace != self.ns
+            or plan.candidate.graph != self.graph_name
+        ):
+            raise Conflict()
+        return job, plan
 
     async def prepare(
         self,
@@ -273,7 +332,7 @@ class Environment:
         ):
             raise Conflict()
         graph_id, namespace_id = record.graph_id, record.namespace_id
-        selected, ir = await candidate(writer, graph_id, identity[3:])
+        selected, ir = await candidate(writer, graph_id, self.graph_name, identity[3:])
         profile = prompt_profile(ir, "codex")
         if (
             profile.checked != (rules.check == "support_topic.quote.v1")
@@ -293,7 +352,7 @@ class Environment:
         services = self.services
         prepared = await services.preparer.prepare(
             ObjectReader(ir).object(),
-            GraphDeploymentSelectors(self.ns, GRAPH, GRAPH),
+            GraphDeploymentSelectors(self.ns, self.graph_name, self.graph_name),
             services.selection,
             await read_namespace_secret_policy(writer, namespace_id),
         )
@@ -320,15 +379,13 @@ class Environment:
         )
         baseline, _ = await target(
             writer,
-            services,
-            self.ns,
+            self,
             GraphResourceScope(namespace_id, graph_id, record.baseline_id),
             "active",
         )
         trial, _ = await target(
             writer,
-            services,
-            self.ns,
+            self,
             GraphResourceScope(namespace_id, graph_id, version),
             "trial",
         )
@@ -385,6 +442,7 @@ class Environment:
             or plan.namespace_id != namespace_id
             or plan.graph_id != graph_id
             or plan.namespace != self.ns
+            or plan.candidate.graph != self.graph_name
             or record.revision != plan.revision
             or record.settings_digest != plan.settings_digest
             or record.suite_digest != plan.suite_digest
@@ -431,7 +489,7 @@ class Environment:
         ):
             raise Conflict()
         selected, ir = await candidate(
-            connection, graph_id, plan.candidate.candidate_id[3:]
+            connection, graph_id, self.graph_name, plan.candidate.candidate_id[3:]
         )
         profile = prompt_profile(ir, "codex")
         if (
@@ -446,8 +504,7 @@ class Environment:
         for material, status in ((plan.baseline, "active"), (plan.trial, "trial")):
             checked, saved = await target(
                 connection,
-                self.services,
-                self.ns,
+                self,
                 GraphResourceScope(namespace_id, graph_id, material.version[3:]),
                 status,
             )

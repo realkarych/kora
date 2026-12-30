@@ -200,6 +200,7 @@ class WorkerClaimPoll:
         limits: ClaimPollLimits,
         uncertainty: timedelta,
         *,
+        identifiers: IdentifierGenerator,
         team: TeamExecution | None = None,
         subgraphs: bool = False,
         personal_exit: ObserveExit | None = None,
@@ -214,7 +215,7 @@ class WorkerClaimPoll:
         self.team = team
         self.personal_exit = personal_exit if team is None else None
         self.subgraphs = subgraphs and (team is None or team.local_team)
-        self.identifiers = IdentifierGenerator(clock.now)
+        self.identifiers = identifiers
 
     async def _guard(
         self, connection: AsyncConnection, query: ClaimQuery, principal: Principal

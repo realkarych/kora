@@ -780,6 +780,7 @@ export async function runTopologyChecks(output: string) {
 
       assert.match(await page.locator('#map-assemble').innerText(), /Waiting · reason unknown/u)
       assert.equal((await details.innerText()).includes('Another step may be using the worker.'), personal)
+      assert.equal((await details.innerText()).includes('The local Team worker handles one attempt at a time.'), !personal)
       diagnostics.check()
     }, personal, true)
   }
@@ -1385,6 +1386,25 @@ export async function runTopologyChecks(output: string) {
 }
 
 export async function checkFirstScreen(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const finding = { path: ['run_id'], message: 'private-canary' }
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', route =>
+      route.fulfill({ status: 422, json: { error: { details: { errors: [finding] } } } }))
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+    await page.getByText(/Ask an operator to check the saved event order/u).waitFor()
+
+    assert.equal(await page.getByText(/private-canary|case pins/u).count(), 0)
+    assert(await button('Refresh review').isEnabled())
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
+  }, false, true)
+
   await journey('disabled', async (page, diagnostics) => {
     const owner = '01JCE8H63M86YBS2P0NN4R3JDR'
     const button = (name: string) => page.getByRole('button', { name, exact: true })

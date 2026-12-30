@@ -8,7 +8,12 @@ import pytest
 from sqlalchemy import func, insert, select
 
 from kora.api.application import create_application
-from kora.api.benchmark_provider import Inference, InferenceReply, configured_benchmark
+from kora.api.benchmark_provider import (
+    BenchmarkProvider,
+    Inference,
+    InferenceReply,
+    configured_benchmark,
+)
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.run_result_route import RunResultRoute
@@ -113,7 +118,9 @@ async def no_recording(namespace: str, identity: str) -> RunResult | None:
     raise AssertionError("live trials must never read recorded outputs")
 
 
-def live_app(db: Database, capture: Capture, provider: Harness) -> ApiExchange:
+def live_app(
+    db: Database, capture: Capture, provider: BenchmarkProvider
+) -> ApiExchange:
     return create_application(
         StaticTokenAuthenticator({}, db),
         capture.diagnostics,
@@ -141,14 +148,33 @@ async def deploy(
         result = await client.deploy(
             "default", DeployRequest(graph="ci_decision", ir=ir, resources=())
         )
+    return await seed_cases(
+        database,
+        ns,
+        "ci_decision",
+        result.response.graph_version_id,
+        (
+            {"job": "one", "log": "AssertionError"},
+            {"job": "two", "log": "AssertionError"},
+        ),
+    )
+
+
+async def seed_cases(
+    database: Database, ns: str, name: str, version: str, inputs: tuple[JsonObject, ...]
+) -> tuple[str, ...]:
     ids: list[str] = []
     async with database.transaction() as writer:
         seed = Seeder(writer)
-        graph_id = (await writer.execute(select(graph.c.id))).scalar_one()
-        for job in ("one", "two"):
-            values = seed.run_values(
-                ns, graph_id, result.response.graph_version_id[3:], "succeeded"
+        graph_id = (
+            await writer.execute(
+                select(graph.c.id).where(
+                    graph.c.namespace_id == ns, graph.c.name == name
+                )
             )
+        ).scalar_one()
+        for params in inputs:
+            values = seed.run_values(ns, graph_id, version[3:], "succeeded")
             values.update(
                 input_encoding_version=1,
                 params=INPUT_SENTINEL,
@@ -162,7 +188,7 @@ async def deploy(
             await writer.execute(
                 insert(run_inputs).values(
                     run_id=identity,
-                    params=canonical_bytes({"job": job, "log": "AssertionError"}),
+                    params=canonical_bytes(params),
                     cel_projection=b"{}",
                 )
             )
@@ -171,15 +197,17 @@ async def deploy(
 
 
 async def examples(
-    client: httpx.AsyncClient, ids: tuple[str, ...]
+    client: httpx.AsyncClient, ids: tuple[str, ...], *, labels: tuple[str, ...] = ()
 ) -> tuple[ReviewedCase, ...]:
     cases: list[ReviewedCase] = []
     for index, identity in enumerate(ids):
         response = await client.post(
             PATH.format(run=identity), json=DRAFT, headers=HEADERS
         )
+        assert response.status_code == 200, response.text
         draft = ReviewReceipt.model_validate_json(response.content).draft
         assert draft
+        expected = labels[index] if labels else "inspect_test"
         cases.append(
             ReviewedCase.model_validate(
                 draft.model_dump()
@@ -188,7 +216,10 @@ async def examples(
                     "case_id": f"case-{index}",
                     "partition": "training",
                     "label_revision": 1,
-                    "expected": "inspect_test",
+                    "expected": expected,
+                    "source": "correct_refusal"
+                    if draft.review and expected in draft.review.refusals
+                    else draft.source,
                     "reviewer_id": "curator",
                     "reproducible": True,
                     "sanitization": "reviewed_clean",

@@ -13,7 +13,8 @@ from kora.__main__ import personal_access
 from kora.api.application import create_application
 from kora.api.graph_deployment_limits import IDENTITY
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.api.review_contract import Legacy, contract
+from kora.api.review_checks import CHECKOUT_INPUT
+from kora.api.review_contract import Legacy, contract, review_source
 from kora.api.run_result_route import RunResultRoute
 from kora.client import KoraClient
 from kora.client.extension_files import binding_file, provision
@@ -21,8 +22,8 @@ from kora.client.personal import personal_security
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
-from kora.db.run_reviews import source as review_source
 from kora.db.tables import graph, graph_version
+from kora.db.tables import run as runs
 from kora.engine.graph_version_identity import prepare_graph_version_identity
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.json import JsonObject, parse_json_object
@@ -251,6 +252,186 @@ async def test_ci_review_depends_on_step_and_schema_after_rename(
         assert errors == draft.json()["error"]["details"]["errors"]
         assert errors[0]["path"] == ["graph"]
         assert "can_review" in errors[0]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rule", [Legacy.CI, Legacy.CHECKOUT])
+async def test_review_diagnostics_follow_the_matched_rule(
+    scenario: Scenario, rule: Legacy
+) -> None:
+    source = TRIAGE + AGENT
+    params: JsonObject
+    if rule is Legacy.CI:
+        name = "flaky_test"
+        params = {"job": "shipping", "log": "runner unavailable"}
+        scenario.answers["triage"] = {
+            "next_action": "inspect_runner",
+            "quote": "runner unavailable",
+        }
+        foreign = "change"
+    else:
+        name = "ci_decision"
+        params = CHECKOUT_INPUT
+        source = source.replace(
+            "next_action: str\n    quote: str",
+            "file: str\n    action: str\n    seconds: int",
+        )
+        scenario.answers["triage"] = {
+            "file": "tests/test_checkout.py",
+            "action": "sleep",
+            "seconds": 2,
+        }
+        foreign = "inspect_runner"
+    matching, unrelated = await record(
+        scenario.client,
+        scenario.path.parent,
+        name,
+        source.replace("checkout_notes", name),
+        {},
+        (params, {"shipment": "private-value"}),
+    )
+    headers = {"authorization": "Bearer " + scenario.credential}
+    assess = {
+        "key": "check",
+        "operation": {"action": "assess", "task_id": "T1", "expected": foreign},
+    }
+
+    async with client_for(scenario.application) as client:
+        view = await client.get(PATH.format(run=matching), headers=headers)
+        rejected = await client.post(
+            PATH.format(run=matching), json=assess, headers=headers
+        )
+        inputs = await client.post(
+            PATH.format(run=unrelated), json=DRAFT, headers=headers
+        )
+
+    assert view.json()["outcomes"] == list(rule.outcomes)
+    assert rejected.status_code == inputs.status_code == 422
+    label = rejected.json()["error"]["details"]["errors"][0]
+    assert label["path"] == ["operation", "expected"]
+    assert all(value in label["message"] for value in rule.outcomes)
+    assert foreign not in label["message"]
+    finding = inputs.json()["error"]["details"]["errors"][0]
+    assert finding["path"] == ["graph", "params"]
+    assert "Review" in finding["message"]
+    assert "private-value" not in inputs.text
+    for spelling in Legacy:
+        assert spelling.value not in label["message"] + finding["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["parcel", "counts", "custom_labels", "invoice"])
+async def test_shared_field_names_do_not_offer_an_unusable_tutorial_check(
+    scenario: Scenario, shape: str
+) -> None:
+    params: JsonObject = {"job": "shipping", "log": "held"}
+    answer: JsonObject = {"next_action": "dispatch", "quote": "held"}
+    graph_source = TRIAGE + AGENT
+    if shape == "parcel":
+        params = {"shipment": "held"}
+    elif shape == "counts":
+        graph_source = graph_source.replace("next_action: str", "next_action: int")
+        answer["next_action"] = 7
+    elif shape == "invoice":
+        params = CHECKOUT_INPUT
+        graph_source = "from typing import Literal\n" + graph_source.replace(
+            "next_action: str\n    quote: str",
+            'file: Literal["invoice.csv"]\n    action: str\n    seconds: int',
+        )
+        answer = {"file": "invoice.csv", "action": "sleep", "seconds": 2}
+    else:
+        graph_source = "from typing import Literal\n" + graph_source.replace(
+            "next_action: str", 'next_action: Literal["dispatch", "hold"]'
+        )
+    scenario.answers["triage"] = answer
+    [run] = await record(
+        scenario.client,
+        scenario.path.parent,
+        "checkout_notes",
+        graph_source,
+        {},
+        (params,),
+    )
+    headers = {"authorization": "Bearer " + scenario.credential}
+    path = PATH.format(run=run)
+
+    async with client_for(scenario.application) as client:
+        view = await client.get(path, headers=headers)
+        draft = await client.post(path, json=DRAFT, headers=headers)
+
+    assert view.status_code == 200, view.text
+    assert not view.json()["can_review"]
+    assert not view.json()["judge_enabled"]
+    assert "outcomes" not in view.json()
+    assert draft.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["improve_ci_decision", "review_checkout_learning", "customs_gate"]
+)
+async def test_explicit_review_keeps_production_evidence_after_rename(
+    scenario: Scenario, name: str
+) -> None:
+    [run] = await record(
+        scenario.client,
+        scenario.path.parent,
+        name,
+        ROUTING.replace("parcel_router", name),
+        {"route": ROUTE},
+        ({"country": "FR"},),
+    )
+    headers = {"authorization": "Bearer " + scenario.credential}
+    path = PATH.format(run=run)
+    command = {
+        "key": "assess",
+        "operation": {"action": "assess", "task_id": "P9", "expected": "customs"},
+    }
+
+    async with client_for(scenario.application) as client:
+        view = await client.get(path, headers=headers)
+        checked = await client.post(path, json=command, headers=headers)
+        draft = await client.post(path, json=DRAFT, headers=headers)
+
+    assert view.status_code == 200, view.text
+    assert view.json()["origin"] == "production"
+    assert view.json()["can_review"]
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["entry"]["assessment"]["check"] == "pass"
+    assert draft.status_code == 200, draft.text
+    assert curate(draft, "customs").task_class == "shipping"
+
+
+@pytest.mark.asyncio
+async def test_declared_review_does_not_turn_improvement_into_production(
+    scenario: Scenario,
+) -> None:
+    [run] = await record(
+        scenario.client,
+        scenario.path.parent,
+        "improve_ci_decision",
+        ROUTING.replace("parcel_router", "improve_ci_decision"),
+        {"route": ROUTE},
+        ({"country": "FR"},),
+    )
+    async with scenario.database.transaction() as writer:
+        await writer.execute(
+            update(runs)
+            .where(runs.c.id == run.removeprefix("run_"))
+            .values(idempotency_key="kora/improvement/example")
+        )
+    headers = {"authorization": "Bearer " + scenario.credential}
+    path = PATH.format(run=run)
+
+    async with client_for(scenario.application) as client:
+        view = await client.get(path, headers=headers)
+        draft = await client.post(path, json=DRAFT, headers=headers)
+
+    assert view.status_code == 200, view.text
+    assert view.json()["origin"] == "unknown"
+    assert not view.json()["can_review"]
+    assert not view.json()["causes"]
+    assert draft.status_code == 404
 
 
 @pytest.mark.asyncio

@@ -52,10 +52,10 @@ from tests.plugins.authentication.test_oidc import ISSUER, SUBJECT
 from tests.support.ci_progress import progress
 from tests.support.parity import uncovered_operations
 from tests.team_authorization.test_candidates import (
+    BASE,
     GRAPH,
     PATH,
     SOURCE,
-    STAGE,
     document,
 )
 from tests.team_authorization.test_team_browser import CALLBACK
@@ -102,6 +102,11 @@ def api_capture() -> Generator[Capture]:
         finally:
             ACTIVE_CAPTURE.reset(token)
             check_diagnostics(capture.finish())
+
+
+def deployment(root: Path, source: str, name: str) -> JsonObject:
+    renamed = source.replace(f"def {GRAPH}(", f"def {name}(")
+    return document(root, renamed) | {"graph": name}
 
 
 def replay(case: TeamCase) -> RecordedTopics:
@@ -221,6 +226,11 @@ class Pilot:
     mcp: str
     suite: TopicSuite
     rules: EvaluationRules
+    name: str
+
+    @property
+    def path(self) -> str:
+        return f"{BASE}/graphs/{self.name}"
 
     @asynccontextmanager
     async def scheduler_turns(
@@ -252,7 +262,9 @@ class Pilot:
     async def submit(
         self, actor: dict[str, str], action: JsonObject
     ) -> EvaluationReceipt:
-        response = await self.browser.post(EVAL, headers=actor, json=action)
+        response = await self.browser.post(
+            self.path + "/evals", headers=actor, json=action
+        )
         assert response.status_code == 200, response.text
         return EvaluationReceipt.model_validate_json(response.content)
 
@@ -260,8 +272,8 @@ class Pilot:
         self, source: str = FIRST, key: str = "plan"
     ) -> EvaluationReceipt:
         staged = await self.browser.post(
-            STAGE,
-            json=document(self.root, source) | {"expected_revision": 1},
+            self.path + "/candidates",
+            json=deployment(self.root, source, self.name) | {"expected_revision": 1},
             headers=self.author,
         )
         assert staged.status_code == 200, staged.text
@@ -286,7 +298,7 @@ class Pilot:
     ) -> tuple[EvaluationReport, httpx.Response]:
         progress.mark("report")
         response = await self.browser.get(
-            EVAL, params={"plan": receipt.plan_id}, headers=self.maker
+            self.path + "/evals", params={"plan": receipt.plan_id}, headers=self.maker
         )
         assert response.status_code == 200, response.text
         report = Evaluations.model_validate_json(response.content).report
@@ -345,6 +357,7 @@ async def open_pilot(
     rules: EvaluationRules = RULES,
     randomness: Randomness = token_bytes,
     *,
+    name: str = GRAPH,
     baseline: str = SOURCE,
     recorded: RecordedTopics | None = None,
 ) -> AsyncGenerator[Pilot]:
@@ -369,12 +382,14 @@ async def open_pilot(
             maker = await case.login(http, "colleague")
             _, mcp = await pair(http)
             response = await http.post(
-                PATH + "/versions", json=document(tmp_path, source), headers=author
+                f"{BASE}/graphs/{name}/versions",
+                json=deployment(tmp_path, source, name),
+                headers=author,
             )
             assert response.status_code == 201, response.text
         async with service.database.read_snapshot() as reader:
             graph_id = (
-                await reader.execute(select(graph.c.id).where(graph.c.name == GRAPH))
+                await reader.execute(select(graph.c.id).where(graph.c.name == name))
             ).scalar_one()
         await case.enable(graph_id, True)
         settings = ProtectGraph(
@@ -424,6 +439,7 @@ async def open_pilot(
                     mcp.token,
                     suite,
                     rules,
+                    name,
                 )
 
 

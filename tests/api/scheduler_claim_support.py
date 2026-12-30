@@ -173,7 +173,14 @@ async def scheduler_claim_setup(
             database, capabilities, clock, api_capture.diagnostics
         ),
         worker_claims=WorkerClaimsRoute(
-            WorkerClaimPoll(database, capabilities, clock, CLAIM_LIMITS, UNCERTAINTY)
+            WorkerClaimPoll(
+                database,
+                capabilities,
+                clock,
+                CLAIM_LIMITS,
+                UNCERTAINTY,
+                identifiers=identifiers,
+            )
         ),
         worker_heartbeat=WorkerHeartbeatRoute(
             database,

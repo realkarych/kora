@@ -148,7 +148,7 @@ If the team enables the [GitHub publisher](examples/flaky-test/publisher/README.
 
 In the [synthetic 24-task pilot](examples/outcomes/README.md), nine of twelve tasks in each group ended in an accepted fix. Kora took 80 person-minutes per accepted fix versus 100 for the usual process. Then one failure came back in the Kora group. Two runs also lack full pricing. The team needs more evidence before rolling it out.
 
-Today you can [compare graph versions on recorded cases](examples/ci-decision/README.md#check-a-change-to-the-graph). We're working on comparing models, harnesses, skills and plain scripts on the same inputs. Code can check whether a timeout fired. An LLM judge could flag a diagnosis that quotes the log accurately but draws the wrong conclusion.
+You can [compare graph versions on recorded cases](examples/ci-decision/README.md#check-a-change-to-the-graph). On `master` after v0.1.3, [declare what a correct result looks like](docs/src/content/docs/improve.md#check-a-warehouse-decision-without-a-model) for your own graph. Compare saved results or opt in to [isolated inference](design/eval-analysis.md#compare-models-on-one-pinned-version) with a configured provider. An optional [judge](design/run-review.md#configurable-judge) can flag weak evidence for human review. Account for the cost of checking results when you [measure team effort](examples/dogfooding/README.md).
 
 **Do we still need an agent for this step?** The v1 graph allowed eight choices (sleep or wait, one to four seconds). Only one passes. A script could apply that fix. Save the agent for diagnosing the next unfamiliar failure.
 

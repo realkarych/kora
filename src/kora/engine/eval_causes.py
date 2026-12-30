@@ -177,6 +177,7 @@ class GraphChangeEvidence(EvalRecord):
             or len({case.conditions.fixture_sha256 for case in cases}) != len(cases)
             or any(
                 case.task_class != self.example.task_class
+                or case.review != self.example.review
                 or case.version_id != self.example.version_id
                 or case.partition != self.example.partition
                 or not case.reproducible
@@ -193,8 +194,12 @@ class GraphChangeEvidence(EvalRecord):
         return self
 
     def checked_edit(self) -> GraphEdit:
+        rule = self.example.review
+        if rule and rule.digest != self.checker_sha256:
+            raise ValueError("review checker changed")
+        cause = self.observations[0]
         return choose_edit(
-            self.example.task_class, self.observations[0].reason, self.kind
+            rule or self.example.task_class, cause.step, cause.reason, self.kind
         )
 
     @property

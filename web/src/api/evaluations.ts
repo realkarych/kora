@@ -1,6 +1,6 @@
 import { answer, facts, type Answer, type QuoteFacts } from './quoteEvidence'
 import { hash, integer } from './candidates'
-import { exactMatch, instant, isRecord, prefixedId } from './runEvents'
+import { exactMatch, instant, isRecord, namespacePattern, prefixedId } from './runEvents'
 
 export type Action = 'propose' | 'confirm' | 'start' | 'stop' | 'reject' | 'release' | 'rollback'
 type Target = { version: string; number: number; deployment_digest: string; prompt_digest: string; contract_digest: string }
@@ -13,7 +13,7 @@ export type Observation = {
 }
 type Plan = {
   id: string; candidate: { number: number; candidate_id: string }; baseline: Target; trial: Target
-  namespace: string; revision: number; max_runs: number; suite: { name: string; cases: Example[] }
+  namespace: string; namespace_id: string; graph_id: string; revision: number; max_runs: number; suite: { name: string; cases: Example[] }
   rules: { check: string; repeats: number; seconds: number; require_price: boolean }; expires_at: string
 }
 type Pair = { case_id: string; repeat: number; baseline: Observation; candidate: Observation; change: string }
@@ -34,6 +34,11 @@ type Rollback = { plan_id: string; plan_digest: string; can_rollback: boolean; p
 export type Evaluations = {
   selected: string; selected_number: number; revision: number; available: boolean; can_propose: boolean; can_read: boolean
   rollback: Rollback | null; items: Item[]; report: Report | null
+}
+
+export function stagingRoot(namespace: string, graph: string) {
+  if (!exactMatch(namespacePattern, namespace) || !exactMatch(namespacePattern, graph)) throw new Error()
+  return '/console/api/v1/namespaces/' + encodeURIComponent(namespace) + '/graphs/' + encodeURIComponent(graph) + '/'
 }
 
 const key = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u
@@ -112,14 +117,15 @@ function validScores(scores: Record<string, unknown>, pairCount: number) {
       scores.fixed, scores.regressions].every(count => integer(count, 0) && count <= pairCount)
 }
 
-function report(value: unknown, namespace: string, planId: string): value is Report {
+function report(value: unknown, namespace: string, graph: string, planId: string): value is Report {
   if (!isRecord(value) || !isRecord(value.plan) || !isRecord(value.scores) || !hash(value.report_digest)
     || !member(value.state, states) || !validDecisions(value, planId)) return false
   const { plan, scores, pairs } = value
   if (plan.environment !== 'recorded_staging' || plan.namespace !== namespace || plan.id !== planId || !integer(plan.revision)
     || !target(plan.baseline) || !target(plan.trial) || !instant(plan.expires_at)) return false
   if (!isRecord(plan.candidate) || !integer(plan.candidate.number) || !prefixedId(plan.candidate.candidate_id, 'rc_')
-    || plan.candidate.graph !== 'support_topic' || !validSuite(plan.suite) || !validRules(plan.rules)) return false
+    || !prefixedId(plan.namespace_id) || !prefixedId(plan.graph_id)
+    || plan.candidate.graph !== graph || !validSuite(plan.suite) || !validRules(plan.rules)) return false
 
   const cases = plan.suite.cases
   const quoted = plan.rules.check === quoteCheck
@@ -159,10 +165,10 @@ function validPlanList(listing: Record<string, unknown>) {
   return true
 }
 
-export function checked(value: unknown, namespace: string, plan?: string): value is Evaluations {
+export function checked(value: unknown, namespace: string, graph: string, plan?: string): value is Evaluations {
   if (!isRecord(value) || value.environment !== 'recorded_staging' || !integer(value.revision)
     || !prefixedId(value.selected, 'gv_') || !integer(value.selected_number) || typeof value.available !== 'boolean'
     || typeof value.can_propose !== 'boolean' || typeof value.can_read !== 'boolean' || (value.can_propose && !value.can_read)) return false
   if (!validPlanList(value)) return false
-  return plan ? value.can_read && report(value.report, namespace, plan) : value.report === null
+  return plan ? value.can_read && report(value.report, namespace, graph, plan) : value.report === null
 }

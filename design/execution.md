@@ -94,6 +94,8 @@ The [Git adapter](../src/kora/plugins/vcs/git/personal.py) creates `kora-<attemp
 
 After a successful native turn, the worker checks the worktree, repository and branch. A private alternate Git index captures tracked changes and non-ignored new files against the pinned revision. The worker writes the sibling `kora-<attempt>.patch` with mode 0600, never overwrites it and rejects patches larger than 8 MiB. No changes produce an empty file. A cancelled or failed turn may leave a partial worktree. The worktree, branch and patch remain local for manual review and cleanup. They are outside artifact retention. The service neither applies edits to the original checkout nor invokes a publisher.
 
+For an authorized handoff, the [offline patch checker](../examples/local-coding/README.md#verify-a-private-patch-offline) works on a separate trusted clone per operator. Match the successful attempt, project and revision against the run and registration. Inspect on the worker and verify the unchanged file against the expected SHA-256 on the receiving side. Compare the resulting tree IDs. The temporary Git index and object store leave both clones unchanged. The digest establishes byte equality only. An empty patch carries no edit. Review the actual diff and repeat the project checks independently.
+
 ### Offline checkout repair
 
 The [flaky checkout exercise](../examples/flaky-test/README.md) separates a
@@ -208,6 +210,10 @@ The [engine scenario](../tests/engine/test_join_readiness.py) uses one pinned ve
 The scenario uses the engine below the deployment checks, local worker evidence and fixture publications. It exercises both completion orders, reopening the database, cancellation, rollback and grant replay. Personal Claude Code, Codex and Pi graphs allow optional inputs from skippable branch paths at joins with `one_success` or `none_failed_min_one_success`. Only a skipped producer supplies an absent input. A failed producer blocks the join. Team installations reject these graphs with either harness.
 
 Saved single-agent and weekly-report runs keep their original trigger rules. A legacy weekly report binds the summary in its sealed request and records lineage on the report. The named-input format also records the consumed version on the command and lineage on the receipt. Replay verifies each format against its own request digest, prompt, bindings and lineage.
+
+For a [grouping report](graph.md#built-in-feedback-report), the service derives each position’s permitted topics from the producing agent’s output schema in the run’s verified graph version. When the schema declares any topic beyond `billing` and `delivery`, the service sends the choices alongside the inputs on the isolated command’s private standard input, within the existing 1 MiB limit. Original topics and their subsets keep the original input document. The service checks each position against the pinned schema when accepting output and reading saved results in both cases. Neither trigger parameters nor an agent response can supply the choices. Only the internal launch sets the worker argument. Direct module invocation still accepts only `billing` and `delivery`.
+
+During a server-first upgrade, a local Team worker may still run the previous pinned script for the original grouping vocabulary, `matches`, `suggestions` or a two-source comparison. At seal the server reconstructs the full canonical request for the current revision and, only for those reports, can also reconstruct it for the previous revision. The worker’s digest must match the entire request. Any new topic in the pinned schema rules out the previous revision before launch, even if the answer contains only original topics. The server repeats the check against the sealed digest on input reads and completion, and records the matching revision in both artifacts and the command receipt. Personal and upgraded Team workers launch only the current script.
 
 ### Personal comparison
 

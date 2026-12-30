@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -12,7 +13,8 @@ FEEDBACK_RETRY_HINT = (
     "Remove retry from feedback_report. Built-in commands with op= support retry."
 )
 REPORT_FILE = "report.json"
-FEEDBACK_TOPICS = ("billing", "delivery")
+MAX_FEEDBACK_TOPICS = 128
+_TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 
 
 class ReportMode(StrEnum):
@@ -75,38 +77,58 @@ def _required_property(schema: JsonObject, name: str) -> JsonObject | None:
     return field if isinstance(field, dict) else None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class FeedbackTopics:
+    prefix: tuple[tuple[str, ...], ...]
+    items: tuple[str, ...]
+    legacy: bool
+
+
 def valid_feedback_topics(agent: Node) -> bool:
-    if not isinstance(agent, AgentNode) or agent.config.output_schema is MISSING:
-        return False
-    groups = _required_property(agent.config.output_schema, "groups")
-    if groups is None or groups.get("type") != "array":
-        return False
-    prefix = groups.get("prefixItems", [])
     return (
-        isinstance(prefix, list)
-        and all(_valid_group_topics(item) for item in prefix)
-        and _valid_group_topics(groups.get("items"))
+        isinstance(agent, AgentNode)
+        and agent.config.output_schema is not MISSING
+        and feedback_topics(agent.config.output_schema) is not None
     )
 
 
-def _valid_group_topics(item: JsonValue) -> bool:
-    if not isinstance(item, dict):
-        return False
-    topic = _required_property(item, "topic")
-    if topic is None or topic.get("type", "string") != "string":
-        return False
-    const = topic.get("const")
-    if "const" in topic and (type(const) is not str or const not in FEEDBACK_TOPICS):
-        return False
-    if "enum" not in topic:
-        return "const" in topic
-    choices = topic["enum"]
-    return (
-        isinstance(choices, list)
-        and bool(choices)
-        and all(type(choice) is str and choice in FEEDBACK_TOPICS for choice in choices)
-        and len(set(choices)) == len(choices)
-        and ("const" not in topic or const in choices)
+def feedback_topics(schema: JsonObject) -> FeedbackTopics | None:
+    groups = _required_property(schema, "groups")
+    if groups is None or groups.get("type") != "array":
+        return None
+    prefix = groups.get("prefixItems", [])
+    if not isinstance(prefix, list):
+        return None
+    declared: set[str] = set()
+    positions: list[tuple[str, ...]] = []
+    for item in (*prefix, groups.get("items")):
+        if not isinstance(item, dict):
+            return None
+        topic = _required_property(item, "topic")
+        if topic is None or topic.get("type", "string") != "string":
+            return None
+        const = topic.get("const")
+        choices: JsonValue = topic.get("enum", [const])
+        if (
+            not isinstance(choices, list)
+            or not 1 <= len(choices) <= MAX_FEEDBACK_TOPICS
+        ):
+            return None
+        allowed: list[str] = []
+        for choice in choices:
+            if type(choice) is not str or not _TOPIC.fullmatch(choice):
+                return None
+            allowed.append(choice)
+        declared.update(allowed)
+        if len(set(allowed)) != len(allowed) or len(declared) > MAX_FEEDBACK_TOPICS:
+            return None
+        if "const" in topic:
+            if type(const) is not str or const not in allowed:
+                return None
+            allowed = [const]
+        positions.append(tuple(allowed))
+    return FeedbackTopics(
+        tuple(positions[:-1]), positions[-1], declared <= {"billing", "delivery"}
     )
 
 
@@ -262,6 +284,7 @@ def report_branch(graph: Graph) -> ReportBranch | None:
 class ReportTarget:
     path: str
     producers: tuple[tuple[str, str], ...]
+    topics: FeedbackTopics | None = None
 
     def declaration(self) -> JsonObject:
         return _report_node(self.producers)

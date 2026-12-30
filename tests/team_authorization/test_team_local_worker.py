@@ -6,6 +6,7 @@ import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -18,17 +19,31 @@ from kora.api.console_assets import ConsoleAssets
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.conformance.authentication import authentication_context
 from kora.conformance.capture import Capture
+from kora.conformance.common import context_for
 from kora.db.connection import DatabaseSnapshotRejected
 from kora.db.tables import attempt, attempt_dispatcher, node_instance, run
 from kora.db.tables import worker as registration
 from kora.db.team_authentication import TeamDirectory
+from kora.engine.report_inputs import SummarySource
 from kora.graph import CompiledGraph, compile_graph
+from kora.ir.feedback import FeedbackTopics, feedback_config
+from kora.ir.json import JsonObject
+from kora.ir.structured_output import parse_structured_output
+from kora.models.graphs import OpaqueObject
 from kora.models.run_result import RunResult
 from kora.models.runs import RUN_PREFIX, AcceptedRun
+from kora.models.team_http_worker import WorkerCommandResult
+from kora.models.worker_claims import WorkerClaim
 from kora.plugins.authentication.oidc_identity import OidcClient
 from kora.plugins.authentication.team_credentials import TeamCredentials
+from kora.protocols.evidence import EvidenceScope
+from kora.protocols.first_agent import FirstAgentMismatch, SummaryReference
 from kora.protocols.time import SystemClock
+from kora.standalone.agent_records import AgentRecords
+from kora.standalone.feedback_report import checked_report
+from kora.standalone.report_result import ReportRequest
 from kora.standalone.team_authentication import team_routes
+from kora.standalone.team_local_inputs import LocalTeamRecords, local_request
 from kora.standalone.team_server import (
     TeamServerSettings,
     build_team_server_apps,
@@ -37,6 +52,13 @@ from kora.standalone.team_server import (
 )
 from tests.api.support import lifespan
 from tests.api.test_console_sessions import ORIGIN
+from tests.engine.graph_inventory_cases import (
+    complete_inventory,
+    entries,
+    inventory_arguments,
+)
+from tests.engine.graph_output_cases import output_document
+from tests.engine.test_container_evidence import make_team_worker
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.vcs.test_personal_worktree import SKILL, checkout
 from tests.team_authorization.local_peers import provision_peer
@@ -610,3 +632,135 @@ async def test_local_claude_refuses_wrong_account_or_unverified_binary(
 
     assert rows == {("analyze", "failed")}
     assert error == "harness_error"
+
+
+_PREVIOUS = "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
+
+
+def _report_claim(
+    case: TeamCase, ports: tuple[str, ...], *, extended: bool = False
+) -> tuple[LocalTeamRecords, WorkerClaim, ReportRequest]:
+    worker, base, _ = make_team_worker("local", EvidenceScope.LEADER_GROUP_ENV_SWEEP)
+    topics = None
+    params: JsonObject = {"items": [{"id": "M1"}]}
+    summary: JsonObject = {"ids": ["M1"]}
+    if ports == ("groups",):
+        names = ("billing", "damage" if extended else "delivery")
+        topics = FeedbackTopics((), names, not extended)
+        params = {"messages": [{"id": "M1", "customer_id": "C1", "text": "Late"}]}
+        summary = {"groups": [{"topic": "billing", "message_ids": ["M1"]}]}
+    digest = sha256(parse_structured_output(summary).canonical_bytes()).hexdigest()
+    refs = tuple(
+        SummaryReference(port, "agent_" + port, base.attempt_id, base.run_id, digest)
+        for port in ports
+    )
+    source = SummarySource(
+        base.run_id,
+        base.execution_context.graph_version_id,
+        "producer",
+        refs,
+        params,
+        topics=topics,
+    )
+    if len(ports) == 1:
+        source = replace(source, bound=source.bindings(), config=feedback_config())
+    request = ReportRequest(source, {port: summary for port in ports})
+    inventory = complete_inventory(inventory_arguments(output_document("command")))
+    claim = base.model_copy(
+        update={
+            "node_path": source.node_path,
+            "resolved_config": OpaqueObject(feedback_config()),
+            "params": OpaqueObject(params),
+            "execution_context": base.execution_context.model_copy(
+                update={"kind": "command"}
+            ),
+            "input_bindings": OpaqueObject(source.bindings()),
+            "output_contract": tuple(entries(inventory)),
+            "execution_policy": OpaqueObject(
+                {
+                    "values": {"namespace": {}, "node": {"tool_policy": {}}},
+                    "semantics": base.execution_context.execution_semantics,
+                }
+            ),
+        }
+    )
+
+    class Records(AgentRecords):
+        async def prepare_report(self, claim: WorkerClaim) -> ReportRequest:
+            return request
+
+    service = case.service
+    records = Records(
+        service.database, service.records.storage, service.clock, service.identifiers
+    )
+    return LocalTeamRecords(records, worker.installation, "codex", ()), claim, request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ports", [("groups",), ("matches",), ("suggestions",), ("left", "right")]
+)
+async def test_local_report_reconstructs_previous_worker_request(
+    case: TeamCase, api_capture: Capture, ports: tuple[str, ...]
+) -> None:
+    local, claim, request = _report_claim(case, ports)
+    previous = request.source.report_request(claim.attempt_id, _PREVIOUS)
+    digest = "sha256:" + sha256(previous).hexdigest()
+    ctx = replace(
+        context_for(api_capture),
+        namespace_id=claim.namespace_id,
+        run_id=claim.run_id,
+        attempt_id=claim.attempt_id,
+        request_digest=digest,
+    )
+
+    initial = await local.prepare(claim)
+    current = local_request(claim, initial.inputs, "codex", ())
+    sealed = await local.prepare(claim, seal_digest=digest)
+    descriptor = await local.records.storage.save_request(ctx, claim, sealed.payload)
+    reread = await local.prepare(claim, descriptor)
+    output = checked_report(json.loads(reread.inputs.data))
+    command = WorkerCommandResult(output=json.dumps(output), duration_ms=12)
+    report, receipt = await local.save_command(ctx, claim, command, reread)
+
+    assert initial.payload == current.payload != previous
+    assert initial.inputs == sealed.inputs == reread.inputs
+    assert sealed.payload == reread.payload == previous
+    assert descriptor.digest == digest
+    assert (
+        report.validation_result["script_revision"]
+        == receipt.validation_result["script_revision"]
+        == _PREVIOUS
+    )
+    assert receipt.payload is not None
+    saved = json.loads(receipt.payload)
+    assert saved["commit"] == saved["base_commit"] == _PREVIOUS
+    with pytest.raises(FirstAgentMismatch):
+        await local.save_command(ctx, claim, command, initial)
+    with pytest.raises(FirstAgentMismatch):
+        await local.prepare(
+            claim, descriptor.model_copy(update={"digest": "sha256:" + "0" * 64})
+        )
+    with pytest.raises(FirstAgentMismatch):
+        await local.prepare(
+            claim, seal_digest="sha256:" + sha256(previous + b" ").hexdigest()
+        )
+
+
+@pytest.mark.asyncio
+async def test_previous_worker_cannot_seal_new_schema_even_for_billing(
+    case: TeamCase,
+) -> None:
+    local, claim, request = _report_claim(case, ("groups",), extended=True)
+    previous = request.source.report_request(claim.attempt_id, _PREVIOUS)
+    digest = "sha256:" + sha256(previous).hexdigest()
+
+    initial = await local.prepare(claim)
+    current = local_request(claim, initial.inputs, "codex", ())
+    sealed = await local.prepare(
+        claim, seal_digest="sha256:" + sha256(current.payload).hexdigest()
+    )
+
+    assert initial.payload == sealed.payload == current.payload
+    with pytest.raises(FirstAgentMismatch):
+        await local.prepare(claim, seal_digest=digest)

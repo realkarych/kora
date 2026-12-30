@@ -6,6 +6,7 @@ from kora.standalone.feedback_report import (
     build_report,
     checked_report,
     validate_data,
+    worker_report,
 )
 from kora.standalone.report_result import selection_parameter_issue
 
@@ -201,3 +202,75 @@ def test_candidate_expectations_distinguish_missing_and_invalid_fields(
     result = selection_parameter_issue(payload)
 
     assert result == issue
+
+
+def test_answer_cannot_supply_its_own_topic_vocabulary() -> None:
+    data = {"messages": [message("S1", "C1")]}
+    groups = {"groups": [group("damage", "S1")]}
+    request: dict[str, object] = {"data": data, "groups": groups}
+    injected: dict[str, object] = {"request": request, "topics": [["damage"]]}
+
+    with pytest.raises(FeedbackInvalid) as unbound:
+        checked_report(request)
+    with pytest.raises(FeedbackInvalid) as wrapped:
+        checked_report(injected)
+    with pytest.raises(FeedbackInvalid) as embedded:
+        checked_report({**request, "topics": [["damage"]]})
+
+    assert unbound.value.reason == "invalid_topic"
+    assert wrapped.value.reason == embedded.value.reason == "invalid_report_input"
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        None,
+        [],
+        [[]],
+        [["damage", "damage"]],
+        [["damage", False]],
+        [["damage", "wrong topic"]],
+        [["damage", "x" * 129]],
+        [["damage"], [f"t{i}" for i in range(128)]],
+    ],
+)
+def test_worker_rejects_malformed_position_rules(rules: object) -> None:
+    request = {
+        "data": {"messages": [message("S1", "C1")]},
+        "groups": {"groups": [group("damage", "S1")]},
+    }
+
+    with pytest.raises(FeedbackInvalid) as refused:
+        worker_report({"request": request, "topics": rules})
+
+    assert refused.value.reason == "invalid_report_input"
+
+
+def test_worker_accepts_at_most_one_group_per_declared_topic() -> None:
+    labels = [f"topic{i:03}" for i in range(128)]
+    data = {"messages": [message(label, "C1") for label in labels]}
+    groups = [group(label, label) for label in reversed(labels)]
+    request = {"data": data, "groups": {"groups": groups}}
+    envelope: dict[str, object] = {"request": request, "topics": [labels]}
+
+    result = worker_report(envelope)
+    groups.append(group(labels[0], labels[0]))
+    with pytest.raises(FeedbackInvalid) as refused:
+        worker_report(envelope)
+
+    assert result["topics"] == [
+        {"topic": name, "customers": 1, "message_ids": [name]} for name in labels
+    ]
+    assert refused.value.rule == "maxItems"
+
+
+def test_single_topic_report_still_diagnoses_a_duplicate_group() -> None:
+    request = {
+        "data": {"messages": [message("S1", "C1"), message("S2", "C1")]},
+        "groups": {"groups": [group("billing", "S1"), group("billing", "S2")]},
+    }
+
+    with pytest.raises(FeedbackInvalid) as refused:
+        worker_report({"request": request, "topics": [["billing"]]})
+
+    assert refused.value.reason == "duplicate_topic"

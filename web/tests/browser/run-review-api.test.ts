@@ -68,6 +68,24 @@ await test('review actions use the scoped console route, send CSRF and reject st
   assert.equal(calls[0].init.redirect, 'error')
 })
 
+await test('an unreadable run history needs different guidance from an invalid review action', async () => {
+  const failure = { error: { details: { errors: [{ path: ['run_id'], message: 'private-canary' }] } } }
+  Object.assign(globalThis, {
+    document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () =>
+      Promise.resolve(Response.json(failure, { status: 422 })) },
+  })
+  const signal = new AbortController().signal
+
+  const view = exchangeReview(scope, signal)
+  const action = exchangeReview(scope, signal, { key: 'preview', operation: { action: 'preview' } })
+
+  await Promise.all([
+    assert.rejects(view, { message: 'Review timing unavailable. Ask an operator to check the saved event order for this version.' }),
+    assert.rejects(action, { message: 'Invalid review request. Check the case pins, rule, inputs and limits.' }),
+  ])
+})
+
 await test('a forbidden or unavailable review does not expire the Console session', async () => {
   const events: string[] = []
   const session = { ...scope, expire: () => events.push('expired'), onAccessLost: () => events.push('denied') }
@@ -84,4 +102,90 @@ await test('a forbidden or unavailable review does not expire the Console sessio
   assert.equal(first, null)
   assert.equal(second, null)
   assert.deepEqual(events, ['denied'])
+})
+
+await test('only the two original graphs use built-in choices when the server omits outcomes', () => {
+  const ready = { ...report, can_review: true }
+  const collision = { ...ready, outcomes: ['pay', 'investigate'] }
+
+  const ci = parseReview(scope, ready)
+  const checkout = parseReview(scope, { ...ready, graph: 'flaky_test' })
+  const custom = parseReview(scope, collision)
+  const unknown = parseReview(scope, { ...ready, graph: 'claims_routing', judge_enabled: true })
+
+  assert.deepEqual(ci.choices.map(choice => choice.label), ['Inspect test', 'Inspect runner', 'Get upstream log'])
+  assert.deepEqual(checkout.choices, [{ value: 'change', label: 'Change the wait' }])
+  assert.deepEqual(custom.choices.map(choice => choice.value), collision.outcomes)
+  assert.deepEqual(unknown.choices, [])
+  assert.equal(unknown.operator, false)
+  assert.equal(unknown.judge, false)
+  assert.match(unknown.unavailable ?? '', /No expected outcomes/u)
+})
+
+await test('non-production runs and unavailable reviews never enable actions from labels or judge settings', () => {
+  const snapshot = { ...report, outcomes: ['pay'], judge_enabled: true }
+
+  const views = [snapshot, { ...snapshot, can_review: true, origin: 'experiment' },
+    { ...snapshot, can_review: true, status: 'running' }].map(value => parseReview(scope, value))
+
+  for (const view of views) {
+    assert.equal(view.operator, false)
+    assert.equal(view.judge, false)
+    assert.ok(view.unavailable)
+  }
+})
+
+await test('invalid outcome lists cannot fall back to a tutorial', () => {
+  const invalid = [[], [''], ['pay', 'pay'], ['pay now'], Array.from({ length: 33 }, (_, i) => String(i))]
+
+  const attempts = invalid.map(outcomes => () => parseReview(scope, { ...report, can_review: true, outcomes }))
+
+  for (const attempt of attempts) assert.throws(attempt)
+})
+
+const entry = { run_id: scope.run, version_id: scope.version, at: '2026-12-29T10:00:00.000000Z' }
+
+await test('claims assessment and dependency waits have no unrelated quote or worker diagnosis', () => {
+  const assessment = { task_id: 'claim-1', step: 'route', checker: 'a'.repeat(64), rubric: 'field_equals.v1',
+    check: 'pass', reason: null, judge: 'not_selected', judge_microusd: null, model: null, needs_human_review: false }
+  const snapshot = { ...report, graph: 'claims_routing', can_review: true, outcomes: ['pay', 'investigate'],
+    pending: [{ path: 'payout', kind: 'dependency' }], entries: [{ ...entry, action: 'assess', assessment }] }
+
+  const view = parseReview(scope, snapshot)
+
+  assert.equal(view.assessments[0]?.question, '')
+  assert.equal(view.assessments[0].step, 'route')
+  assert.equal(view.waits[0]?.owner, null)
+  assert.match(view.waits[0].cause, /dependency/u)
+})
+
+await test('a custom prompt revision requires a proposal and follow-up warnings stay visible', () => {
+  const candidate = 'gv_' + '3'.repeat(26)
+  const edit = { rule: 'append_review_instruction' }
+  const proposal = { baseline: scope.version, candidate, edit, step: 'route' }
+  const cause = { cause_id: 'a'.repeat(64), runs: [scope.run], attempts: 1, tasks: 1, step: 'route',
+    status: 'confirmed', reason: 'wrong_action', proposed_change: null, allowed_changes: [edit],
+    follow_up: { pinned_version: candidate, checked: 1, recurred: 1, unknown: 0, status: 'recurred', rollback_recommended: true } }
+
+  const view = parseReview(scope, { ...report, causes: [cause], entries: [
+    { ...entry, action: 'propose', proposal }, { ...entry, action: 'graph_draft', graph_draft: { proposal } },
+  ] })
+
+  assert.equal(view.causes[0]?.handoff, false)
+  assert.match(view.causes[0].proposedCheck, /explicit proposal/u)
+  assert.match(view.causes[0].impact, /Rollback recommended/u)
+  assert.match(view.changes.join(' '), /Proposed change.*Local graph draft.*Release remains manual/u)
+})
+
+await test('recorded pairs keep measured zero separate from effort missing for graph review', () => {
+  const scores = ['code', 'graph', 'candidate'].map(variant => ({ variant, version: variant === 'code' ? 'plain.v1' : scope.version,
+    passed: 1, human_minutes: variant === 'candidate' ? null : '0', usd_estimate: '0', known_usd: '0' }))
+  const comparison = { checker: 'd'.repeat(64), plan_digest: 'b'.repeat(64), state: 'finished', reason: 'missing_evidence',
+    scores, cases: [{ case_id: 'claim', repeat: 1, code: 'fail', graph: 'fail', candidate: 'pass', change: 'fixed' }] }
+
+  const view = parseReview(scope, { ...report, entries: [{ ...entry, action: 'benchmark', key: 'pair', comparison }] })
+
+  assert.equal(view.comparisons[0]?.plain, 'Constant baseline')
+  assert.deepEqual(view.comparisons[0].effort, { code: '0', graph: '0', candidate: null })
+  assert.match(view.finished[0]?.gap ?? '', /needs human minutes/u)
 })

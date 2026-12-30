@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pydantic import MISSING
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.api.review_contract import Contract, graph_contract
 from kora.api.run_trigger_limits import START_PREPARATION
 from kora.db.graph_catalog import read_graph_entries
 from kora.db.graph_value_json import TextBudget
@@ -13,9 +14,11 @@ from kora.engine.graph_snapshot import acquire_graph_snapshot
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.ir.agent_workspace import AGENT_FIELDS
+from kora.ir.first_slice_configuration import review_field
 from kora.ir.json import JsonObject
 from kora.ir.standard_schema_policy import SchemaDomain, domain_limits
 from kora.ir.standard_schema_validation import validate_standard_schema
+from kora.ir.text import PLACEHOLDERS
 from kora.ir.topology import AgentNode
 from kora.models.graphs import OpaqueObject
 
@@ -46,7 +49,11 @@ class IsolatedGraph:
 
 
 async def isolated_graph(
-    reader: AsyncConnection, ns: str, selected: ReviewSource, version: str
+    reader: AsyncConnection,
+    ns: str,
+    selected: ReviewSource,
+    version: str,
+    rule: Contract,
 ) -> IsolatedGraph:
     identity = version.removeprefix("gv_")
     entries = await read_graph_entries(
@@ -77,6 +84,8 @@ async def isolated_graph(
         graph.id != selected.graph.name
         or graph.extensions
         or document.extensions
+        or document.unknown_root_key_count
+        or document.runtime.extensions
         or graph.params is MISSING
         or graph.target is not MISSING
         or graph.subgraphs is not MISSING
@@ -84,7 +93,7 @@ async def isolated_graph(
         or len(graph.nodes) != 1
     ):
         raise ValueError("requires a single isolated step")
-    node = next(iter(graph.nodes.values()))
+    step, node = next(iter(graph.nodes.items()))
     if (
         not isinstance(node, AgentNode)
         or node.extensions
@@ -96,15 +105,22 @@ async def isolated_graph(
         - {"extensions", "model", "effort"}
         or node.config.workspace.model_dump() != {"repo": "local"}
         or node.config.output_schema is MISSING
+        or not node.config.prompt.strip()
+        or any(marker in node.config.prompt for marker in PLACEHOLDERS)
         or node.inputs is MISSING
-        or set(node.inputs) != {"data"}
-        or node.inputs["data"].type != "StructuredOutput"
-        or node.inputs["data"].from_ != "$params"
-        or node.inputs["data"].model_fields_set != {"type", "from_", "extensions"}
+        or len(node.inputs) != 1
+        or next(iter(node.inputs.values())).model_dump(by_alias=True)
+        != {"type": "StructuredOutput", "from": "$params"}
         or len(node.outputs) != 2
+        or any(o.extensions or o.collect is not MISSING for o in node.outputs.values())
         or not any(o.type == "StructuredOutput" for o in node.outputs.values())
     ):
         raise ValueError("unsupported agent capabilities")
+    if graph_contract(graph) != rule or (
+        graph.review is not MISSING
+        and (graph.review.step != step or not review_field(node, graph.review.field))
+    ):
+        raise ValueError("mismatched review rule")
     return IsolatedGraph(
         raw.digests[2].decode(raw.encoding),
         node.config.prompt,

@@ -1,11 +1,10 @@
 import { useState } from 'react'
-import type { Matrix } from './api/benchmark'
+import { plainLabel, type Matrix } from './api/benchmark'
 
 const axes = { cost: 'Cost USD', tokens: 'Tokens', latency: 'Latency (ms)' }
 type Axis = keyof typeof axes
 type Score = Matrix['scores'][number]
 const percent = (value: number) => (value * 100).toLocaleString(undefined, { maximumFractionDigits: 1 }) + '%'
-const label = (score: Score) => score.id === 'code' ? 'Plain code' : score.id
 const price = (score: Score) => score.cost === null ? 'Unknown price' + (score.known === null ? '' : ' · Known USD ' + score.known) : 'USD ' + score.cost
 
 function delta(a: string | null, b: string | null) {
@@ -37,6 +36,7 @@ function points(scores: Score[], axis: Axis) {
 }
 
 export default function BenchmarkScatter({ report }: { report: Matrix }) {
+  const label = (score: Score) => score.id === 'code' ? plainLabel(report.checker) : score.id
   const [axis, setAxis] = useState<Axis>('cost')
   const [selected, select] = useState(report.scores.find(score => score.id !== report.baseline && score.id !== 'code')?.id)
   const baseline = report.scores.find(score => score.id === report.baseline)
@@ -54,7 +54,10 @@ export default function BenchmarkScatter({ report }: { report: Matrix }) {
         if (next === 'tokens' || next === 'latency' || next === 'cost') setAxis(next)
       }}>{Object.entries(axes).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
     </div>
-    <p className="workflow-context">{report.mode === 'live' ? 'Live inference' : 'Recorded outputs · Model unverified'} · {report.state} · {report.completed} of {report.trials} trials</p>
+    <p className="workflow-context">{report.mode === 'live' ? 'Live inference' : 'Recorded outputs · Model unverified · No live calls'} · {report.state} · {report.completed} of {report.trials} trials</p>
+    <p className="workflow-context">Checker <code>{report.checker}</code> · Benchmark <code>{report.key}</code></p>
+    {report.state !== 'finished' && <p className="workflow-gap">Partial results. Missing trials count toward the planned total.
+      {report.state === 'running' ? ' Refresh review to check progress.' : ' Check incomplete pairs before comparing variants.'}</p>}
     <div className="benchmark-plot">
       <svg viewBox="0 0 670 289" role="group" aria-label={'Pass rate by ' + axes[axis]}>
         <rect x="477" y="20" width="185" height="231" rx="6" fill="var(--surface)" />
@@ -87,24 +90,27 @@ export default function BenchmarkScatter({ report }: { report: Matrix }) {
     <div className="benchmark-key">{dots.map(({ score, mark }) => <button key={score.id} type="button" aria-pressed={score.id === active.id}
       onClick={() => { select(score.id) }}>
       <strong>{mark} · {label(score)} · {percent(score.quality)}</strong>
-      {score.profile && <span>{score.profile}</span>}
+      {score.version && <code>{score.version}</code>}
+      {report.mode === 'live' && score.version && <span>{score.profile ? 'Configured profile · ' + score.profile : 'Profile unknown'}</span>}
+      <span>Human minutes · {score.minutes ?? (score.id === 'code' ? 'Not collected for this baseline' : 'Unknown')}</span>
       <span>{price(score)} · {score.tokens ?? 'Unknown'} tokens · {score.latency === null ? 'Unknown latency' : String(Number(score.latency.toPrecision(4))) + ' ms'}</span>
       {score.pareto && <span className="benchmark-frontier">Pareto frontier · USD</span>}
       {score.masked && <span className="workflow-blocked">Masked defect</span>}
       {score.incomplete > 0 && <span className="workflow-gap">Incomplete evidence · {score.incomplete}</span>}
     </button>)}</div>
     <div aria-live="polite">
-      <h3>{label(active)} vs {label(baseline)} · {delta(baseline.cost, active.cost)}</h3>
-      <p>{percent(baseline.quality)} → {percent(active.quality)} passed · {changes.filter(row => row.change === 'regressed').length} regressed · {changes.filter(row => row.change === 'fixed').length} fixed</p>
-      <p className="workflow-context">{active.version ?? 'Plain code'} · First round {percent(active.first)} · Every round {percent(active.stable)} · Human minutes {active.minutes ?? 'unknown'}</p>
+      <h3>{active === baseline ? 'Baseline · ' + label(active) : label(active) + ' vs ' + label(baseline) + ' · ' + delta(baseline.cost, active.cost)}</h3>
+      {active !== baseline && <p>{percent(baseline.quality)} → {percent(active.quality)} passed · {changes.filter(row => row.change === 'regressed').length} regressed · {changes.filter(row => row.change === 'fixed').length} fixed
+        {changes.some(row => row.change === 'unpaired') && <> · {changes.filter(row => row.change === 'unpaired').length} unpaired</>}</p>}
+      <p className="workflow-context">{active.version ?? label(active)} · First round {percent(active.first)} · Every round {percent(active.stable)}</p>
     </div>
-    <table className="workflow-matrix" aria-label="Case changes against baseline">
+    {active === baseline ? <p>Select another variant to see changes against the baseline.</p> : <table className="workflow-matrix" aria-label="Case changes against baseline">
       <thead><tr><th scope="col">Case</th><th scope="col">{label(baseline)}</th><th scope="col">{label(active)}</th></tr></thead>
       <tbody>{changes.map(row => <tr key={row.name + '/' + String(row.repeat)} data-change={row.change}>
         <th scope="row">{row.name} · Round {row.repeat}</th>
-        <td><span aria-hidden="true">{label(baseline)}</span>{reference.find(r => r.name === row.name && r.repeat === row.repeat)?.outcome}</td>
+        <td><span aria-hidden="true">{label(baseline)}</span>{reference.find(r => r.name === row.name && r.repeat === row.repeat)?.outcome ?? 'Unknown'}</td>
         <td><span aria-hidden="true">{label(active)}</span>{row.outcome}<strong>{row.change.replaceAll('_', ' ')}{row.masked && ' · Masked defect'}</strong></td>
       </tr>)}</tbody>
-    </table>
+    </table>}
   </section>
 }

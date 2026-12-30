@@ -56,7 +56,7 @@ function Plan({ plan, submit }: { plan: Proposal; submit: Submit }) {
   }
   return <form onSubmit={authorize} autoComplete="off">
     <h3>A · v{plan.baseline} and B · v{plan.trial}</h3>
-    <p>A stays live. The server assigns each new synthetic ticket independently with equal probability. One recorded attempt per ticket, one run at a time.</p>
+    <p>A remains the staging default. The server assigns each new synthetic ticket independently with equal probability. One recorded attempt per ticket, one run at a time.</p>
     <label>Hypothesis<input required name="hypothesis" maxLength={256} /></label>
     <div className="eval-columns">
       <label>Designated Inbox reviewer ID<input required name="reviewer" minLength={26} maxLength={26} /></label>

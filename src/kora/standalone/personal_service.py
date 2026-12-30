@@ -322,6 +322,7 @@ class PersonalService:
                 clock,
                 limits,
                 self.profile.uncertainty,
+                identifiers=ids,
                 subgraphs=True,
                 personal_exit=self.recovery.observe,
             )

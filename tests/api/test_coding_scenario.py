@@ -325,6 +325,10 @@ async def test_cancelling_a_running_coding_step_closes_it_without_a_finished_pat
     finally:
         await database.close_sqlite_serving()
 
+    assert not any(
+        event["event"] == "standalone.personal_harness_failed"
+        for event in api_capture.finish()
+    )
     assert final.run_status == "cancelled"
     assert closed_at is not None
     assert len(turns) == len(edits) == 1

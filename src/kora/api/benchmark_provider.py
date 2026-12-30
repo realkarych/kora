@@ -1,5 +1,5 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from secrets import token_hex
@@ -8,7 +8,7 @@ from typing import Annotated, Protocol
 import httpx
 from pydantic import Field, TypeAdapter
 
-from kora.api.review_judge import judge_endpoint, post_https
+from kora.api.review_judge import judge_endpoint, post_https, resolve_judge
 from kora.ir.cost import Money, Token
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.models.errors import WireRecord
@@ -57,6 +57,8 @@ class RemoteBenchmark:
     url: str
     profiles: tuple[MatrixProfile, ...]
     token: str = field(repr=False)
+    resolve: Callable[[str, int], Awaitable[tuple[str, ...]]] = resolve_judge
+    transport: httpx.AsyncBaseTransport | None = field(default=None, repr=False)
 
     @property
     def identity(self) -> str:
@@ -72,6 +74,8 @@ class RemoteBenchmark:
                 "tools": [],
                 "max_output_tokens": 512,
             },
+            self.resolve,
+            self.transport,
             timeout=10,
         )
         return InferenceReply.model_validate_json(data)

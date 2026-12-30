@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 
 from pydantic import ValidationError
@@ -10,6 +10,7 @@ from kora.db.run_input_reads import RunInputBinding, read_params_preview
 from kora.db.run_reviews import ReviewSource
 from kora.engine.checkout_eval import (
     CHECKOUT,
+    CHECKOUT_FILE,
     PENDING,
     Patch,
     simple_checkout_fix,
@@ -27,7 +28,7 @@ from kora.protocols.eval_cases import Behavior, ReviewedCase
 
 CHECKOUT_INPUT: JsonObject = {
     "job": "e2e-checkout",
-    "log": f"FAILED tests/test_checkout.py::test_order_ready_banner - {PENDING}",
+    "log": f"FAILED {CHECKOUT_FILE}::test_order_ready_banner - {PENDING}",
     "snippet": """def test_order_ready_banner(order: Order) -> None:
     banner = order.banner
     if banner != "ready":
@@ -47,6 +48,7 @@ class Fixture:
     ci: CiObservation | None
     review: ReviewRule | None = None
     checkout: JsonObject | None = None
+    params: JsonObject | None = field(default=None, repr=False)
 
     @property
     def checker(self) -> str:
@@ -68,17 +70,10 @@ class Fixture:
         return sha256((name + ".plain.v1").encode()).hexdigest()
 
 
-async def fixture(
-    reader: AsyncConnection, ns: str, item: ReviewSource, rule: Contract | None = None
-) -> Fixture:
+async def fixture_inputs(
+    reader: AsyncConnection, ns: str, item: ReviewSource
+) -> tuple[JsonObject, str]:
     graph = item.graph
-    if rule is None:
-        rule = await contract(reader, ns, item)
-    if rule is None:
-        raise ReviewInputError(
-            ("graph",),
-            "Declare a review rule for this graph. Check can_review first.",
-        )
     data = await read_params_preview(
         reader,
         RunInputBinding(ns, graph.graph_id, graph.version_id, item.id),
@@ -90,21 +85,37 @@ async def fixture(
             ("graph", "params"), "Review requires available run inputs within 16 KiB."
         )
     params = decode_run_input_value(data, max_bytes=16384)
-    digest = sha256(data).hexdigest()
+    return params, sha256(data).hexdigest()
+
+
+async def fixture(
+    reader: AsyncConnection, ns: str, item: ReviewSource, rule: Contract | None = None
+) -> Fixture:
+    if rule is None:
+        rule = await contract(reader, ns, item)
+    if rule is None:
+        raise ReviewInputError(
+            ("graph",),
+            "Declare a review rule for this graph. Check can_review first.",
+        )
+    params, digest = await fixture_inputs(reader, ns, item)
     if isinstance(rule, ReviewRule):
-        return Fixture(rule.task, digest, None, rule)
+        return Fixture(rule.task, digest, None, rule, params=params)
     if rule is Legacy.CI:
         try:
             observation = CiObservation.model_validate(params)
         except ValidationError:
             raise ReviewInputError(
                 ("graph", "params"),
-                "Review requires a ci_decision run with compatible CI inputs.",
+                "The CI check requires a job identifier and log text. "
+                "Declare Review on the graph to check other inputs.",
             ) from None
         return Fixture(rule.value, digest, observation)
     if params not in (CHECKOUT_INPUT, CHECKOUT_BOUNDARY_INPUT):
         raise ReviewInputError(
-            ("graph", "params"), "Review requires the recorded flaky_test inputs."
+            ("graph", "params"),
+            "The checkout check requires a recorded checkout case. "
+            "Declare Review on the graph to check other inputs.",
         )
     return Fixture(rule.value, digest, None, checkout=params)
 
@@ -142,14 +153,13 @@ def check(
                 ("operation", "expected"),
                 "Choose an outcome declared by the pinned review rule.",
             )
-    elif (sample.ci and expected not in Legacy.CI.outcomes) or (
-        not sample.ci and expected != "change"
-    ):
-        raise ReviewInputError(
-            ("operation", "expected"),
-            "Expected inspect_test, inspect_runner or get_upstream_log "
-            "for ci_decision, or change for flaky_test.",
-        )
+    else:
+        choices = Legacy.CI.outcomes if sample.ci else Legacy.CHECKOUT.outcomes
+        if expected not in choices:
+            raise ReviewInputError(
+                ("operation", "expected"),
+                f"Set expected to {' or '.join(choices)} for this check.",
+            )
     if not plain and result is None:
         return Checked(
             "fail" if failed else "incomplete",
@@ -195,7 +205,7 @@ def check(
         else:
             if (
                 set(output) != {"file", "action", "seconds"}
-                or output["file"] != "tests/test_checkout.py"
+                or output["file"] != CHECKOUT_FILE
             ):
                 return Checked("fail", "invalid_output", "abstain")
             patch = Patch.model_validate(

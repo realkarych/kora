@@ -33,7 +33,10 @@ from kora.runner.filesystem import (
 from kora.runner.processes import GatedProcess, ProcessError, start_gated
 from kora.standalone.feedback_report import MAX_INPUT_BYTES, ReportFailure
 
-_REVISION = "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
+_REVISION = "101fdb0c74ea5bfd9345f09da5388765adfa7223076c9bb93eacc477aedce10c"
+LEGACY_FEEDBACK_REVISION = (
+    "01aaf8897496a9ee890cf6c852fb34a323759d1f2e7b7ea8fef6f2870f202b47"
+)
 _BUILTIN_REVISION = "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
 _MODULE = Path(__file__).with_name("feedback_report.py")
 _MAX_SCRIPT_BYTES = 65536
@@ -92,9 +95,10 @@ def report_launch(
         if module_source is None
         else module_source.decode("utf-8")
     )
+    mode = () if builtin or module_source is not None else ("--kora-worker",)
     return ProcessLaunch(
         executable=sys.executable,
-        argv=(sys.executable, "-I", "-S", "-B", "-c", code),
+        argv=(sys.executable, "-I", "-S", "-B", "-c", code, *mode),
         environment=() if marker is None else (marker,),
         working_directory_resource_id=new_operation_id(),
         stdin=None,

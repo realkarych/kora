@@ -167,6 +167,7 @@ class ClaimCase:
                 SNAPSHOT_LIMITS, HISTORY_LIMITS, READ_LIMITS, WORKER_BYTES, 10
             ),
             UNCERTAINTY,
+            identifiers=self.identifiers,
             subgraphs=self.binding.body is not None,
         )
 

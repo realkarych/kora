@@ -1,4 +1,4 @@
-import { matrix, profile, type Matrix, type Profile } from './benchmark'
+import { matrix, plainLabel, profile, type Matrix, type Profile } from './benchmark'
 import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, instant, isRecord, prefixedId, readResponse, runBudget, validJsonUnicode,
   validRunEventsScope } from './runEvents'
@@ -13,17 +13,20 @@ export type Review = {
   waits: TaskWaitView[]
   sample: string[]
   steps: string[]
-  assessments: AssessmentView[]
-  comparisons: ComparisonView[]
+  assessments: (AssessmentView & { task: string; step: string })[]
+  comparisons: (ComparisonView & { plain: string; effort: Record<'code' | 'graph' | 'candidate', string | null> })[]
   matrices: Matrix[]
   profiles: Profile[]
-  causes: (RecurringCauseView & { id: string; examples: string[] })[]
+  causes: (RecurringCauseView & { id: string; examples: string[]; handoff: boolean })[]
   operator: boolean
   judge: boolean
   graph: string
+  unavailable: string | null
+  choices: { value: string; label: string }[]
+  changes: string[]
   outcomes: string[] | null
   running: string[]
-  finished: { key: string; digest: string }[]
+  finished: { key: string; digest: string; gap: string | null }[]
   handoffs: string[]
   expires: number | null
   spend: string
@@ -64,41 +67,87 @@ function member<T extends string>(value: unknown, choices: readonly T[]): T {
   if (!item) throw new Error()
   return item
 }
-function assessment(run: string, value: unknown): AssessmentView {
+function assessment(run: string, value: unknown): Review['assessments'][number] {
   if (!isRecord(value)) throw new Error()
   const check = member(value.check, ['pass', 'fail', 'incomplete', 'error'])
   const judgment = value.judge === 'deterministic_failure' || value.judge === 'checker_error'
     ? 'not_applicable' : member(value.judge, ['supports', 'does_not_support', 'insufficient_evidence', 'not_selected', 'unavailable', 'error'])
+  const checker = text(value.checker)
+  const rubric = text(value.rubric)
+  const quote = checker === 'ci_decision.v1' && rubric === 'ci_quote.v1'
   const selected = Number(judgment !== 'not_selected')
   const scored = Number(['supports', 'does_not_support', 'insufficient_evidence'].includes(judgment))
   const price: Price = value.judge_microusd === null ? { totalUsd: null, knownUsd: null }
     : { totalUsd: String(count(value.judge_microusd) / 1_000_000) }
-  const common = { run, question: 'Does the quote explain the cause or only a consequence?', checker: text(value.checker),
-    check, finding: nullable(value.reason)?.replaceAll('_', ' ') ?? 'No mandatory violation observed.',
-    rubric: text(value.rubric), model: nullable(value.model), required: false, needs_human_review: value.needs_human_review === true,
+  const common = { run, task: text(value.task_id), step: text(value.step), question: quote ? 'Does the quote explain the cause or only a consequence?' : '', checker,
+    check, finding: nullable(value.reason)?.replaceAll('_', ' ') ?? (check === 'pass' ? 'Required check passed.' : 'No reason recorded. Inspect the run evidence.'),
+    rubric, model: nullable(value.model), required: false, needs_human_review: value.needs_human_review === true,
     price, sample: 'This assessment', coverage: { eligible: 1, selected, scored, unknown: selected - scored, notSelected: 1 - selected } }
   if (judgment === 'supports' || judgment === 'does_not_support' || judgment === 'insufficient_evidence') {
     return { ...common, judgment, explanation: null, source: nullable(value.citation) }
   }
   return { ...common, judgment, explanation: null, source: null }
 }
-function comparison(value: Record<string, unknown>, key: string): ComparisonView {
+function comparison(value: Record<string, unknown>, key: string): Review['comparisons'][number] {
   const score = (arm: string) => {
     const row = rows(value.scores).find(item => isRecord(item) && item.variant === arm)
     if (!isRecord(row)) throw new Error()
-    return { version: text(row.version), passed: count(row.passed),
+    return { version: text(row.version), passed: count(row.passed), minutes: nullable(row.human_minutes),
       price: { totalUsd: nullable(row.usd_estimate), knownUsd: nullable(row.known_usd) } }
   }
   const outcome = (item: unknown) => member(item, ['pass', 'fail', 'incomplete'])
-  return { suite: 'Recorded outputs · ' + key, criterion: text(value.checker), total: rows(value.cases).length,
+  const variants = { code: score('code'), graph: score('graph'), candidate: score('candidate') }
+  return { suite: 'Recorded outputs · Model unverified · ' + key, criterion: text(value.checker), total: rows(value.cases).length,
     decision: 'Manual release · ' + text(value.state) + ' · ' + text(value.reason).replaceAll('_', ' ')
       + (value.recommendation ? ' · Review ' + text(value.recommendation) : ''),
-    variants: { code: score('code'), graph: score('graph'), candidate: score('candidate') },
+    variants, plain: plainLabel(text(value.checker)), effort: { code: variants.code.minutes, graph: variants.graph.minutes, candidate: variants.candidate.minutes },
     cases: rows(value.cases).map(item => {
       if (!isRecord(item)) throw new Error()
       return { id: text(item.case_id) + ' · ' + String(count(item.repeat)), evidence: 'Recording ' + String(count(item.repeat)), code: outcome(item.code), graph: outcome(item.graph),
         candidate: outcome(item.candidate), change: member(item.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'unpaired']) }
     }) }
+}
+
+function reviewAccess(value: Record<string, unknown>) {
+  const graph = text(value.graph)
+  const outcomes = value.outcomes === undefined ? null : rows(value.outcomes).map(text)
+  if (outcomes && (!outcomes.length || outcomes.length > 32 || new Set(outcomes).size !== outcomes.length
+    || outcomes.some(label => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(label)))) throw new Error()
+  const choices = outcomes ? outcomes.map(label => ({ value: label, label }))
+    : graph === 'flaky_test' ? [{ value: 'change', label: 'Change the wait' }]
+    : graph === 'ci_decision' ? [
+      { value: 'inspect_test', label: 'Inspect test' }, { value: 'inspect_runner', label: 'Inspect runner' },
+      { value: 'get_upstream_log', label: 'Get upstream log' },
+    ] : []
+  const unavailable = value.origin !== undefined && value.origin !== 'production'
+    ? 'Choose a production run. This run has no confirmed production origin.'
+    : value.status === 'pending' || value.status === 'running' ? 'Refresh review after this run finishes.'
+    : value.can_review !== true ? 'Review unavailable. Check Operator (START) and transcript (RESULT) access, retained evidence and the pinned review rule.'
+    : choices.length ? null : 'No expected outcomes supplied. Check the pinned review rule and refresh.'
+  return { graph, choices, outcomes, unavailable, operator: !unavailable, judge: !unavailable && value.judge_enabled === true }
+}
+
+function pending(kind: unknown) {
+  if (kind === 'review') return { cause: 'A review request is open.', owner: 'Assigned reviewer', nextStep: 'Inspect the request and its evidence.' }
+  if (kind === 'worker') return { cause: 'The queued attempt has no recorded claim.', owner: 'Operator', nextStep: 'Check worker availability and capacity.' }
+  return { cause: kind === 'dependency' ? 'Waiting for a dependency.' : 'No further cause recorded.',
+    owner: null, nextStep: 'Inspect the step and its upstream events.' }
+}
+
+function changeAdvice(row: Record<string, unknown>) {
+  const edits = rows(row.allowed_changes ?? []).map(edit => {
+    if (!isRecord(edit)) throw new Error()
+    return text(edit.rule)
+  })
+  if (edits.includes('append_review_instruction')) return {
+    proposedCheck: 'Compare a prompt revision with independent controls. Submit an explicit proposal via CLI or MCP.', handoff: false,
+  }
+  if (isRecord(row.finding)) return {
+    proposedCheck: text(row.finding.refusal_reason).replaceAll('_', ' ') + '. Review with the graph owner.', handoff: false,
+  }
+  return { proposedCheck: nullable(row.proposed_change)?.replaceAll('_', ' ')
+    ?? (edits.length ? edits.map(item => item.replaceAll('_', ' ')).join(' or ') : 'Investigate with the graph owner.'),
+    handoff: edits.length > 0 }
 }
 
 export function parseReview(scope: ReviewScope, value: unknown): Review {
@@ -108,14 +157,23 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
   if (expires !== null && expires <= Date.now()) throw new Error()
   const sample = runs(value.sample)
   if (!sample.includes(scope.run)) throw new Error()
-  const assessments: AssessmentView[] = []
-  const comparisons: ComparisonView[] = []
+  const assessments: Review['assessments'] = []
+  const comparisons: Review['comparisons'] = []
+  const changes: string[] = []
   const matrices: Matrix[] = []
   const running: string[] = []
-  const finished: { key: string; digest: string }[] = []
+  const finished: Review['finished'] = []
   const handoffs: string[] = []
   for (const entry of rows(value.entries)) {
     if (!isRecord(entry) || entry.run_id !== scope.run || entry.version_id !== scope.version || !instant(entry.at)) throw new Error()
+    if (entry.action === 'propose' || entry.action === 'graph_draft') {
+      const proposal = isRecord(entry.graph_draft) ? entry.graph_draft.proposal : entry.proposal
+      if (!isRecord(proposal) || !isRecord(proposal.edit) || proposal.baseline !== scope.version
+        || !prefixedId(proposal.candidate, 'gv_')) throw new Error()
+      changes.push((entry.action === 'propose' ? 'Proposed change' : 'Local graph draft') + ' · ' + text(proposal.step)
+        + ' · ' + text(proposal.edit.rule).replaceAll('_', ' ') + ' · ' + proposal.baseline + ' → ' + proposal.candidate
+        + ' · Release remains manual.')
+    }
     if (entry.action === 'handoff') handoffs.push(text(entry.benchmark_key) + ' · ' + text(entry.reason).replaceAll('_', ' '))
     if (entry.action === 'matrix_run') {
       const report = matrix(entry.matrix, entry.key)
@@ -124,14 +182,21 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
     if (entry.assessment) assessments.push(assessment(scope.run, entry.assessment))
     if (isRecord(entry.comparison) && entry.action === 'benchmark') {
-      if (entry.comparison.state === 'finished') finished.push({ key: text(entry.key), digest: text(entry.comparison.plan_digest) })
       if (entry.comparison.state === 'running') running.push(text(entry.key))
-      if (rows(entry.comparison.scores).length) comparisons.push(comparison(entry.comparison, text(entry.key)))
+      if (!rows(entry.comparison.scores).length) continue
+      const result = comparison(entry.comparison, text(entry.key))
+      comparisons.push(result)
+      if (entry.comparison.state === 'finished') {
+        const gap = Object.values(result.effort).includes(null) ? 'Graph review needs human minutes for every recording and plain check.'
+          : Object.values(result.variants).some(arm => arm.price.totalUsd === null) ? 'Graph review needs complete prices.'
+          : result.cases.some(row => row.change === 'unpaired' || row.code === 'incomplete') ? 'Graph review needs complete case results.'
+          : null
+        finished.push({ key: text(entry.key), digest: text(entry.comparison.plan_digest), gap })
+      }
     }
   }
   return {
-    outcomes: value.outcomes === undefined ? null : rows(value.outcomes).map(text),
-    graph: text(value.graph), operator: value.can_review === true, judge: value.judge_enabled === true,
+    ...reviewAccess(value), changes,
     profiles: rows(value.matrix_profiles ?? []).map(profile), matrices, assessments, comparisons, running, finished, handoffs, sample, expires,
     spend: value.usd_estimate === null ? 'Total unknown · Known USD ' + (nullable(value.known_usd) ?? 'unknown')
       : 'Estimated USD ' + text(value.usd_estimate),
@@ -141,12 +206,10 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }),
     waits: rows(value.pending).map(wait => {
       if (!isRecord(wait)) throw new Error()
-      const review = wait.kind === 'review'
       return { task: text(value.graph) + ' · ' + scope.run, step: text(wait.path), reason: waitKind(wait.kind),
-        waitingMinutes: null, cause: review ? 'A review request is open.' : 'The queued attempt has no recorded claim.',
-        evidence: [{ source: 'Run events', observation: review ? 'Approval requested' : 'Node queued' }],
-        limitation: 'The current wait is still open.', owner: review ? 'Assigned reviewer' : 'Operator',
-        nextStep: review ? 'Inspect the request and its evidence.' : 'Check worker availability and capacity.' }
+        waitingMinutes: null, ...pending(wait.kind),
+        evidence: [{ source: 'Run events', observation: 'Pending · ' + text(wait.kind).replaceAll('_', ' ') }],
+        limitation: 'The current wait is still open.' }
     }),
     timing: { version: scope.version, period: value.partial ? 'Partial run history' : 'Selected run', runs: 1, tasks: null,
       elapsedMinutes: minutes(value.elapsed_seconds), parallelMinutes: minutes(value.active_seconds),
@@ -164,14 +227,26 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
       const impact = isRecord(pinned) && prefixedId(pinned.pinned_version, 'gv_') ?
         'Pinned ' + pinned.pinned_version + ' · ' + text(pinned.status).replaceAll('_', ' ') + ' · Checked ' +
         String(count(pinned.checked)) + ' · Recurred ' + String(count(pinned.recurred)) + ' · Unknown ' + String(count(pinned.unknown))
+          + (pinned.rollback_recommended === true ? ' · Rollback recommended. Review the previous version and pinned schedules.' : '')
         : 'No follow-up on a newly pinned version.'
       return { id: text(row.cause_id), examples, version: scope.version, period: 'Recent runs of this version',
         tasks: count(row.tasks), eligibleTasks: null, runs: examples.length, step: text(row.step), attempts: count(row.attempts),
         status: member(row.status, ['hypothesis', 'confirmed', 'rejected']), cause: text(row.reason).replaceAll('_', ' '),
         impact, gaps: 'Unreviewed runs have unknown outcomes.',
-        proposedCheck: nullable(row.proposed_change)?.replaceAll('_', ' ') ?? 'Investigate with the process owner.',
+        ...changeAdvice(row),
         example: examples.join(', '), counterexample: null }
     }),
+  }
+}
+
+export class ReviewRefusal extends Error {
+  constructor(status: number, method: 'GET' | 'POST') {
+    super(status === 422 && method === 'GET' ? 'Review timing unavailable. Ask an operator to check the saved event order for this version.'
+      : status === 422 ? 'Invalid review request. Check the case pins, rule, inputs and limits.'
+      : status === 409 ? 'Review conflict. Refresh to check for changes before retrying.'
+      : status === 404 ? 'Evidence unavailable. Check the selected runs and retention.'
+      : status === 403 ? 'Check Operator and transcript access.'
+      : 'Service unavailable. Refresh review and retry.')
   }
 }
 
@@ -180,16 +255,17 @@ export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, co
   if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)) throw new Error()
   if (marker !== csrfToken()) { expire(); throw new Error() }
   const budget = runBudget(signal, command ? 14000 : 6500)
+  const method = command ? 'POST' : 'GET'
   try {
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
-      ...sessionRequest(command ? 'POST' : 'GET'),
+      ...sessionRequest(method),
       ...(command ? { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
       signal: budget.signal,
     }), budget.check, { requestId: null, errorText: null }, marker, false, 524288)
     budget.check()
     if (response.status === 401 || marker !== csrfToken()) { expire(); throw new Error() }
     if (response.status === 403) scope.onAccessLost()
-    if (response.status !== 200) throw new Error()
+    if (response.status !== 200) throw new ReviewRefusal(response.status, method)
     const result: unknown = await response.json()
     budget.check()
     if (marker !== csrfToken()) { expire(); throw new Error() }

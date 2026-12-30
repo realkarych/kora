@@ -264,6 +264,8 @@ async def test_console_keeps_viewer_operator_and_team_execution_separate(
         )
     assert page.json()["items"][0]["graph_version_id"] == version
     assert direct.headers["X-Kora-Start"] == "request"
+    assert "X-Kora-Evaluations" not in direct.headers
+    assert "X-Kora-Experiments" not in direct.headers
     assert expired.status_code == 401
     assert receipt_written.is_set() is not direct_first
     assert stale_grant == stale_session == StartAcceptance(AcceptanceOutcome.REFUSED)

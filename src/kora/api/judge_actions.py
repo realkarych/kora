@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 import httpx
 from sqlalchemy.exc import IntegrityError
 
-from kora.api.judge_evidence import JudgeUnavailable, current_input
+from kora.api.judge_evidence import JudgeUnavailable, current_input, sources_available
 from kora.api.judge_worker import JudgeInstallation
+from kora.api.review_contract import review_source
 from kora.api.review_history import unpack
 from kora.db import run_reviews as store
 from kora.db.run_event_reads import run_event_scope
@@ -58,6 +59,9 @@ class JudgeReview:
             key=key,
         ).delivery_id
 
+    def blind_marker(self, spec: AgentNodeSpec, run: str) -> str:
+        return "!" + store.judge_key(self.delivery(spec, run, "blind"))
+
     @property
     def rubric_digest(self) -> str:
         return sha256(
@@ -84,6 +88,12 @@ class JudgeReview:
             if isinstance(operation, JudgeCalibrate):
                 return self.report(await self.calibrate(operation, spec))
             if isinstance(operation, JudgePreflight):
+                if not await sources_available(access, operation):
+                    return self.report(
+                        JudgeReport(
+                            action=operation.action, status="insufficient_evidence"
+                        )
+                    )
                 await installation.preflight(access.namespace, spec, rubric)
                 return self.report(
                     JudgeReport(
@@ -178,7 +188,7 @@ class JudgeReview:
     async def reserve(self, entry: ReviewEntry, key: str, spec: AgentNodeSpec) -> None:
         access = self.action.access
         await access.current()
-        marker = "!" + store.judge_key(self.delivery(spec, entry.run_id, "blind"))
+        marker = self.blind_marker(spec, entry.run_id)
         async with access.routes.results.database.transaction(
             admission_deadline=access.deadline
         ) as writer:
@@ -268,7 +278,7 @@ class JudgeReview:
                 run = sample.run_id[4:]
                 if not await run_event_scope(reader, access.namespace, run):
                     raise JudgeUnavailable
-                source = await store.source(reader, access.namespace, run)
+                source = await review_source(reader, access.namespace, run)
                 delivery = self.delivery(spec, sample.run_id, sample.key)
                 saved = await store.entries(
                     reader, run, access.now, key=store.judge_key(delivery)
@@ -294,6 +304,19 @@ class JudgeReview:
                 if operation.target_key is not None and sample.run_id == selected:
                     target = row.label
                 elif row.blind_label is not None:
+                    marker = await store.entries(
+                        reader,
+                        run,
+                        access.now,
+                        key=self.blind_marker(spec, sample.run_id),
+                    )
+                    if (
+                        not marker
+                        or marker[0].document is not None
+                        or marker[0].digest != saved[0].digest
+                        or marker[0].expires_at != entry.expires_at
+                    ):
+                        raise JudgeUnavailable
                     pairs.append((sample.run_id, row.blind_label, row.label))
                 else:
                     raise JudgeUnavailable

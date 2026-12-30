@@ -216,24 +216,22 @@ class Delivery:
         return await site.http.post(route, content=data, headers=headers)
 
 
-@pytest_asyncio.fixture
-async def delivery(
+async def deploy_intake(
     case: TeamCase,
     preparer: DeploymentPreparer,
     client: OidcClient,
     signer: RSAPrivateKey,
     storage_dir: Path,
-    verifier: Server,
-    tmp_path: Path,
-) -> Delivery:
+    secrets: Path,
+    *,
+    name: str,
+    document: JsonObject,
+    repositories: dict[str, str],
+    params: JsonObject,
+) -> Intake:
     service = case.service
-    directory, base = checkout(tmp_path, verifier.original)
-    secrets = tmp_path / "hooks"
     secrets.mkdir(mode=0o700)
     config = docker_configuration(case)
-    document = parse_json_object(
-        json.loads(cli(tmp_path, script=EXAMPLE / "export_docker.py").stdout)
-    )
     async with service.database.transaction() as writer:
         await writer.execute(
             update(team_membership)
@@ -244,19 +242,18 @@ async def delivery(
         case, preparer, client, signer, storage_dir, config
     ) as initial:
         deployed = await initial.browser.post(
-            BASE + "/versions",
+            f"/api/v1/namespaces/default/graphs/{name}/versions",
             headers=initial.operator,
-            json={"graph": GRAPH, "ir": document, "resources": []},
+            json={"graph": name, "ir": document, "resources": []},
         )
         assert deployed.status_code == 201, deployed.text
         version = DeployResponse.model_validate_json(deployed.content).graph_version_id
         async with service.database.read_snapshot() as reader:
             graph_id = await reader.scalar(
-                select(graph.c.id).where(graph.c.name == GRAPH)
+                select(graph.c.id).where(graph.c.name == name)
             )
         assert isinstance(graph_id, str)
         await case.enable(graph_id, True)
-    repositories = {"checkout": str(directory)}
     settings = TeamServerSettings(
         service.database.settings,
         "default",
@@ -272,13 +269,6 @@ async def delivery(
         review_heads=GitHeadReader.for_repositories(repositories, os.get_exec_path()),
         webhook_secrets=secrets,
     )
-    params: JsonObject = {
-        "job": "e2e-checkout",
-        "snippet": verifier.original,
-        "log": f"FAILED {TARGET}::test_order_ready_banner - {FAILURE}",
-    }
-    case.runner.expected_params = params
-    case.runner.answer = parse_json_object(json.loads(WAIT))
     intake = Intake(
         case,
         client,
@@ -302,6 +292,47 @@ async def delivery(
             "/api/v1/workers", json=registration.model_dump(mode="json")
         )
         assert registered.status_code == 200, registered.text
+    return intake
+
+
+@pytest_asyncio.fixture
+async def delivery(
+    case: TeamCase,
+    preparer: DeploymentPreparer,
+    client: OidcClient,
+    signer: RSAPrivateKey,
+    storage_dir: Path,
+    verifier: Server,
+    tmp_path: Path,
+) -> Delivery:
+    service = case.service
+    directory, base = checkout(tmp_path, verifier.original)
+    secrets = tmp_path / "hooks"
+    document = parse_json_object(
+        json.loads(cli(tmp_path, script=EXAMPLE / "export_docker.py").stdout)
+    )
+    params: JsonObject = {
+        "job": "e2e-checkout",
+        "snippet": verifier.original,
+        "log": f"FAILED {TARGET}::test_order_ready_banner - {FAILURE}",
+    }
+    case.runner.expected_params = params
+    case.runner.answer = parse_json_object(json.loads(WAIT))
+    repositories = {"checkout": str(directory)}
+    intake = await deploy_intake(
+        case,
+        preparer,
+        client,
+        signer,
+        storage_dir,
+        secrets,
+        name=GRAPH,
+        document=document,
+        repositories=repositories,
+        params=params,
+    )
+    version = intake.version
+    async with intake.serve() as site:
         for name in ("other", "incoming"):
             binding = await site.http.put(
                 BASE + "/triggers/webhooks/" + name, headers=intake.operator

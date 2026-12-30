@@ -53,6 +53,23 @@ export async function checkedInbox(output: string) {
 
     assert.equal(await source.count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
+
+    item.graph = 'vendor_notice'
+    positions = [8, 15]
+    await page.getByRole('button', { name: 'All questions' }).click()
+    await page.getByText(item.question).click()
+    await source.waitFor()
+
+    assert(await page.getByText('vendor_notice / review', { exact: true }).isVisible())
+    assert.equal(await source.textContent(), message)
+
+    item.graph = 'support_topic'
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await page.locator('.inbox-error').waitFor()
+
+    assert.equal(await source.count(), 0)
+    assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
+
     await page.goto(origin + '/console/runs/default/' + item.run_id + '#' + result.attempt_id)
     await page.getByText('Attempt events on this page').waitFor()
 

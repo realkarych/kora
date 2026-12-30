@@ -184,8 +184,9 @@ class TeamService:
             self.identifiers,
             self.execution,
         )
+        protected_name = None
         if protection is not None:
-            await configure_protection(
+            protected_name = await configure_protection(
                 deployment, self.clock, namespace, self.namespace_id, protection
             )
         self.evaluations = None
@@ -193,6 +194,7 @@ class TeamService:
             weekly = WeeklyRunner(deployment, self.clock)
             if (
                 isinstance(protection, ProtectGraph)
+                and protected_name is not None
                 and self.selection.harness == "codex"
                 and self.execution.harness == "codex"
                 and self.execution.recorded_profile is not None
@@ -202,7 +204,12 @@ class TeamService:
                 )
                 self.evaluations = EvaluationRunner(
                     Environment(
-                        routes, protection, self.execution, namespace, randomness
+                        routes,
+                        protection,
+                        self.execution,
+                        namespace,
+                        protected_name,
+                        randomness,
                     ),
                     self.records.evaluation_result,
                     self.profile.limits,
@@ -418,6 +425,7 @@ class TeamService:
                 clock,
                 limits,
                 self.profile.uncertainty,
+                identifiers=ids,
                 team=execution,
             ),
             AgentExecution(database, clock, ids, limits, self.records, team=execution),

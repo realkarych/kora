@@ -6,7 +6,7 @@ import { appearance, csrf, journey, origin, root, session } from './run-list.ts'
 
 export async function experimentChecks(output: string) {
   await journey('disabled', async (page, diagnostics) => {
-    const graph = 'support_topic'
+    const graph = 'return_routing'
     const version = { graph, number: 1, graph_version_id: 'gv_' + '0'.repeat(26) }
     const url = origin + root + 'graphs/' + graph + '/experiments'
     const plan_id = 'ev_' + '1'.repeat(26)
@@ -33,7 +33,8 @@ export async function experimentChecks(output: string) {
     const replied = new AbortController()
     await page.route(origin + root + 'launchable-graphs?**', route => route.fulfill({ json: { items: [version], next_cursor: null } }))
     await page.route(origin + root + 'launchable-graphs/' + graph, route => route.fulfill({
-      headers: { 'X-Kora-Start': 'request', 'X-Kora-Experiments': 'recorded' }, json: { ...version, params_schema: {} },
+      headers: { 'X-Kora-Start': 'request', 'X-Kora-Evaluations': 'recorded', 'X-Kora-Experiments': 'recorded' },
+      json: { ...version, params_schema: {} },
     }))
     await page.route(url + '**', async (route, request) => {
       assert.equal(await request.headerValue('authorization'), null)
@@ -66,7 +67,7 @@ export async function experimentChecks(output: string) {
 
     await page.goto(session)
     await page.getByRole('button', { name: 'default' }).press('Enter')
-    await page.getByRole('button', { name: 'support_topic Version 1' }).press('Enter')
+    await page.getByRole('button', { name: graph + ' Version 1' }).press('Enter')
     const intake = page.getByRole('button', { name: 'Experiments', exact: true })
     const dialog = page.getByRole('dialog')
     async function reopen(name: 'Experiments' | 'Blind labels') {
@@ -105,6 +106,9 @@ export async function experimentChecks(output: string) {
     await intake.press('Enter')
     const message = dialog.getByLabel('First message')
     await message.waitFor()
+    assert.equal(await page.locator('dialog.experiment-dialog[open]').count(), 1)
+    assert.equal(await page.getByRole('button', { name: 'Experiments', exact: true, includeHidden: true }).count(), 1)
+    assert.equal(await page.getByRole('button', { name: 'Blind labels', exact: true, includeHidden: true }).count(), 1)
     await page.setViewportSize({ width: 320, height: 568 })
     await page.evaluate(async () => { await document.fonts.ready })
     for (const colorScheme of ['light', 'dark'] as const) {

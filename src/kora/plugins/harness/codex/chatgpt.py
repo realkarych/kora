@@ -89,6 +89,11 @@ class ChatGPTRefused(Exception):
         super().__init__(reason.value)
 
 
+class NativeItemRefused(ChatGPTRefused):
+    def __init__(self) -> None:
+        super().__init__(ChatGPTFailure.TOOLS)
+
+
 @dataclass(frozen=True, repr=False)
 class ChatGPTTurn:
     model: str
@@ -588,8 +593,10 @@ async def _start_thread(
                 or type(duration) is not int
                 or not 0 <= duration < 2**64
             ):
-                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+                raise NativeItemRefused()
             return
+        if profile is None and kind != "mcpToolCall":
+            raise NativeItemRefused()
         server, tool = item.get("server"), item.get("tool")
         if (
             kind != "mcpToolCall"

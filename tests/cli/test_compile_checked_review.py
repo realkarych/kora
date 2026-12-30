@@ -60,6 +60,23 @@ def test_closed_branches_and_installation(checked_ir: JsonObject) -> None:
     assert child(nodes, "manual_source_verification", "inputs") == {"proof": report}
 
 
+@pytest.mark.parametrize("name", ["vendor_notice", "v" * 64])
+def test_checked_review_uses_the_authored_graph_name(tmp_path: Path, name: str) -> None:
+    path = tmp_path / "graph.py"
+    source = EXAMPLE.read_text().replace("support_topic", name)
+    path.write_text(source.replace("customer message", "supplier dispatch notice"))
+
+    compiled = compile_graph(path)
+
+    assert isinstance(compiled, CompiledGraph)
+    document = GraphDocument.model_validate(compiled.document)
+    assert document.graph.id == name
+    assert check_deployment_document(document, RECORDED, DEFAULT_POLICY).deployable
+    assert not installation_findings(
+        document, replace(RECORDED, recorded_codex=False)
+    ).valid
+
+
 def test_checked_review_cannot_be_retargeted_to_docker(checked_ir: JsonObject) -> None:
     child(checked_ir, "runtime")["runtime"] = "docker"
     document = GraphDocument.model_validate(checked_ir)
@@ -164,9 +181,38 @@ def test_no_direct_ir_escape(
 
 
 @pytest.mark.parametrize(
+    ("path", "change"),
+    [
+        (("params",), {"required": []}),
+        (("nodes", "classify", "config", "output_schema"), {"required": ["topic"]}),
+        (
+            ("nodes", "review", "inputs", "evidence"),
+            {"from": "classify", "output": "summary"},
+        ),
+        (("nodes", "route_quote", "config"), {"else": ["review"]}),
+    ],
+)
+def test_named_review_requires_the_checked_contract(
+    checked_ir: JsonObject, path: tuple[str, ...], change: JsonObject
+) -> None:
+    graph = child(checked_ir, "graph")
+    graph["id"] = "vendor_notice"
+    child(graph, *path).update(change)
+    document = GraphDocument.model_validate(checked_ir)
+
+    authored = check_authored_document(document)
+    installed = installation_findings(document, RECORDED)
+
+    assert not authored.diagnostics.valid
+    assert not installed.valid
+
+
+@pytest.mark.parametrize(
     ("before", "after"),
     [
-        ("support_topic", "another_graph"),
+        ("support_topic", "VendorNotice"),
+        ("support_topic", "v" * 65),
+        ("message: str", "notice: str"),
         ('"classify"', '"substitute"'),
         ('"quote_source"', '"different_check"'),
         ("CheckRule.QUOTE_IN_INPUT", "CheckRule.QUOTE_IN_INPUT_V2"),

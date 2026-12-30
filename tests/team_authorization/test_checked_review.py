@@ -179,6 +179,7 @@ async def check_experiment_refusal(
     assert catalog.status_code == 200
     assert catalog.json()["graph_version_id"] == report.plan.baseline.version
     assert "X-Kora-Start" in catalog.headers
+    assert catalog.headers["X-Kora-Evaluations"] == "recorded"
     assert "X-Kora-Experiments" not in catalog.headers
     assert draws.bits == [1]
     assert unchanged == report

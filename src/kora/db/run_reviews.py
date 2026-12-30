@@ -30,6 +30,8 @@ from kora.db.tables import (
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import decode_strict_json
 
+ENTRY_LIMIT = 16
+
 
 @dataclass(frozen=True)
 class ReviewSource:
@@ -87,7 +89,7 @@ def _production(trigger: JsonObject) -> bool:
     )
 
 
-async def source(
+async def source_record(
     connection: AsyncConnection, namespace: str, identity: str
 ) -> ReviewSource:
     graph = await read_event_graph(connection, namespace, identity)
@@ -123,8 +125,7 @@ async def source(
     elif evaluation or state == "trial":
         origin = "evaluation"
     elif (
-        graph.name not in ("review_checkout_learning", "improve_ci_decision")
-        and not rerun
+        not rerun
         and not reserved
         and state == "active"
         and isinstance(trigger, dict)
@@ -181,6 +182,24 @@ def judge_key(delivery_id: str) -> str:
     return ":" + urlsafe_b64encode(bytes.fromhex(delivery_id)).decode("ascii")
 
 
+def _visible() -> ColumnElement[bool]:
+    c = run_review.c
+    return c.document.is_not(None) & ~c.request_key.startswith("!")
+
+
+async def history_truncated(
+    connection: AsyncConnection, identity: str, now: datetime, decoded: int
+) -> bool:
+    c = run_review.c
+    extra = await connection.scalar(
+        select(1)
+        .where(c.run_id == identity, _live(now), _visible())
+        .offset(decoded)
+        .limit(1)
+    )
+    return extra is not None
+
+
 async def entries(
     connection: AsyncConnection, identity: str, now: datetime, *, key: str | None = None
 ) -> tuple[SavedReview, ...]:
@@ -194,12 +213,12 @@ async def entries(
         )
         .where(c.run_id == identity, _live(now))
         .order_by(c.created_at.desc(), c.request_key.desc())
-        .limit(16)
+        .limit(ENTRY_LIMIT)
     )
     if key is not None:
         query = query.where(c.request_key == key)
     else:
-        query = query.where(c.document.is_not(None), ~c.request_key.startswith("!"))
+        query = query.where(_visible())
     rows = await connection.execute(query)
     return tuple(
         SavedReview(

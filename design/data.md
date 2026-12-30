@@ -147,7 +147,7 @@ Use direct connections to one authenticated primary. Every DDL participant must 
 
 ### Ordering and migration
 
-A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
+A client following one run needs a stable event order across restarts. Store domain events with the transition. Never infer order from display timestamps. The scheduler, claim poller and completion writer in a running service share one monotonic ID generator. A claim follows its queue entry even if both use the same millisecond. Existing event IDs stay unchanged. Use a scoped cursor and preserve explicit errors for gaps or incompatible history.
 
 The [ordinary migration chain](../src/kora/db/migrations/versions/) goes from `first_claim_catalog_0035` to `team_authorization_0036` on SQLite and PostgreSQL. That step adds five empty tables. Existing identities, API tokens, graph versions, run receipts, outputs and events stay in place. A legacy run has no execution account binding. Never derive historical permissions from current membership.
 

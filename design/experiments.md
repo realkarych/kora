@@ -1,6 +1,6 @@
 # One synthetic support queue
 
-Use this exercise to rehearse a decision on the [recorded team stand](../examples/support-topic/evals/README.md). The installation must use the original single-step `support_topic` Codex classifier and `support_topic.exact.v1`. Pi candidates, graphs with human input and other checkers are outside this queue. The recorded worker uses synthetic prompts and fixed replies. Keep customer messages, provider credentials and live traffic out of the stand.
+Use this exercise to rehearse a decision on the [recorded team stand](../examples/support-topic/evals/README.md). Use the published name of the protected single-step Codex classifier, for example `kora experiment show return_routing`. The queue shares the paired plan’s graph ID, namespace and checker `support_topic.exact.v1`. The instructions and critical stop use the fixed topics `billing`, `delivery` and `other`. Pi candidates, graphs with human input and other checkers are outside this queue. The recorded worker uses synthetic prompts and fixed replies. Keep customer messages, provider credentials and live traffic out of the stand.
 
 ## Start from a passing pair
 

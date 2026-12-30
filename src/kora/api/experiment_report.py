@@ -9,7 +9,6 @@ from kora.api.evaluation_plan import (
     CHECKER,
     Conflict,
     Environment,
-    checked_plan,
     independent,
     named,
 )
@@ -419,10 +418,10 @@ async def retire_previous(
     series = binding(row)
     data = await records(store, row, series)
     connection = store.connection
-    _, plan = await checked_plan(connection, store.graph_id, row.id)
-    require_binding(plan, series)
-    if plan.namespace_id != env.settings.namespace_id:
+    if store.graph_id != env.settings.graph_id:
         raise Conflict()
+    _, plan = await env.plan(connection, row.id)
+    require_binding(plan, series)
     if row.report is not None:
         if (
             fingerprint(ExperimentReport.model_validate_json(row.report))

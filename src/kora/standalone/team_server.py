@@ -1016,6 +1016,7 @@ def build_team_server_apps(
                     clock,
                     limits,
                     profile.uncertainty,
+                    identifiers=identifiers,
                     team=execution,
                     subgraphs=local_team,
                 )

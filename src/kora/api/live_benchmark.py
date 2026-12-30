@@ -17,6 +17,7 @@ from kora.api.review_checks import (
     fixture,
     verify_example,
 )
+from kora.api.review_contract import Legacy, review_source
 from kora.api.review_history import events
 from kora.api.review_matrix import ISOLATION, RunId
 from kora.api.run_cost_route import cost_tree
@@ -80,6 +81,10 @@ class Observation:
 
 
 def _data(sample: Fixture) -> OpaqueObject:
+    if sample.review:
+        if sample.params is None:
+            raise ValueError("missing reviewed input")
+        return OpaqueObject(sample.params)
     if sample.ci:
         return OpaqueObject(sample.ci.model_dump())
     if sample.checkout is None:
@@ -129,7 +134,7 @@ async def prepare_matrix(
             identity = RunId.validate_python(name)[4:]
             if not await run_event_scope(reader, ns, identity):
                 raise ValueError("unavailable run")
-            item = await store.source(reader, ns, identity)
+            item = await review_source(reader, ns, identity)
             if not item.eligible(now) or item.graph.graph_id != selected.graph.graph_id:
                 raise ValueError("unavailable source")
             sources[name] = item
@@ -143,6 +148,7 @@ async def prepare_matrix(
             raise ValueError("case pins changed")
         verify_example(source, sample, case)
     first = samples[request.cases[0].run_id]
+    rule = first.review or Legacy(first.task)
     profiles = (
         {p.name: p for p in provider.profiles}
         if provider and request.mode == "live"
@@ -154,7 +160,9 @@ async def prepare_matrix(
         version = column.version_id
         if request.mode == "live" and version not in graphs:
             try:
-                graphs[version] = await isolated_graph(reader, ns, selected, version)
+                graphs[version] = await isolated_graph(
+                    reader, ns, selected, version, rule
+                )
             except ValueError:
                 graphs[version] = None
         variants.append(
@@ -256,7 +264,7 @@ async def prepare_matrix(
                     profile = profiles.get(column.profile or "")
                     if not profile:
                         issue = "profile_unavailable"
-                    elif not graph or sample.review:
+                    elif not graph:
                         issue = "unsupported_graph"
                     elif not matches(
                         _data(sample), graph.params, SchemaDomain.PARAMETERS

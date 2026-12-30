@@ -2,7 +2,8 @@ import { createPortal } from 'react-dom'
 import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { exchangeReview, parseReview, type Review, type ReviewScope } from './api/runReview'
+import { exchangeReview, parseReview, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
+import { plainLabel } from './api/benchmark'
 import { isRecord } from './api/runEvents'
 import BenchmarkBuilder from './BenchmarkBuilder'
 import { BenchmarkScatter, DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
@@ -48,6 +49,8 @@ export default function RunReview(scope: Props) {
     owner.current = request
     setBusy(true)
     inform('')
+    if (!isRecord(operation) || operation.action !== 'benchmark') setPlan(null)
+    setDraft('')
     try {
       if (operation) {
         const payload = JSON.stringify(operation)
@@ -55,17 +58,20 @@ export default function RunReview(scope: Props) {
         const response = await exchangeReview(scope, request.signal, { key: key.current.id, operation })
         if (request.signal.aborted) return
         key.current = null
-        if (isRecord(response.draft) && response.draft.run_id === scope.run) {
+        if (isRecord(response.draft) && response.draft.run_id === scope.run && response.draft.version_id === scope.version) {
           setDraft(JSON.stringify(response.draft, null, 2))
-        } else if (isRecord(response.entry) && response.entry.version_id === scope.version) {
+        } else if (isRecord(response.entry) && response.entry.run_id === scope.run && response.entry.version_id === scope.version) {
           const report = response.entry.comparison
           if (isRecord(report) && report.state === 'preview' && typeof report.plan_digest === 'string'
-            && isRecord(operation) && Array.isArray(operation.cases)) {
+            && /^[a-f0-9]{64}$/u.test(report.plan_digest) && report.live_calls === 0 && report.mode === 'recorded'
+            && typeof report.checker === 'string' && ['unknown', 'over', 'within', 'unset'].includes(String(report.budget))
+            && isRecord(operation) && operation.action === 'preview' && Array.isArray(operation.cases)) {
             setPlan({ cases: operation.cases, soft_usd: typeof operation.soft_usd === 'string' ? operation.soft_usd : null, plan_digest: report.plan_digest, warning: report.budget === 'unknown' || report.budget === 'over',
-              summary: String(report.trials) + ' checks · ' + String(report.without_model) + ' plain code · No live calls · '
+              summary: String(report.trials) + ' checks · ' + String(report.without_model) + ' ' + plainLabel(report.checker).toLowerCase() + ' · No live calls · Model unverified · '
                 + (typeof report.usd_estimate === 'string' ? 'Recorded cost USD ' + report.usd_estimate : 'Price unknown')
                 + (report.budget === 'over' ? ' · Over the requested threshold' : '') })
           } else {
+            if (isRecord(operation) && operation.action === 'preview') throw new Error()
             setPlan(null)
             inform('Review saved. Release remains manual.')
           }
@@ -77,12 +83,14 @@ export default function RunReview(scope: Props) {
         if (!next.operator) { setDraft(''); setPlan(null) }
         show(next)
       }
-    } catch {
+    } catch (error) {
       if (!request.signal.aborted) {
         show(null)
         setDraft('')
         setPlan(null)
-        inform(operation ? 'Action unconfirmed. Refresh before retrying.' : 'Review unavailable. Check your access and retry.')
+        inform(error instanceof ReviewRefusal && (!operation || (isRecord(operation) && operation.action === 'preview')) ? error.message
+          : isRecord(operation) && operation.action === 'preview' ? 'Comparison preview unavailable. Check case pins, matching inputs and the two versions.'
+          : operation ? 'Action unconfirmed. Refresh before retrying.' : 'Review unavailable. Check your access and retry.')
       }
     } finally {
       owner.current = null
@@ -118,6 +126,8 @@ export default function RunReview(scope: Props) {
       <h3>{view.waits.length ? <>Task waits ({view.waits.length}) · {view.waits.filter(wait => wait.reason === 'review').length} for review</>
         : 'No task waits.'}</h3>
       {view.waits.map(wait => <TaskWait key={wait.step} {...wait} />)}
+      <p className="workflow-context"><bdi>{view.graph}</bdi> · <code>{scope.version}</code> · {view.unavailable
+        ?? (view.outcomes ? 'Expected outcomes supplied by this version.' : 'Built-in review check.')}</p>
       {view.operator && <BenchmarkBuilder scope={scope} sample={view.sample} profiles={view.profiles} refresh={() => { void load() }} />}
       {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} />)}
       <ProcessTiming {...view.timing} />
@@ -128,21 +138,17 @@ export default function RunReview(scope: Props) {
         {view.sample.filter(id => id !== scope.run).map(id => <button key={id} type="button" title={id} disabled={busy}
           onClick={() => scope.visit(id, window.scrollY)}>{shortId(id, view.sample)}</button>)}
       </details>
-      {view.operator && <details>
+      {view.operator && <details open={!!draft}>
         <summary>Evaluate this run or prepare a case</summary>
         <h3>Evaluate this run</h3>
         <form onSubmit={event => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
-          void load({ action: 'assess', expected: form.get('expected'), task_id: form.get('task'), judge: form.has('judge') })
+          void load({ action: 'assess', expected: form.get('expected'), task_id: form.get('task'), judge: view.judge && form.has('judge') })
         }}>
           <label>Task reference<input name="task" required maxLength={64} /></label>
-          <label>Expected action<select name="expected">
-            {view.outcomes ? view.outcomes.map(outcome => <option key={outcome} value={outcome}>{outcome}</option>)
-              : view.graph === 'flaky_test' ? <option value="change">Change the wait</option> : <>
-              <option value="inspect_test">Inspect test</option><option value="inspect_runner">Inspect runner</option>
-              <option value="get_upstream_log">Get upstream log</option>
-            </>}
+          <label>{view.outcomes ? 'Expected outcome' : 'Expected action'}<select name="expected" required>
+            {view.choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
           </select></label>
           {view.judge && <label><input type="checkbox" name="judge" /> Send sanitized evidence to the configured judge</label>}
           <button disabled={busy}>Evaluate</button>
@@ -165,6 +171,7 @@ export default function RunReview(scope: Props) {
       {view.assessments.map((row, index) => <DualAssessment key={index} {...row} />)}
       {view.operator && <details>
         <summary>Compare recorded variants</summary>
+        <p>For graph review, include a target and independent controls. Supply human_minutes in plain, baseline, candidate order for each pair.</p>
         <form onSubmit={event => {
           event.preventDefault()
           try {
@@ -178,7 +185,7 @@ export default function RunReview(scope: Props) {
         }}>
           <label>Reviewed pairs from Git · example and candidate_run_id<textarea required name="cases" maxLength={60000}
             disabled={busy} onChange={() => { setPlan(null) }} /></label>
-          <label>Optional USD threshold<input name="soft_usd" inputMode="decimal" placeholder="0.05" onChange={() => { setPlan(null) }} /></label>
+          <label>Optional USD threshold<input name="soft_usd" inputMode="decimal" onChange={() => { setPlan(null) }} /></label>
           <button disabled={busy}>Preview comparison</button>
         </form>
       </details>}
@@ -188,14 +195,15 @@ export default function RunReview(scope: Props) {
       {view.operator && view.running.map(id => <button type="button" key={id} disabled={busy}
         onClick={() => { void load({ action: 'stop', benchmark_key: id }) }}>Stop comparison {id}</button>)}
       {view.comparisons.map((row, index) => <VariantComparison key={index} {...row} />)}
+      {view.changes.map((change, index) => <p key={index}>{change}</p>)}
       {view.handoffs.map((summary, index) => <p key={index}>Prepared for separate graph review · {summary}</p>)}
       {view.causes.map(row => <div key={row.id}>
         <RecurringCause {...row} />
-        {view.operator && row.status === 'confirmed' && row.examples.includes(scope.run) && view.finished.length > 0 &&
-          (plan && benchmark ? <button type="button" onClick={() => {
+        {view.operator && row.handoff && row.status === 'confirmed' && row.examples.includes(scope.run) && view.finished.length > 0 &&
+          (benchmark?.gap ? <p>{benchmark.gap}</p> : plan && plan.cases.length > 1 && benchmark ? <button type="button" onClick={() => {
             void load({ action: 'handoff', benchmark_key: benchmark.key, cause_id: row.id, cases: plan.cases, soft_usd: plan.soft_usd })
           }}>Prepare {benchmark.key} for separate graph review</button>
-            : <p>Preview the original case pairs and threshold again to prepare a separate graph review.</p>)}
+            : <p>Preview the original target, independent controls and threshold again to prepare a separate graph review.</p>)}
         {view.operator && row.examples.includes(scope.run) && <form onSubmit={event => {
           event.preventDefault()
           const form = new FormData(event.currentTarget)
