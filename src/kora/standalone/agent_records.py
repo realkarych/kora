@@ -433,11 +433,11 @@ class AgentRecords:
                 request = await self._resolve_extension(
                     namespace, summary.attempt_id, request
                 )
-                request.verify(output)
                 revision = required_text(
                     summary.validation_result.get("script_revision")
                 )
-                if revision != request.revision or saved.rows:
+                request.verify_saved(output, revision)
+                if saved.rows:
                     raise RunResultUnavailable()
                 duration = evidence.get("duration_ms")
                 if type(duration) is not int or not same_descriptor(
@@ -785,12 +785,15 @@ class AgentRecords:
                     namespace_id, records, report.source
                 )
                 output = await self._load(namespace_id, report.report)
-                request.verify(output)
                 receipt = await self._load(namespace_id, report.receipt)
                 duration = receipt.get("duration_ms")
                 revision = required_text(
                     report.report.validation_result.get("script_revision")
                 )
+                if report.source.topics is None:
+                    request.verify(output)
+                else:
+                    request.verify_saved(output, revision)
                 if type(duration) is not int or not same_descriptor(
                     receipt, command_receipt(revision, duration)
                 ):

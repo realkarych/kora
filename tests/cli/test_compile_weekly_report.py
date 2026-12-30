@@ -171,7 +171,7 @@ def test_direct_ir_cannot_change_the_report_command(
     assert "IR028" in {error.code for error in findings.errors}
 
 
-@pytest.mark.parametrize("topic", ["billing", "delivery"])
+@pytest.mark.parametrize("topic", ["billing", "delivery", "returns"])
 def test_compile_single_topic_report_model(tmp_path: Path, topic: str) -> None:
     path = tmp_path / "graph.py"
     path.write_text(
@@ -225,9 +225,9 @@ def weekly_report() -> None:
 @pytest.mark.parametrize(
     "constraint",
     [
-        'enum=["billing", "latency"],',
-        'const="latency",',
-        'const="billing", enum=["billing", "latency"],',
+        'enum=["billing", "bad latency"],',
+        'const="../latency",',
+        'const="billing", enum=["billing", "latency!"],',
         'const="billing", enum=["delivery"],',
         "",
     ],
@@ -246,9 +246,11 @@ async def test_compile_rejects_incompatible_feedback_topics(
     assert result.stdout == b""
     (error,) = findings_from(result).errors
     assert error.code == "IR028"
-    assert "feedback_report supports only billing and delivery" in error.message
+    assert "feedback_report requires bounded topic identifiers" in error.message
     assert error.hint is not None
-    assert '["billing", "delivery"]' in error.hint
+    assert "const" in error.hint
+    assert "enum" in error.hint
+    assert "128" in error.hint
     assert error.path == ("graph", "nodes", "triage", "config", "output_schema")
     assert error.location is not None
     assert error.location.file == "invalid.py"
@@ -260,15 +262,21 @@ async def test_compile_rejects_incompatible_feedback_topics(
     "topic",
     [
         {"type": "string"},
-        {"const": "latency"},
+        {"const": "bad latency"},
+        {"const": "a" * 129},
+        {"type": "integer", "const": "damage"},
+        {"const": False},
+        {"enum": ["damage", 1]},
+        {"enum": ["returns", ""]},
+        {"enum": [f"topic{i}" for i in range(129)]},
         {"const": None},
-        {"const": "billing", "enum": ["billing", "latency"]},
+        {"const": "billing", "enum": ["billing", "latency\n"]},
         {"const": "billing", "enum": ["delivery"]},
         {"const": "latency", "enum": ["delivery", "billing"]},
         {"const": "billing", "enum": None},
         {"enum": []},
         {"enum": ["billing", "billing"]},
-        {"enum": ["billing", "latency"]},
+        {"enum": ["billing", "../latency"]},
         {"enum": ["delivery", None]},
         {"enum": ["delivery", {"other": True}]},
     ],
@@ -287,7 +295,7 @@ def test_direct_ir_rejects_incompatible_feedback_topics(
     assert not checked.deployable
     assert any(
         error.code == "IR028"
-        and "feedback_report supports only billing and delivery" in error.message
+        and "feedback_report requires bounded topic identifiers" in error.message
         for error in checked.diagnostics.errors
     )
 
@@ -295,6 +303,11 @@ def test_direct_ir_rejects_incompatible_feedback_topics(
 @pytest.mark.parametrize(
     "constraint",
     [
+        {"enum": ["billing", "latency"]},
+        {"const": "billing", "enum": ["billing", "latency"]},
+        {"const": "latency"},
+        {"const": "a" * 128},
+        {"enum": [f"topic{i}" for i in range(128)]},
         {"enum": ["billing"]},
         {"enum": ["delivery"]},
         {"const": "billing"},
@@ -302,7 +315,7 @@ def test_direct_ir_rejects_incompatible_feedback_topics(
         {"const": "billing", "enum": ["delivery", "billing"]},
     ],
 )
-def test_report_allows_a_subset_of_supported_topics(
+def test_report_allows_bounded_topic_identifiers(
     report_ir: JsonObject, constraint: JsonObject
 ) -> None:
     schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
@@ -317,7 +330,7 @@ def test_report_allows_a_subset_of_supported_topics(
     assert checked.deployable
 
 
-@pytest.mark.parametrize("topic", ["billing", "latency"])
+@pytest.mark.parametrize("topic", ["billing", "latency", "bad latency"])
 def test_topic_constraint_applies_to_prefix_items(
     report_ir: JsonObject, topic: str
 ) -> None:
@@ -334,4 +347,48 @@ def test_topic_constraint_applies_to_prefix_items(
 
     checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
 
-    assert checked.deployable == (topic == "billing")
+    assert checked.deployable == (topic != "bad latency")
+
+
+def test_feedback_bounds_distinct_topics_across_prefix_and_items(
+    report_ir: JsonObject,
+) -> None:
+    schema = child(report_ir, "graph", "nodes", "triage", "config", "output_schema")
+    groups = child(schema, "properties", "groups")
+    groups["prefixItems"] = [
+        {
+            "type": "object",
+            "required": ["topic"],
+            "properties": {"topic": {"enum": [f"topic{i}" for i in range(127)]}},
+        }
+    ]
+    document = GraphDocument.model_validate(report_ir)
+
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert not checked.deployable
+    assert "IR028" in {error.code for error in checked.diagnostics.errors}
+
+
+def test_compile_warehouse_topics_for_personal_and_bound_local_team(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(
+        EXAMPLE.read_text()
+        .replace("delivery or billing", "warehouse, damage or returns")
+        .replace('["delivery", "billing"]', '["warehouse", "damage", "returns"]')
+        .replace("max_items=2", "max_items=3")
+    )
+    local = DeploymentSelection("codex", UNENFORCED, team_agent=True, local_team=True)
+    remote = DeploymentSelection("codex", UNENFORCED, team_agent=True)
+
+    result = compile_graph(path)
+    assert isinstance(result, CompiledGraph)
+    document = GraphDocument.model_validate(result.document)
+    deployments = [
+        check_deployment_document(document, profile, DEFAULT_POLICY)
+        for profile in (PERSONAL, local, remote)
+    ]
+
+    assert [check.deployable for check in deployments] == [True, True, False]

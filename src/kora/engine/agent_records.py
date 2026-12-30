@@ -78,9 +78,12 @@ from kora.ir.checked_review import KINDS, checked_review
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.document import GraphDocument
 from kora.ir.feedback import (
+    FeedbackTopics,
     ReportMode,
     ReportTarget,
+    feedback_config,
     feedback_node,
+    feedback_topics,
     report_branch,
     report_join,
 )
@@ -353,6 +356,13 @@ class SessionProfile:
     local_team: bool = False
 
 
+def _report_topics(config: JsonObject) -> FeedbackTopics:
+    topics = feedback_topics(_object(config.get("output_schema")))
+    if topics is None:
+        raise AgentRecordsRefused()
+    return topics
+
+
 async def _contracts(
     connection: AsyncConnection,
     namespace_id: str,
@@ -529,7 +539,10 @@ async def _contracts(
                 or _object(nodes[agent]).get("kind") != "agent"
             ):
                 raise AgentRecordsRefused()
-            successor = ReportTarget(path, ((ReportMode.RANK.value, agent),))
+            config = _object(_object(nodes[agent]).get("config"))
+            successor = ReportTarget(
+                path, ((ReportMode.RANK.value, agent),), _report_topics(config)
+            )
         elif not review and (len(nodes) != 1 or commands):
             raise AgentRecordsRefused()
     output_path = [
@@ -1170,6 +1183,7 @@ async def summary_source(
         successor.path,
         tuple(inputs),
         decode_run_input_value(params, max_bytes=_AGENT_INPUT_LIMITS.params),
+        topics=successor.topics if isinstance(successor, ReportTarget) else None,
     )
 
 
@@ -1947,6 +1961,11 @@ async def _dag_records(
         if not isinstance(declaration, AgentNode | CommandNode):
             raise AgentRecordsRefused()
         config = declaration.config.model_dump(mode="json", by_alias=True)
+        topics = None
+        if item.kind == "command" and config == feedback_config():
+            for ref in refs:
+                if ref.name == ReportMode.RANK:
+                    topics = _report_topics(_object(sources[ref.node_path].config))
         source = SummarySource(
             run_id,
             pin.version_id,
@@ -1955,6 +1974,7 @@ async def _dag_records(
             parameters.value,
             None if legacy_report else inputs.claim_map() | param_bindings,
             config,
+            topics=topics,
         )
         sources[name] = source
         if name == active:

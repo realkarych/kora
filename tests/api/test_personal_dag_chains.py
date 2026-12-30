@@ -149,3 +149,77 @@ async def test_feedback_accepts_a_chain_with_a_terminal_report(
 
     assert result == {"selected": ["A"]}
     assert scenario.prompts["check"] == {"draft": matches}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("port", ["data", "batch"])
+async def test_report_uses_the_vocabulary_of_the_run_version(
+    scenario: Scenario, port: str
+) -> None:
+    body = f"""
+    classify = node.agent(
+        "sort", harness=Harness.CODEX, prompt="Group warehouse incidents",
+        inputs=[Input("{port}", PARAMS)],
+        output_schema=Schema(
+            type=JsonType.OBJECT, required=["groups"],
+            properties=[Property("groups", Schema(
+                type=JsonType.ARRAY, min_items=1, max_items=3,
+                items=Schema(
+                    type=JsonType.OBJECT, required=["topic", "message_ids"],
+                    properties=[
+                        Property("topic", Schema(
+                            type=JsonType.STRING,
+                            enum=["warehouse", "damage", "returns"],
+                        )),
+                        Property("message_ids", Schema(
+                            type=JsonType.ARRAY, items=Schema(type=JsonType.STRING)
+                        )),
+                    ],
+                ),
+            ))],
+        ),
+    )
+    count = node.command(
+        "count", cmd=["python", "-m", "kora.standalone.feedback_report"],
+        inputs=[Input("data", PARAMS), Input("groups", classify.summary)],
+        outputs=[StructuredOutput("report")], output_file="report.json",
+    )
+    """
+    params: JsonObject = {
+        "messages": [
+            {"id": "S1", "customer_id": "Ace", "text": "Crushed carton"},
+            {"id": "S2", "customer_id": "Bay", "text": "Missing pallet at dock"},
+            {"id": "S3", "customer_id": "Ace", "text": "Broken seal too"},
+            {"id": "S4", "customer_id": "Bay", "text": "Can I send it back?"},
+            {"id": "S5", "customer_id": "Fox", "text": "Cracked glass"},
+        ]
+    }
+    answers: dict[str, JsonObject] = {
+        "Group warehouse incidents": {
+            "groups": [
+                {"topic": "warehouse", "message_ids": ["S2"]},
+                {"topic": "returns", "message_ids": ["S4"]},
+                {"topic": "damage", "message_ids": ["S5", "S3", "S1"]},
+            ]
+        }
+    }
+
+    output = await scenario.execute(body, params, answers)
+    first = scenario.run_id
+    version = await scenario.deploy(body.replace('"damage"', '"loss"'))
+    await scenario.run_version(version, params, answers, fails=True)
+    saved = await scenario.client.get_run_result("default", first)
+
+    assert scenario.states == {"sort": "failed", "count": "upstream_failed"}
+    assert saved.response.graph_version_id != version
+    assert (
+        saved.response.output
+        == output
+        == {
+            "topics": [
+                {"topic": "damage", "customers": 2, "message_ids": ["S1", "S3", "S5"]},
+                {"topic": "returns", "customers": 1, "message_ids": ["S4"]},
+                {"topic": "warehouse", "customers": 1, "message_ids": ["S2"]},
+            ]
+        }
+    )

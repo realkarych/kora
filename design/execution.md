@@ -211,6 +211,8 @@ The scenario uses the engine below the deployment checks, local worker evidence 
 
 Saved single-agent and weekly-report runs keep their original trigger rules. A legacy weekly report binds the summary in its sealed request and records lineage on the report. The named-input format also records the consumed version on the command and lineage on the receipt. Replay verifies each format against its own request digest, prompt, bindings and lineage.
 
+For a [grouping report](graph.md#built-in-feedback-report), the service derives each position’s permitted topics from the producing agent’s output schema in the run’s verified graph version. It passes those choices alongside the inputs on the isolated command’s private standard input, within the existing 1 MiB limit. Personal and local Team workers run the same pinned script. The service recomputes the report from the bound inputs and schema before accepting output and on saved reads. Neither trigger parameters nor an agent response can supply the choices. The previous script digest remains valid for replay only with the original topic vocabulary or its subsets. A direct invocation without a graph still accepts only `billing` and `delivery`.
+
 ### Personal comparison
 
 The [ticket comparison](graph.md#compare-two-independent-answers) admits exactly two independent agents with the same local harness and one terminal report. Both roots can be ready at once. The installed service executes them one at a time. Only the offline comparison test uses two worker slots with local replies. The team profile rejects the comparison.

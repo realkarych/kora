@@ -9,7 +9,8 @@ MAX_INPUT_BYTES = 1024 * 1024
 MAX_MESSAGES = 1000
 _ITEMS_EXPECTED = f"array of 1..{MAX_MESSAGES} items"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
-_TOPICS = ("billing", "delivery")
+_MAX_TOPICS = 128
+_DEFAULT_TOPICS = ("billing", "delivery")
 
 
 class ReportFailure(IntEnum):
@@ -110,15 +111,36 @@ def validate_data(data: object) -> None:
     _customers(data)
 
 
+def _topic_rules(value: object) -> tuple[tuple[str, ...], ...]:
+    rules: list[tuple[str, ...]] = []
+    names: set[str] = set()
+    for row in _items(value, MAX_MESSAGES + 1):
+        choices = tuple(_identifier(name) for name in _items(row, _MAX_TOPICS))
+        names.update(choices)
+        if len(set(choices)) != len(choices) or len(names) > _MAX_TOPICS:
+            raise FeedbackInvalid()
+        rules.append(choices)
+    return tuple(rules)
+
+
 def build_report(data: object, groups: object) -> dict[str, object]:
+    return _rank(data, groups, (_DEFAULT_TOPICS,))
+
+
+def _rank(
+    data: object, groups: object, rules: tuple[tuple[str, ...], ...]
+) -> dict[str, object]:
     messages = _customers(data)
     assigned: set[str] = set()
     counts: dict[str, int] = {}
     topics: dict[str, list[str]] = {}
-    for item in _items(_object(groups, {"groups"})["groups"], len(_TOPICS)):
+    limit = max(len(_DEFAULT_TOPICS), len({name for row in rules for name in row}))
+    entries = _items(_object(groups, {"groups"})["groups"], limit)
+    for index, item in enumerate(entries):
         group = _object(item, {"topic", "message_ids"})
         topic = group["topic"]
-        if type(topic) is not str or topic not in _TOPICS:
+        allowed = rules[min(index, len(rules) - 1)]
+        if type(topic) is not str or topic not in allowed:
             raise FeedbackInvalid(failure=ReportFailure.INVALID_TOPIC)
         if topic in topics:
             raise FeedbackInvalid(failure=ReportFailure.DUPLICATE_TOPIC)
@@ -193,6 +215,13 @@ def selection_report(data: object, selection: object, mode: str) -> dict[str, ob
     raise FeedbackInvalid()
 
 
+def worker_report(request: dict[str, object]) -> dict[str, object]:
+    if request.keys() != {"request", "topics"}:
+        return checked_report(request)
+    inputs = _object(request["request"], {"data", "groups"})
+    return _rank(inputs["data"], inputs["groups"], _topic_rules(request["topics"]))
+
+
 def checked_report(request: dict[str, object]) -> dict[str, object]:
     if request.keys() == {"data", "groups"}:
         return build_report(request["data"], request["groups"])
@@ -227,7 +256,10 @@ def _main() -> int:
         if type(document) is not dict:
             raise FeedbackInvalid()
         request = cast(dict[str, object], document)
-        report = checked_report(request)
+        if sys.flags.isolated and sys.argv == ["-c"]:
+            report = worker_report(request)
+        else:
+            report = checked_report(request)
         output = json.dumps(report, sort_keys=True, separators=(",", ":")).encode(
             "ascii"
         )
