@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from kora.client import ClientError, Failure, KoraClient
 from kora.client.documents import graph_deployment
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
+from kora.ir.agent_workspace import RepositoryGrant
 from kora.models.graphs import DeployResponse
 from kora.models.preflight import AccountStatus, ExecutorEvidence, PreflightResponse
 from tests.api.deployment_cases import (
@@ -22,6 +24,7 @@ from tests.api.personal_mcp import tool
 from tests.api.support import api_capture, application, deployment_services, storage_dir
 from tests.api.test_readme_examples import personal
 from tests.cli.process import kora
+from tests.cli.test_compile_coding import REVISION, graph_source
 from tests.client.support import (
     CREDENTIAL,
     Reader,
@@ -58,10 +61,64 @@ async def test_preflight_source_checks_the_intended_graph_without_a_run(
     assert checked.executor is ExecutorEvidence.PERSONAL_UNVERIFIED
     assert checked.ir_digest == receipt.ir_digest
     assert b"personal worker not checked" in summary
+    assert b"sessionFlags" not in summary
     assert not listing.response.items
     assert not receipt.reused
     assert not app.turns
     assert app.delivered.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("harness", "mcp", "personal_worker"),
+    [
+        ("codex", True, True),
+        ("codex", False, True),
+        ("pi", True, True),
+        ("codex", True, False),
+    ],
+)
+async def test_preflight_explains_codex_mcp_origins_only_in_personal_text(
+    tmp_path: Path,
+    database: Database,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    harness: str,
+    mcp: bool,
+    personal_worker: bool,
+) -> None:
+    token = await deployment_token(database, "default")
+    services = deployment_services(database, preparer, harness)
+    selection = replace(
+        services.selection,
+        personal=personal_worker,
+        team_agent=not personal_worker,
+        local_team=not personal_worker,
+        repository_grants=(RepositoryGrant("library", REVISION, True),),
+    )
+    app = application(database, api_capture, replace(services, selection=selection))
+    source = tmp_path / "check.py"
+    source.write_text(
+        graph_source(harness, {"repo": "library", "rev": REVISION, "mcp": mcp})
+    )
+    command = ["preflight", str(source)]
+
+    async with running_app(app) as origin:
+        env = {"KORA_URL": origin, "KORA_TOKEN": token}
+        text = await kora(command, env)
+        machine = await kora([*command, "--json"], env)
+
+    assert text.code == machine.code == 0
+    checked = PreflightResponse.model_validate_json(machine.stdout)
+    assert checked.installation.valid
+    assert (checked.executor is ExecutorEvidence.PERSONAL_UNVERIFIED) is personal_worker
+    assert b"sessionFlags" not in machine.stdout
+    if personal_worker and harness == "codex" and mcp:
+        assert b"config.toml" in text.stdout
+        assert b"sessionFlags" in text.stdout
+        assert b"tool availability" in text.stdout
+    else:
+        assert b"sessionFlags" not in text.stdout
 
 
 @pytest.mark.asyncio

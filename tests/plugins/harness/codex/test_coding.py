@@ -79,6 +79,7 @@ LOCAL = {
     "runtimeWorkspaceRoots": [str(WORK)],
 }
 ANSWER = terminal_frame(terminal_params([item()], thread=THREAD_ID, turn=TURN))
+SLEEP: dict[str, object] = {"id": "pause", "type": "sleep", "durationMs": 60_000}
 
 
 def test_launch_gives_codex_only_the_profile_and_shell_a_private_home(
@@ -460,6 +461,50 @@ def tokens(counts: dict[str, object]) -> bytes:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "notifications",
+    [
+        (observed(SLEEP, started=True),),
+        (observed(SLEEP),),
+        (observed(SLEEP, started=True), observed(SLEEP)),
+    ],
+    ids=["started", "completed", "both"],
+)
+async def test_native_sleep_preserves_the_answer_and_later_usage(
+    notifications: tuple[bytes, ...],
+) -> None:
+    sink = PersonalUsageSink()
+    async with wire() as connection:
+        task = start(connection, sink)
+        await startup(connection)
+
+        await connection.send(tokens(FIRST), *notifications, tokens(SECOND), ANSWER)
+        result = prepare(await task, sink.ledger)
+
+    assert result.summary == {"ok": True}
+    (row,) = result.usage
+    assert (row.input_tokens, row.output_tokens) == (95, 30)
+    assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+async def test_completed_sleep_cannot_replace_turn_completion() -> None:
+    sink = PersonalUsageSink()
+    async with wire() as connection:
+        task = start(connection, sink)
+        await startup(connection)
+
+        await connection.send(tokens(FIRST), observed(SLEEP))
+        connection.peer_writer.write_eof()
+        with pytest.raises(RpcError) as refused:
+            await task
+
+    assert refused.value.reason is RpcFailure.DISCONNECTED
+    assert sink.ledger.rows()[0].input_tokens == 50
+    assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("attachments", "mcp"), [(True, True), (True, False), (False, False)]
 )
 async def test_agent_uses_native_tools_and_only_the_terminal_answer(
@@ -715,6 +760,17 @@ async def test_native_mcp_calls_require_a_discovered_tool_on_that_server(
     [
         (observed({"type": "mcpToolCall", "server": "owner"}), ChatGPTFailure.TOOLS),
         (observed({"type": "dynamicToolCall"}), ChatGPTFailure.TOOLS),
+        (observed({"type": "sleep", "id": "pause"}), ChatGPTFailure.TOOLS),
+        (observed({**SLEEP, "id": ""}), ChatGPTFailure.TOOLS),
+        (observed({**SLEEP, "durationMs": -1}), ChatGPTFailure.TOOLS),
+        (observed({**SLEEP, "durationMs": True}), ChatGPTFailure.TOOLS),
+        (observed({**SLEEP, "durationMs": 2**64}), ChatGPTFailure.TOOLS),
+        (observed({**SLEEP, "pluginId": PRIVATE_CANARY}), ChatGPTFailure.TOOLS),
+        (observed(SLEEP, thread_id="other"), ChatGPTFailure.TOOLS),
+        (
+            terminal_frame(terminal_params([SLEEP], thread=THREAD_ID, turn=TURN)),
+            TurnFailure.INVALID_COMPLETION,
+        ),
         (
             observed(
                 {
@@ -769,17 +825,18 @@ async def test_native_turn_refuses_unexpected_activity_without_a_reply(
 
 
 @pytest.mark.asyncio
-async def test_stop_interrupts_the_original_turn_and_keeps_observed_usage() -> None:
+@pytest.mark.parametrize(
+    "activity",
+    [{"id": "cmd", "type": "commandExecution", "status": "inProgress"}, SLEEP],
+)
+async def test_stop_interrupts_the_original_turn_and_keeps_observed_usage(
+    activity: dict[str, object],
+) -> None:
     sink, stop = PersonalUsageSink(), asyncio.Event()
-    command: dict[str, object] = {
-        "id": "cmd",
-        "type": "commandExecution",
-        "status": "inProgress",
-    }
     async with wire() as connection:
         task = start(connection, sink, stop=stop)
         await startup(connection)
-        await connection.send(tokens(FIRST), observed(command, started=True))
+        await connection.send(tokens(FIRST), observed(activity, started=True))
 
         stop.set()
         interrupt = await request(connection, "turn/interrupt")
