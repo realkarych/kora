@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -11,9 +12,11 @@ from sqlalchemy import select
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.db.tables import run, trigger_binding
+from kora.engine.repair_plan import CheckedChange, RepairPlan
 from kora.engine.webhook_start import webhook_key
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.node import ErrorClass
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.runs import AcceptedRun
 from kora.plugins.authentication.oidc_identity import OidcClient
@@ -176,13 +179,26 @@ async def pause(site: Site, intake: Intake, paused: bool) -> None:
     assert result.json()["items"][0]["paused"] is paused
 
 
-async def check_proposal(checker: Peer) -> None:
-    before = await checker.answer(verify)
-    after = await checker.answer(verify)
+def with_checker(
+    plan: RepairPlan, checker: Peer, requests: list[JsonObject]
+) -> RepairPlan:
+    async def answer(count: int) -> None:
+        for _ in range(count):
+            requests.append(await checker.answer(verify))
 
-    assert before["proposal"] is None
-    assert after["proposal"] is not None
-    assert before["original"] == after["original"]
+    async def reproduce() -> bool:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(answer(1))
+            return await plan.reproduce()
+
+    async def check_proposal(
+        run_id: str, proposal: bytes, question: str
+    ) -> CheckedChange | ErrorClass | None:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(answer(2))
+            return await plan.verify(run_id, proposal, question)
+
+    return replace(plan, reproduce=reproduce, verify=check_proposal)
 
 
 async def decide(
@@ -299,7 +315,8 @@ async def incident(
     assert plan.key == webhook_key(label.binding_id, label_delivery(key, label))
     case = intake.case
     case.runner.answer = {"net_days": 45 if decision == "invalid" else 30}
-    async with intake.serve(plan) as site:
+    requests: list[JsonObject] = []
+    async with intake.serve(with_checker(plan, checker, requests)) as site:
         transport = httpx.ASGITransport(app=site.apps.primary)
 
         async def deliver(headers: dict[str, str]) -> AcceptedRun:
@@ -325,9 +342,9 @@ async def incident(
             )
             assert stale.status_code == 403, stale.text
 
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(checker.answer(verify))
-            receipt = await deliver(env)
+        assert not requests
+        receipt = await deliver(env)
+        assert len(requests) == 1
         attempt = await claim_repair(site, intake, receipt.run_id)
         assert site.apps.deployment is not None
         team = site.apps.deployment.team_execution
@@ -336,13 +353,17 @@ async def incident(
             directory.parent, directory, base, PARAMS, plan, attempt, team
         )
 
-        async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(check_proposal(checker))
-            await decide(practice, label, key, decision)
+        await decide(practice, label, key, decision)
+        assert len(requests) == 3
         status = await practice.settle()
         retry = await deliver(env | {"HTTP_X_GITHUB_DELIVERY": RELABEL})
         await pause(site, intake, True)
 
+    initial, before, after = requests
+    assert initial["proposal"] is None
+    assert before["proposal"] is None
+    assert after["proposal"] is not None
+    assert initial["original"] == before["original"] == after["original"]
     assert status == ("succeeded" if decision == "approve" else "failed")
     assert retry == receipt
     assert receipt.graph_version_id == intake.version
