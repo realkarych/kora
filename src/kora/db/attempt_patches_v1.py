@@ -54,7 +54,6 @@ def attempt_patch_elements() -> tuple[SchemaItem, ...]:
                 ascii_predicate(dialect, "sha256", "0-9a-f", "= 64"),
                 name="sha256_domain",
             ).ddl_if(dialect=dialect)
-            for name, width in (("base_rev", "IN (40, 64)"), ("sha256", "= 64"))
             for dialect in (SQLITE, POSTGRESQL)
         ),
         CheckConstraint(f"size_bytes BETWEEN 0 AND {PATCH_BYTES}", name="size_domain"),
