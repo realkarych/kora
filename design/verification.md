@@ -347,6 +347,8 @@ The [scenario](../tests/team_authorization/test_team_worker.py) compiles the fee
 
 At DEBUG the same scenario exercises the existing `engine.worker.registered`, `engine.attempt_claim.prepared`, `engine.heartbeat.prepared` and `api.run_result.finished` diagnostics. Inspect the registration replay flag, claim outcome, heartbeat event count and result code, row count and byte count. Keep tokens, prompts and answers out of diagnostics.
 
+The [product label test](../tests/team_authorization/test_product_label.py) starts its Unix socket responder when the repair plan begins each check. This keeps adapter setup and worker execution outside the three-second accept timeout. For each incident the verifier must see the original once at admission, then the same original and a proposal during review. Paused or stale deliveries and replay must add no requests.
+
 ### Recorded staging decisions
 
 Follow the [offline stand](../examples/support-topic/evals/README.md) to freeze both pins and run the two decision journeys. With both database fixtures available, run `KORA_TEST_DATABASES=sqlite,postgresql uv run --no-sync pytest tests/team_authorization/test_evaluation*.py`. The [corrected journey](../tests/team_authorization/test_evaluation_rollback.py) drives eight fresh runs through local HTTPS. After each scheduler turn completes promotion and admission, the recorded worker must obtain the run on its first claim. A final scheduler turn seals the last result before the report request. Check the first regression and cancellation, then promotion, duplicate replay, retained pins, guarded rollback and rejection of the stale selection revision. The remaining tests exercise the grants, changed worker replies, missing originals, conflicting decisions, timeouts and real CLI, operating MCP and Python clients.
@@ -551,6 +553,8 @@ With Python 3.11, the Linux static checks job runs the source storage tests. On 
 The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of seven macOS jobs or two Linux jobs. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
 
 On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
+
+The macOS [workspace spelling tests](../tests/plugins/runtime/local/test_workspace_target.py) own a disposable APFS image. If normal detach reports a busy device, cleanup checks the image file, attachment and whole device again before one more normal detach within the original 30 seconds. A changed identity, a second refusal or an expired deadline fails the test. Cleanup never forces an eject. It verifies that the image and mounts are gone before deleting the file.
 
 On macOS, keep the three installed Pi modules in separate launcher jobs.
 
