@@ -121,6 +121,12 @@ def cause_groups(
         (signal.attempt_id, signal.evidence): entry
         for entry, signal in signals(entries)
     }
+    compared = {
+        run
+        for entry in entries
+        if entry.action in ("benchmark", "matrix_run", "handoff")
+        for run in entry.sources
+    }
     groups: dict[str, Group] = {}
     for group in recurring_causes(observations(task, entries), min_tasks=1):
         digest = _cause_id(group)
@@ -185,7 +191,7 @@ def cause_groups(
             raise ValueError("inconsistent assessment checkers")
         sources = tuple(sorted({run for row in contributing for run in row.sources}))
         identity = improvement_id(task, group.key.version_id, group.key.step, reason)
-        verification_runs: set[str] = set()
+        verification_runs = compared.copy()
         control_tasks: set[str] = set()
         for item in entries:
             proposal = item.graph_draft.proposal if item.graph_draft else item.proposal

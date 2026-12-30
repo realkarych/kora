@@ -469,17 +469,26 @@ async def test_production_recurrence_recommends_rollback_without_repinning(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["graph_draft", "handoff", "benchmark"])
 async def test_pinned_observations_exclude_records_used_in_the_comparison(
-    database: Database, api_capture: Capture
+    database: Database, api_capture: Capture, action: str
 ) -> None:
     saved = await comparison(database)
     pair = saved.request.cases[0]
     path = PATH.format(run=pair.baseline_run_id)
     async with client_for(saved.app(api_capture)) as client:
         proposal, benchmark, draft, _ = await commands(client, saved)
-        await client.post(path, json=proposal, headers=HEADERS)
-        await client.post(path, json=benchmark, headers=HEADERS)
-        created = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+        if action == "graph_draft":
+            proposed = await client.post(path, json=proposal, headers=HEADERS)
+            assert proposed.status_code == 200
+        elif action == "handoff":
+            operation = child(draft, "operation")
+            operation["action"] = action
+            del operation["proposal_key"]
+        created = await client.post(path, json=benchmark, headers=HEADERS)
+        if action != "benchmark":
+            assert created.status_code == 200
+            created = await client.post(path, json=draft, headers=REVIEW_HEADERS)
         async with database.transaction() as writer:
             graph_id = await writer.scalar(select(graph.c.id))
             await writer.execute(
