@@ -1,4 +1,5 @@
 import { matrix, plainLabel, profile, type Matrix, type Profile } from './benchmark'
+import { validOutcomes } from './reviewOutcomes'
 import { judgeSettings, type JudgeSettings } from './judgeSettings'
 import { csrfToken, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, instant, isRecord, prefixedId, readResponse, runBudget, validJsonUnicode,
@@ -112,9 +113,8 @@ function comparison(value: Record<string, unknown>, key: string): Review['compar
 
 function reviewAccess(value: Record<string, unknown>) {
   const graph = text(value.graph)
-  const outcomes = value.outcomes === undefined ? null : rows(value.outcomes).map(text)
-  if (outcomes && (!outcomes.length || outcomes.length > 32 || new Set(outcomes).size !== outcomes.length
-    || outcomes.some(label => !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u.test(label)))) throw new Error()
+  if (value.outcomes !== undefined && !validOutcomes(value.outcomes)) throw new Error()
+  const outcomes = value.outcomes ?? null
   const choices = outcomes ? outcomes.map(label => ({ value: label, label }))
     : graph === 'flaky_test' ? [{ value: 'change', label: 'Change the wait' }]
     : graph === 'ci_decision' ? [

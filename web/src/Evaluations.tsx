@@ -2,6 +2,7 @@ import { QuoteEvidence } from './QuoteEvidence'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { csrfToken, sessionRequest } from './api/currentSession'
 import { checked, receipt, stagingRoot, type Action, type Evaluations, type Observation, type Report } from './api/evaluations'
+import { supportCritical, supportTopics } from './api/reviewOutcomes'
 import { valid, type Status } from './api/candidates'
 import { allowedBrowserOrigin, isRecord, readResponse, runBudget } from './api/runEvents'
 import { boundedJsonStructure } from './api/runEventsBody'
@@ -113,6 +114,8 @@ function Evidence({ report }: { report: Report }) {
     <p>{plan.rules.check === 'support_topic.quote.v1'
       ? 'Exact topic and literal quote. Trials stop before Inbox review without granting approval.' : 'Exact JSON'} · {plan.rules.repeats} {plan.rules.repeats === 1 ? 'round' : 'rounds'} · {plan.max_runs} fresh runs · one at a time · {plan.rules.seconds}s limit.
       {' '}Every pair must complete and B must pass every repeat.{plan.rules.require_price && ' Full pricing required.'}</p>
+    {plan.outcomes && <p>Graph outcomes · {plan.outcomes.join(' · ')}
+      {!plan.critical && ' · Paired evaluations only. No critical errors are defined for experiments.'}</p>}
     <details><summary>Frozen plan and digests</summary>
       <p>Evidence expires by {date(plan.expires_at)}.</p>
       <pre tabIndex={0}>{JSON.stringify({ ...plan, report_digest: report.report_digest }, null, 2)}</pre>
@@ -168,6 +171,8 @@ export default function EvaluationPanel({ experiments, namespace, graph, version
   const trial = useRef<HTMLSelectElement>(null)
   const data = view?.data
   const plan = data?.report?.plan.id ?? view?.selection
+  const pinned = data?.report?.plan
+  const critical = pinned?.rules.check === 'support_topic.exact.v1' ? supportCritical : pinned?.critical
   const rollback = data?.rollback
   const digest = data?.items.find(item => item.plan_id === plan)?.plan_digest
 
@@ -259,7 +264,10 @@ export default function EvaluationPanel({ experiments, namespace, graph, version
         const decision = action === 'release' || action === 'reject'
         if (current.revision !== data.revision || current.selected !== data.selected || !permitted(current, action, plan)
           || (current.report && data.report && (current.report.plan.graph_id !== data.report.plan.graph_id
-            || current.report.plan.namespace_id !== data.report.plan.namespace_id))
+            || current.report.plan.namespace_id !== data.report.plan.namespace_id
+            || current.report.plan.rules.check !== data.report.plan.rules.check
+            || JSON.stringify(current.report.plan.outcomes) !== JSON.stringify(data.report.plan.outcomes)
+            || JSON.stringify(current.report.plan.critical) !== JSON.stringify(data.report.plan.critical)))
           || (!independent && (!target || target.plan_id !== plan || target.plan_digest !== reviewed?.plan_digest
             || target.revision !== reviewed.revision || target.state !== reviewed.state
             || current.can_read !== data.can_read || (!metadata && current.report?.plan.id !== plan)))
@@ -351,9 +359,10 @@ export default function EvaluationPanel({ experiments, namespace, graph, version
         {actions(data, plan).map(action => <button key={action} type="button" disabled={busy}
           className={action === 'reject' || action === 'stop' ? '' : 'primary'}
           onClick={event => { if (action === 'start') void load(plan, action); else choose(action, event.currentTarget) }}>{labels[action]}</button>)}
-        {experiments && digest && data.report?.plan.rules.check === 'support_topic.exact.v1'
+        {experiments && !busy && digest && data.report && critical
           && data.report.eligible && data.report.actions.includes('release') && !data.report.experiment_decision &&
           <Experiments graph={graph} namespace={namespace} marker={marker} expire={expire} unconfirmed={unconfirmed} proposal={{
+            outcomes: data.report.plan.outcomes ?? supportTopics, critical,
             plan_id: data.report.plan.id, digest, report_digest: data.report.report_digest,
             baseline: data.report.plan.baseline.number, trial: data.report.plan.trial.number, reload: () => { void load(plan) },
           }} />}
@@ -394,7 +403,7 @@ export default function EvaluationPanel({ experiments, namespace, graph, version
       </form>}
       {data.can_propose && !!view.candidates?.candidates.length && <details key={String(data.revision) + ':' + (plan ?? '')}>
         <summary>Plan a new evaluation</summary>
-        <p>Use the pinned files with billing, delivery or other as the expected topic. A different person must confirm the plan before an operator starts it.</p>
+        <p>Use the pinned suite and rules. For review.exact.v1, choose each expected topic from the graph’s outcomes. A different person must confirm the plan before an operator starts it.</p>
         <form onSubmit={event => { event.preventDefault(); void load(plan, 'propose') }}>
           <label>Staged candidate<select ref={trial} required disabled={busy}>
             {view.candidates.candidates.map(item => <option key={item.candidate_id} value={item.candidate_id}>

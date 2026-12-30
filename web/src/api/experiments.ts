@@ -1,10 +1,11 @@
 import { hash, integer } from './candidates'
 import { csrfToken, sessionRequest } from './currentSession'
+import { validCritical, validOutcomes, type CriticalPair } from './reviewOutcomes'
 import { stagingRoot } from './evaluations'
 import { allowedBrowserOrigin, hasExactKeys, instant, isRecord, prefixedId, readResponse, runBudget } from './runEvents'
 
 type Source = { item: string; source: { message: string }; revision: number; deadline: string }
-export type Queue = { instructions: string; items: Source[] }
+export type Queue = { instructions: string; outcomes: string[]; items: Source[] }
 type Interval = [number, number] | null
 type Arm = {
   assigned: number; correct: number; incorrect: number; unknown: number; labeled: number
@@ -17,7 +18,7 @@ export type Report = {
   difference_bounds: Interval; interval95: Interval; imbalance_p: number | null
   recommend_b: boolean; release_allowed: boolean; blockers: string[]
 }
-type Series = {
+type Series = ({ critical: 'billing_as_other'; outcomes?: never } | { critical: CriticalPair[]; outcomes: string[] }) & {
   hypothesis: string; role: string; intake_until: string; cutoff: string; expires_at: string
   baseline: { number: number }; trial: { number: number }
 }
@@ -27,7 +28,8 @@ export type Intake = {
 }
 
 export function queue(value: unknown): value is Queue {
-  return isRecord(value) && hasExactKeys(value, ['instructions', 'items']) && typeof value.instructions === 'string'
+  return isRecord(value) && hasExactKeys(value, ['instructions', 'outcomes', 'items'])
+    && validOutcomes(value.outcomes) && typeof value.instructions === 'string'
     && value.instructions.length <= 512 && Array.isArray(value.items) && value.items.length <= 48
     && value.items.every((row: unknown) => isRecord(row) && hasExactKeys(row, ['item', 'source', 'revision', 'deadline'])
       && prefixedId(row.item) && instant(row.deadline)
@@ -57,7 +59,10 @@ export function intake(value: unknown): value is Intake {
   if (!prefixedId(value.plan_id, 'ev_')
     || !hash(value.digest) || !integer(value.planned, 2) || value.planned > 48 || !integer(value.assigned, 0)
     || value.assigned > value.planned || typeof value.state !== 'string') return false
-  if (series !== null && (!isRecord(series) || series.plan_id !== value.plan_id || series.environment !== 'recorded_staging'
+  if (series !== null && (!isRecord(series)
+    || ('outcomes' in series ? !validOutcomes(series.outcomes) || !validCritical(series.critical, series.outcomes)
+      : series.critical !== 'billing_as_other')
+    || series.plan_id !== value.plan_id || series.environment !== 'recorded_staging'
     || !instant(series.cutoff) || !instant(series.expires_at) || !instant(series.intake_until)
     || !isRecord(series.baseline) || !integer(series.baseline.number) || !isRecord(series.trial) || !integer(series.trial.number)
     || typeof series.hypothesis !== 'string' || (series.role !== 'descriptive' && series.role !== 'required'))) return false

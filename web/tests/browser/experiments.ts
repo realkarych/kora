@@ -17,7 +17,9 @@ export async function experimentChecks(output: string) {
     const deadline = '2026-12-22T10:00:00.000000Z'
     const source = { message: 'My shipping label says  paid\nbut the box is late.' }
     const ticket = 'e'.repeat(32)
-    const series = { plan_id, environment: 'recorded_staging', intake_until: deadline, cutoff: deadline, expires_at: deadline,
+    const outcomes = ['hold', 'ship', 'return']
+    const critical = [{ expected: 'hold', observed: 'ship' }, { expected: 'return', observed: 'ship' }]
+    const series = { plan_id, outcomes, critical, environment: 'recorded_staging', intake_until: deadline, cutoff: deadline, expires_at: deadline,
       role: 'required', hypothesis: 'Improve classification.', baseline: { number: 1 }, trial: { number: 2 } }
     const arm = { assigned: 1, correct: 0, incorrect: 0, unknown: 1, labeled: 0, rate_bounds: [0, 1], late: 0, failed: 0, cancelled: 0,
       unverified: 0, mean_response_seconds: 3, usd_per_correct: null, cost: { completeness: 'partial', usd_estimate: null } }
@@ -56,7 +58,7 @@ export async function experimentChecks(output: string) {
       } else if (request.url() === url + '?queue=labels') {
         const items = [{ item, revision, deadline, source }]
         if (duplicate) items.unshift({ item: other, revision, deadline, source })
-        await route.fulfill({ json: { instructions: 'Use only this first message.', items,
+        await route.fulfill({ json: { instructions: 'Use only this first message.', outcomes, items,
           ...(invalid ? { recommendation: 'private' } : {}) } })
       } else {
         reads++
@@ -132,6 +134,7 @@ export async function experimentChecks(output: string) {
     await dialog.getByLabel(/Persistent ticket/u).fill(ticket)
     await dialog.getByLabel('Idempotency key').fill('delivery-1')
     await dialog.getByLabel('First message').fill(source.message)
+    assert(await dialog.getByText('Expected hold, observed ship').isVisible())
     await appearance(page, output, 'experiment-intake')
     await dialog.getByRole('button', { name: 'Deliver ticket' }).press('Enter')
     await dialog.getByText('1 of 2 assigned').waitFor()
@@ -159,8 +162,10 @@ export async function experimentChecks(output: string) {
     assert.equal(await displayed.evaluate(element => getComputedStyle(element).fontSize), '17px')
     assert.doesNotMatch(await dialog.innerText(), /candidate|assigned|recommend|price|baseline/iu)
     assert(await dialog.getByText(/Earlier evaluations may bias/u).isVisible())
+    assert.deepEqual(await dialog.getByRole('option').allTextContents(), ['Choose a topic', ...outcomes])
+    assert.doesNotMatch(await dialog.innerText(), /observed|critical errors|billing|delivery/iu)
     await appearance(page, output, 'experiment-labels')
-    await dialog.getByLabel('Topic').selectOption('delivery')
+    await dialog.getByLabel('Topic').selectOption('ship')
     await dialog.getByRole('button', { name: 'Save label' }).press('Enter')
     await dialog.getByRole('button', { name: 'Correct label' }).waitFor()
     assert.equal(await dialog.getByLabel('Topic').inputValue(), '')
@@ -189,12 +194,12 @@ export async function experimentChecks(output: string) {
     assert.equal(await dialog.getByText(source.message).count(), 0)
     assert.equal(await dialog.locator('form code').count(), 0)
     assert.equal(writes.length, 2)
-    assert.deepEqual(writes[1], { item, action: 'label', revision: 0, label: { topic: 'delivery' }, key: (writes[1] as Record<string, unknown>).key })
+    assert.deepEqual(writes[1], { item, action: 'label', revision: 0, label: { topic: 'ship' }, key: (writes[1] as Record<string, unknown>).key })
     diagnostics.check()
 
     invalid = false
     await dialog.getByRole('button', { name: 'Refresh queue' }).press('Enter')
-    await dialog.getByLabel('Topic').selectOption('billing')
+    await dialog.getByLabel('Topic').selectOption('hold')
     await dialog.getByRole('button', { name: 'Correct label' }).press('Enter')
     const retry = dialog.getByRole('button', { name: 'Retry same request' })
     await retry.waitFor()
@@ -203,7 +208,7 @@ export async function experimentChecks(output: string) {
     await dialog.getByText('Saved.', { exact: true }).waitFor()
     assert.deepEqual(writes[3], writes[2])
     const pending = page.waitForRequest(request => request.url() === url && request.method() === 'POST')
-    await dialog.getByLabel('Topic').selectOption('delivery')
+    await dialog.getByLabel('Topic').selectOption('ship')
     await dialog.getByRole('button', { name: 'Correct label' }).press('Enter')
     const held = await pending
     const stopped = page.waitForEvent('requestfailed', { predicate: request => request === held })

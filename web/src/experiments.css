@@ -32,3 +32,4 @@ body:has(.experiment-dialog[open]) { overflow: hidden; }
   border-radius: 6px;
   font: 15px/21px var(--font-sans);
 }
+.experiment-dialog .eval-reasons:has(strong) { margin-block: 12px; }
