@@ -1,14 +1,15 @@
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from kora.api.review_checks import check, fixture
+from kora.api.review_checks import Fixture, check, fixture
 from kora.api.review_contract import review_source
 from kora.api.review_history import events
-from kora.api.review_judge import approved_excerpt
+from kora.api.review_judge import ci_excerpt
 from kora.engine.judge import Fact, FactRef, ReviewAccess, RunEvidence, Source
 from kora.engine.judge_dispatch import ReviewInput
 from kora.ir.vcs_ref_json import canonical_bytes
-from kora.models.judge import JudgeRun
+from kora.models.judge import JudgePreflight, JudgeRun
+from kora.models.run_result import RunResult
 from kora.models.run_review import ReviewInputError
 
 if TYPE_CHECKING:
@@ -19,10 +20,9 @@ class JudgeUnavailable(Exception):
     pass
 
 
-async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
+async def _recording(access: "Access") -> tuple[Fixture, RunResult | None, str | None]:
     await access.current()
     ns, item = access.namespace, access.selected
-    run = "run_" + item.id
     async with access.routes.results.database.read_snapshot(
         deadline=access.deadline
     ) as reader:
@@ -38,21 +38,41 @@ async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
     result = await access.read_result(item, sample)
     if item.status == "succeeded" and result is None:
         raise JudgeUnavailable
+    if result is None:
+        return sample, None, None
+    matches = [
+        row.id
+        for row in journal
+        if row.kind == "attempt.succeeded"
+        and row.attempt_id == result.attempt_id
+        and row.node_path == result.node_path
+    ]
+    if partial or len(matches) != 1:
+        raise JudgeUnavailable
+    return sample, result, matches[0]
+
+
+async def sources_available(access: "Access", operation: JudgePreflight) -> bool:
+    sample, result, _ = await _recording(access)
+    if result is None:
+        return False
+    sources: set[Source] = {"event", "check"}
+    if sample.ci and ci_excerpt(sample.ci.log, result.output.get("quote")):
+        sources.add("log")
+    if sample.checkout is not None:
+        sources.add("diff")
+    return set(operation.definition.rubric.criterion.required_sources) <= sources
+
+
+async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
+    sample, result, event_id = await _recording(access)
+    ns, item = access.namespace, access.selected
+    run = "run_" + item.id
     checked = check(sample, operation.expected, result, failed=item.status == "failed")
     facts: list[Fact] = []
     owned: tuple[str, ...] = ()
-    if result:
-        matches = [
-            row.id
-            for row in journal
-            if row.kind == "attempt.succeeded"
-            and row.attempt_id == result.attempt_id
-            and row.node_path == result.node_path
-        ]
-        if partial or len(matches) != 1:
-            raise JudgeUnavailable
+    if result and event_id:
         owned = (result.attempt_id,)
-        event_id = matches[0]
 
         def add(source: Source, text: str, digest: str, line: int = 1) -> None:
             if source in operation.definition.rubric.criterion.required_sources:
@@ -77,7 +97,7 @@ async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
             add("check", summary, sha256(summary.encode()).hexdigest())
             if sample.ci and checked.answer:
                 quote = checked.answer.quote
-                excerpt = approved_excerpt(sample.ci.log, quote)
+                excerpt = ci_excerpt(sample.ci.log, quote)
                 if excerpt:
                     add(
                         "log",

@@ -2,18 +2,22 @@ import asyncio
 import json
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from kora.api.application import create_application
 from kora.api.exchange import ApiExchange
+from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.judge_worker import JudgeInstallation
 from kora.api.run_result_route import RunResultRoute
+from kora.client import KoraClient
 from kora.conformance.capture import Capture
+from kora.db.bootstrap import initialize
 from kora.db.connection import Database
-from kora.db.tables import run
+from kora.db.tables import namespace, run, run_review
 from kora.engine.agent_node_config import JudgePolicy, WorkerProfile, preflight_agent
 from kora.engine.judge import Citation, Label, Verdict
 from kora.engine.judge_calibration import LABELS
@@ -30,10 +34,18 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.judge import JudgeDefinition
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.protocols.agent_node import AgentJob, AgentNodeSpec
+from kora.protocols.time import SystemClock
+from kora.standalone._startup import prepare_directory
+from tests.api.personal_dag_support import preparer, storage_dir
+from tests.api.personal_mcp import tool, tools
 from tests.api.run_read_support import VIEWER_CREDENTIAL, authorization, token
 from tests.api.support import RequestIds, api_capture, client_for
+from tests.api.test_custom_run_review import ROUTE, ROUTING, curate, record
 from tests.api.test_eval_compare import ABSENT, Saved
-from tests.api.test_run_review import HEADERS, PATH, recorded
+from tests.api.test_personal_extensions import LocalService
+from tests.api.test_personal_extensions import worker as local_worker
+from tests.api.test_run_review import ASSESS, DRAFT, HEADERS, PATH, Judge, recorded
+from tests.api.test_run_review import application as legacy_application
 from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
@@ -50,7 +62,7 @@ from tests.engine.test_judge import RUBRIC
 from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 
-__all__ = ["api_capture"]
+__all__ = ["api_capture", "preparer", "storage_dir"]
 
 
 def command(
@@ -85,6 +97,8 @@ class Peer:
     blocked: asyncio.Event | None = None
     started: asyncio.Event = field(default_factory=asyncio.Event)
     turns: list[JudgeTurn] = field(default_factory=list[JudgeTurn])
+    inventories: int = 0
+    policy: JudgePolicy = POLICY
     skill: bytes = b"Check cause"
 
     def inventory(self) -> Inventory:
@@ -134,6 +148,7 @@ class Peer:
 
     async def post(self, payload: dict[str, object], timeout: float = 3) -> bytes:
         if payload["operation"] == "inventory":
+            self.inventories += 1
             assert set(payload) == {"operation", "namespace_id", "target"}
             return self.inventory().model_dump_json().encode()
         task = Submission.model_validate_json(json.dumps(payload))
@@ -150,7 +165,7 @@ class Peer:
             self.inventory,
             {SKILL.name: self.skill},
             {target: self.turn},
-            POLICY.model_copy(update={"targets": (target,)}),
+            self.policy.model_copy(update={"targets": (target,)}),
             task.namespace_id,
             "peer",
         )
@@ -394,6 +409,19 @@ async def test_blind_calibration_requires_prior_labels(
             headers=HEADERS,
         )
 
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run_review)
+                .where(
+                    run_review.c.run_id == runs[1][4:],
+                    run_review.c.request_key.startswith("!"),
+                )
+                .values(request_digest="a" * 64)
+            )
+        unbound = await client.post(
+            path, json=command("judge_calibrate", samples=samples), headers=HEADERS
+        )
+
     assert all(response.status_code == 200 for response in receipts)
     assert late.json()["judge"]["status"] == "refused"
     assert insufficient.json()["judge"]["uncalibrated"]
@@ -402,6 +430,7 @@ async def test_blind_calibration_requires_prior_labels(
     assert held.json()["entry"]["judgment"]["uncalibrated"]
     assert report.json()["judge"]["assessment"] == "needs_human_review"
     assert reused.json()["judge"]["status"] == "refused"
+    assert unbound.json()["judge"]["status"] == "unavailable"
     assert len(peer.calls) == 4
 
 
@@ -584,3 +613,182 @@ async def test_judge_cancellation_keeps_reservation_and_releases_slot(
     assert other.json()["entry"]["judgment"]["status"] == "uncalibrated"
     assert len(peer.calls) == 2
     assert database.units_in_flight() == 0
+
+
+class RoutingPeer(Peer):
+    async def turn(self, turn: JudgeTurn) -> TurnResult:
+        self.turns.append(turn)
+        assert turn.request.answer is None
+        return TurnResult(
+            target=turn.target,
+            input_tokens=10,
+            output_tokens=6,
+            cost_microusd=1,
+            verdict=Verdict(
+                label=self.label,
+                rationale="Reviewed the selected facts",
+                citations=tuple(
+                    Citation(ref=fact.ref, quote=fact.excerpt)
+                    for fact in turn.request.facts
+                ),
+            ),
+        )
+
+
+def shipping(action: str = "judge", **fields: object) -> JsonObject:
+    body = command(
+        action,
+        AgentNodeSpec.freeze(
+            AgentConfig.model_validate(
+                {
+                    "harness": SPEC.target.harness,
+                    "model": SPEC.target.model,
+                    "workspace": {"repo": "local"},
+                    "prompt": "Review the shipping decision.",
+                }
+            ),
+            provider=SPEC.provider,
+            limits=SPEC.limits,
+        ),
+    )
+    child(body, "operation").update(parse_json_object(fields))
+    rubric = child(body, "operation", "definition", "rubric")
+    rubric.update(
+        {
+            "owner": "logistics",
+            "version": "shipping.v1",
+            "criterion": {
+                "id": "routing",
+                "required_sources": ["check", "event"],
+                "question": "Was the recorded routing check successful?",
+                "impact": "human_review",
+            },
+        }
+    )
+    return body
+
+
+@pytest.mark.asyncio
+async def test_custom_rule_limits_configurable_judge_evidence(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    clock = SystemClock()
+    issued = await initialize(database, clock.now)
+    assert issued.cli_credential
+    async with database.read_snapshot() as reader:
+        namespace_id = await reader.scalar(
+            select(namespace.c.id).where(namespace.c.name == "default")
+        )
+    assert isinstance(namespace_id, str)
+    prepare_directory(storage_dir)
+    policy = POLICY.model_copy(update={"sources": ("check", "event", "log")})
+    peer = RoutingPeer(policy=policy)
+    service = LocalService(
+        database,
+        storage_dir / "unused",
+        clock,
+        api_capture.diagnostics,
+        judge_installation=JudgeInstallation({namespace_id: policy}, peer),
+    )
+    async with (
+        running_app(service.application(preparer)) as url,
+        local_worker(service),
+        tools(url, issued, "operating", "private-canary") as session,
+        KoraClient(url, issued.cli_credential) as client,
+        httpx.AsyncClient(
+            base_url=url,
+            headers={"authorization": "Bearer " + issued.cli_credential},
+            trust_env=False,
+        ) as http,
+    ):
+        [identity] = await record(
+            client,
+            storage_dir,
+            "parcel_router",
+            ROUTING.replace("lane: str", "lane: str\n    note: str"),
+            {
+                "route": ROUTE.replace(
+                    b'{"lane":', b'{"note": "private-canary", "lane":'
+                )
+            },
+            ({"country": "FR"},),
+        )
+        path = PATH.format(run=identity)
+        case = curate(await http.post(path, json=DRAFT), "customs")
+        assert case.review
+        body = shipping(expected="customs", blind_label="supports")
+        args = [
+            "eval",
+            "review",
+            identity,
+            "--namespace",
+            "default",
+            "--action",
+            "--json",
+        ]
+
+        preview = await http.post(path, json=command("judge_preflight"))
+        result = await http.post(path, json=command(expected="customs"))
+        ready = await http.post(path, json=shipping("judge_preflight"))
+        failed = await http.post(path, json=shipping(expected="hold"))
+        cli = await kora(
+            args,
+            {"KORA_URL": url, "KORA_TOKEN": issued.cli_credential},
+            stdin=canonical_bytes(body),
+        )
+        mcp = await tool(
+            session,
+            "kora_run_review",
+            {"namespace": "default", "run_id": identity, "command": body},
+        )
+        replay = await http.post(path, json=body)
+
+    assert result.json()["judge"]["check"] == "pass", result.text
+    assert result.json()["judge"]["status"] == "insufficient_evidence"
+    assert preview.json()["judge"]["status"] == "insufficient_evidence", preview.text
+    assert ready.json()["judge"]["status"] == "ready", ready.text
+    assert failed.json()["judge"]["status"] == "deterministic_failure"
+    assert cli.code == 0, cli
+    assert replay.json() == json.loads(cli.stdout) == mcp
+    assert replay.json()["entry"]["judgment"]["status"] == "uncalibrated"
+    assert peer.inventories == 2
+    assert len(peer.calls) == 1
+    assert peer.turns
+    for turn in peer.turns:
+        assert [(fact.source, fact.excerpt) for fact in turn.request.facts] == [
+            ("event", "attempt.succeeded"),
+            ("check", case.review.digest + " passed"),
+        ]
+        assert "customs" not in turn.request.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_non_allowlisted_literal_never_reaches_either_judge(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    saved.records[identity].output["quote"] = "private-canary"
+    path = PATH.format(run=identity)
+    peer = Peer()
+    provider = Judge()
+    clock = AuthorityClock()
+
+    async with client_for(application(saved, api_capture, clock, peer)) as client:
+        result = await client.post(path, json=command(), headers=HEADERS)
+    async with client_for(
+        legacy_application(saved, api_capture, clock, provider)
+    ) as client:
+        assessment = await client.post(path, json=ASSESS, headers=HEADERS)
+
+    assert result.json()["judge"]["check"] == "pass"
+    assert result.json()["judge"]["status"] == "insufficient_evidence"
+    legacy = assessment.json()["entry"]["assessment"]
+    assert legacy["check"] == "pass"
+    assert legacy["judge"] == "insufficient_evidence"
+    assert not provider.calls
+    assert not peer.calls
+    assert "private-canary" not in assessment.text + result.text
