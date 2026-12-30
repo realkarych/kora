@@ -12,7 +12,7 @@ const base = {
   incomplete: 0, masked: false, pareto: false, cost: '0.3', known: '0.3', minutes: null, tokens: 300, latency: 17,
 }
 const report: Matrix = {
-  key: 'comparison', baseline: 'original', state: 'finished', mode: 'live', completed: 8, trials: 8,
+  key: 'comparison', checker: 'checkout.v1', baseline: 'original', state: 'finished', mode: 'live', completed: 8, trials: 8,
   scores: [base, { ...base, id: 'small', profile: 'beta', cost: '0.1', known: '0.1', pareto: true },
     { ...base, id: 'subscription', cost: null, known: null, masked: true },
     { ...base, id: 'incomplete', cost: null, incomplete: 1 }],
@@ -47,4 +47,30 @@ await test('missing prices have separate keyboard controls outside the numeric a
   assert.match(html, /subscription · 50% · Unknown price/u)
   assert.match(html, /Masked defect/u)
   assert.match(html, /Incomplete evidence · 1/u)
+})
+
+await test('recorded custom review distinguishes a constant, measured zero and unknown effort', () => {
+  const recorded = { ...report, mode: 'recorded', checker: 'b'.repeat(64), scores: [
+    { ...base, id: 'code', version: null, profile: null }, { ...base, profile: null, minutes: '0' },
+    { ...base, profile: null, id: 'small', minutes: null },
+  ] }
+
+  const html = renderToStaticMarkup(createElement(Scatter, { report: recorded }))
+
+  assert.match(html, /Recorded outputs · Model unverified · No live calls/u)
+  assert.match(html, /Constant baseline.*Not collected for this baseline/u)
+  assert.match(html, /Human minutes · 0.*Human minutes · Unknown/u)
+  assert.doesNotMatch(html, /Plain code|Live inference|Configured profile/u)
+})
+
+await test('incomplete live reports show the configured profile without asserting model verification', () => {
+  const partial = { ...report, state: 'cancelled', completed: 1, scores: [
+    { ...base, id: 'code', version: null, profile: null }, { ...base, incomplete: 1 },
+  ] }
+
+  const html = renderToStaticMarkup(createElement(Scatter, { report: partial }))
+
+  assert.match(html, /Live inference · cancelled · 1 of 8 trials/u)
+  assert.match(html, /Partial results.*Plain code.*Configured profile · alpha/u)
+  assert.doesNotMatch(html, /Model verified|Constant baseline/u)
 })

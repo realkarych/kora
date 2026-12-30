@@ -60,16 +60,19 @@ const judgments = {
   unavailable: 'Unavailable', error: 'Judge error', not_selected: 'Not selected', not_applicable: 'Not applicable',
 }
 
-export function DualAssessment(view: AssessmentView) {
+export function DualAssessment(view: AssessmentView & { task?: string; step?: string }) {
   const { check, judgment, coverage } = view
+  const showJudge = !!view.question || judgment !== 'not_selected'
   return <section className="workflow-view" aria-label="Dual assessment">
     <div className="workflow-heading">
-      <h2>Code check and LLM judge</h2>
+      <h2>{showJudge ? 'Code check and LLM judge' : view.rubric === 'field_equals.v1' ? 'Expected outcome check' : 'Code check'}</h2>
       {view.needs_human_review && <strong className="run-state" data-shape="person">
         <Icon name="wait" /> Needs human review
       </strong>}
     </div>
-    <p className="workflow-context">Run <code><bdi>{view.run}</bdi></code></p>
+    <p className="workflow-context">Run <code><bdi>{view.run}</bdi></code>
+      {view.task && <> · Task <bdi>{view.task}</bdi> · Step <bdi>{view.step}</bdi></>}
+    </p>
     {view.needs_human_review && <details><summary>Review flag</summary><code>needs_human_review</code></details>}
     <div className="workflow-checks">
       <div>
@@ -79,32 +82,34 @@ export function DualAssessment(view: AssessmentView) {
         </strong>
         <p><bdi>{visible(view.finding)}</bdi></p>
         <code><bdi>{view.checker}</bdi></code>
+        {!showJudge && <p>LLM judge · Not selected</p>}
       </div>
-      <div>
+      {showJudge && <div>
         <h3>LLM judge · {view.required ? 'Required' : 'Advisory'}</h3>
         <strong>{judgments[judgment]}</strong>
-        <p><bdi>{view.question}</bdi></p>
+        {view.question && <p><bdi>{view.question}</bdi></p>}
         {view.explanation && <p className="workflow-prose"><bdi>{visible(view.explanation)}</bdi></p>}
         {view.source && <p>Source <code><bdi>{visible(view.source)}</bdi></code></p>}
         <code><bdi>{view.rubric}</bdi> · <bdi>{view.model ?? 'Model version unknown'}</bdi></code>
         <p>Judge cost · <PriceEstimate price={view.price} /></p>
-      </div>
+      </div>}
     </div>
     {check === 'fail' && <p className="workflow-blocked">The required check failed. The judge cannot override it.</p>}
-    <h3>Judge coverage · <bdi>{view.sample}</bdi></h3>
-    <dl className="workflow-measures">
-      <div><dt>Eligible</dt><dd>{coverage.eligible}</dd></div>
-      <div><dt>Selected</dt><dd>{coverage.selected}</dd></div>
-      <div><dt>Scored</dt><dd>{coverage.scored}</dd></div>
-      <div><dt>Unknown</dt><dd>{coverage.unknown}</dd></div>
-      <div><dt>Not selected</dt><dd>{coverage.notSelected}</dd></div>
-    </dl>
-    {coverage.scored === 0 && <p className="workflow-gap">No runs scored. Quality is unknown.</p>}
+    {showJudge && <>
+      <h3>Judge coverage · <bdi>{view.sample}</bdi></h3>
+      <dl className="workflow-measures">
+        <div><dt>Eligible</dt><dd>{coverage.eligible}</dd></div>
+        <div><dt>Selected</dt><dd>{coverage.selected}</dd></div>
+        <div><dt>Scored</dt><dd>{coverage.scored}</dd></div>
+        <div><dt>Unknown</dt><dd>{coverage.unknown}</dd></div>
+        <div><dt>Not selected</dt><dd>{coverage.notSelected}</dd></div>
+      </dl>
+      {coverage.scored === 0 && <p className="workflow-gap">No runs scored. Quality is unknown.</p>}
+    </>}
   </section>
 }
 
 const arms = ['code', 'graph', 'candidate'] as const
-const names = { code: 'Plain code', graph: 'Graph A', candidate: 'Candidate B' }
 const outcomes = {
   pass: 'Passed', fail: 'Failed', incomplete: 'Incomplete', not_run: 'Not run',
   correct_abstention: 'Correct abstention', escalated: 'Escalated',
@@ -113,7 +118,11 @@ const changes = {
   fixed: 'Fixed', regressed: 'Regressed', still_failing: 'Still failing', still_passing: 'Still passing', unpaired: 'Missing pair',
 }
 
-export function VariantComparison({ suite, criterion, total, decision, variants, cases }: ComparisonView) {
+export function VariantComparison({ suite, criterion, total, decision, variants, cases, effort, plain }: ComparisonView & {
+  plain?: string
+  effort?: Record<typeof arms[number], string | null>
+}) {
+  const names = { code: plain ?? 'Plain code', graph: 'Graph A', candidate: 'Candidate B' }
   return <section className="workflow-view" aria-label="Variant comparison">
     <h2>Compare variants</h2>
     <p className="workflow-context"><code><bdi>{suite}</bdi></code> · <bdi>{criterion}</bdi></p>
@@ -139,6 +148,8 @@ export function VariantComparison({ suite, criterion, total, decision, variants,
         <tr role="row"><th scope="row" role="rowheader">Estimated cost</th>
           {arms.map(arm => <td key={arm} role="cell"><span aria-hidden="true">{names[arm]}</span>
             <PriceEstimate price={variants[arm].price} /></td>)}</tr>
+        {effort && <tr role="row"><th scope="row" role="rowheader">Human minutes</th>
+          {arms.map(arm => <td key={arm} role="cell"><span aria-hidden="true">{names[arm]}</span>{effort[arm] ?? 'Unknown'}</td>)}</tr>}
       </tfoot>
     </table>
     {cases.length === 0 && <p>No case results available.</p>}

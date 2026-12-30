@@ -196,6 +196,14 @@ The browser uses the same origin and session as the timeline at `GET /console/ap
 
 The feedback table pairs each topic's reported unique customer count with its source message IDs in the supplied order. It cannot verify customer identity from IDs alone. The table bounds rendering to 100 topics and 1,000 message IDs. Larger reports and other output shapes remain readable as JSON, including the single-step classifications. Run usage lists the reported model and billing class, coverage and known token counts separately from the final step. Unknown counts stay unknown.
 
+### Reviewing a saved run
+
+Open **More** → **Task waits and process review** to inspect pending steps, timings and [saved evidence](run-review.md). Review commands need a retained production run, Operator and transcript access, and a supported rule on the pinned version. **Expected outcome** uses the labels supplied by the server, even when a graph shares a name with an example. The original CI and checkout checks retain their **Expected action** choices when the response omits labels.
+
+In **Build a Quality vs Cost benchmark**, load reviewed cases that include this run. The first graph variant sets the comparison baseline. The additional plain check uses a field rule’s constant or the built-in example code. For each graph variant, enter whole human minutes for every case and round or leave the option off for unknown effort. Zero means measured zero. This form collects no minutes for the plain check.
+
+**Recorded only** checks distinct saved outputs with unverified model identity. **Live inference** uses configured profiles. Review the checker, trial counts, cost warning and any incompatible cases before authorizing spend. Preview makes no inference calls. Editing the plan clears the preview and confirmations. The [report](eval-analysis.md#compare-models-on-one-pinned-version) keeps incomplete pairs visible. A proposal or local graph draft leaves release to a separate review.
+
 ### Inspecting an attempt trace
 
 Choose **Inspect step**, select the physical attempt, then choose **Show attempt trace**. The [inspector](../web/src/AttemptTrace.tsx) also works in **Follow this attempt**. It shows the step attempt number separately from the subgraph round. For example, `desk@2.writer` belongs to round 2 and can have its own first attempt and retries. **Rounds on this page** connects explicit `$fail_attempt` branch rejections with the recorded rounds and the wrapper's terminal failure reason. An empty target list stays empty. For the same wrapper, `subgraph.exhausted` confirms the retry limit was reached, `subgraph.retry_denied` means the policy did not allow another round, and `subgraph.sibling_failed` identifies a sibling failure. If the page shows only `attempt_failed`, the cause remains unknown. The inspector never infers the configured retry limit from the number of visible rounds.

@@ -149,3 +149,7 @@
 .benchmark-builder label { flex: 1 1 12rem; }
 .benchmark-builder label:has([type="checkbox"]) { display: flex; align-items: center; }
 .benchmark-builder legend { padding-inline: 6px; font-weight: bold; }
+.benchmark-effort { display: flex; flex: 1 0 100%; min-width: 0; flex-wrap: wrap; gap: 8px 12px; }
+.benchmark-effort > :is(p, label:has(input[type="checkbox"])) { flex-basis: 100%; }
+.benchmark-builder :is(input, select) { max-width: 100%; }
+.workflow-checks > :only-child { grid-column: 1 / -1; }
