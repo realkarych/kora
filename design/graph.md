@@ -50,7 +50,7 @@ Review(
 
 Each critical error pairs the reviewer's expected label with a different observed answer. Give 1 to 32 distinct pairs from the declared outcomes to enable [blind labeling](experiments.md). If both `billing` and `other` are choices, include the error of answering `other` when the reviewer expects `billing`. Omit `critical` to compare the versions without opening a blind queue.
 
-Independently, `criterion="Does the request meet the return policy?"` gives the [optional judge](run-review.md#configurable-judge) a question. Use 1 to 512 printable characters with at least one non-space character. Keep sensitive information out of the question. Declaring it grants no access and never enables a judge. Both optional fields belong to the versioned rule. Omitting them preserves the original IR and rule digest.
+Independently, `criterion="Does the request meet the return policy?"` gives the [optional judge](run-review.md#save-an-ai-judge-for-a-step) a question. Use 1 to 512 printable characters with at least one non-space character. Keep sensitive information out of the question. Declaring it grants no access and never enables a judge. Both optional fields belong to the versioned rule. Omitting them preserves the original IR and rule digest.
 
 ### Rehearse a review offline
 

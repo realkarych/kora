@@ -216,6 +216,8 @@ Verify `unprotected` and a higher revision before removing the setting. Deactiva
 
 [Run review](run-review.md) exposes GET and POST on `/api/v1/namespaces/{ns}/runs/{run}/review` through HTTP, Console, `kora eval review` and `kora_run_review`. Reading timing and costs is independent of initiating an assessment. Recorded comparisons do not stage or start a candidate. For `API003`, inspect `error.details.errors[].path` and `message` for the malformed field, the 64 KiB request limit or an incompatible graph. Local command validation reports the field in `error.location` and `error.details.field_path`.
 
+With a versioned review rule, an eligible operator can use [saved judge settings](run-review.md#save-an-ai-judge-for-a-step) on the same review route. GET supplies the verified checker, step and current revision. POST with `action=judge_settings` changes the operator's choice for this version. Only an assessment can request a verdict. The service and worker still enforce their evidence and provider limits.
+
 ### Evaluate a recorded team candidate
 
 The [offline example](../examples/support-topic/evals/README.md) uses a trusted local composition with one protected graph and a recorded Codex worker. Resolve its name from the protected namespace and graph ID. The example calls it `support_topic`. Another compatible graph can have its own name. Checker identities and evidence requirements stay fixed. The default installation leaves this surface disabled. Pi installations can stage Pi candidates but cannot run these recorded evaluations or make these release decisions. The API accepts JSON documents only. Keep file paths on the client.

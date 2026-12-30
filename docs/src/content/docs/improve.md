@@ -97,11 +97,25 @@ printf '%s\n' '{"key":"intake-42-v1","operation":{"action":"assess","task_id":"r
 
 Expect `entry.assessment.check` to be `fail` with reason `wrong_action`. The run succeeded because it copied `stock` correctly. The inspector required `inspect`. Changing the expectation to agree with the output would hide the error.
 
-To test a correction, use a fresh receipt under the corrected version and retain a case that already worked. The [review workflow](https://github.com/realkarych/kora/blob/master/design/run-review.md) also supports recorded comparisons and isolated single-agent trials. Live trials send the reviewed inputs to a configured provider and require explicit spending approval. For a custom rule, the configurable judge can inspect a passing check and the success event. It receives no arbitrary input text. For a confirmed wrong action by a single agent, `prompt_revision` can propose one added instruction. An independent reviewer checks the replay before a local draft. Release remains a separate decision.
+To test a correction, use a fresh receipt under the corrected version and retain a case that already worked. The [review workflow](https://github.com/realkarych/kora/blob/master/design/run-review.md) also supports recorded comparisons and isolated single-agent trials. Live trials send the reviewed inputs to a configured provider and require explicit spending approval. An optional judge can inspect a passing check and its success event. You choose separately whether to share any step data. For a confirmed wrong action by a single agent, `prompt_revision` can propose one added instruction. An independent reviewer checks the replay before a local draft. Release remains a separate decision.
 
 Before proposing a change, check that the target run has at most 14 retained review entries, including confirmation. The proposal and benchmark need the two remaining places in the 16-entry history. Other recordings can use all 16. If the proposal fails this check, Kora makes no reservation. Choose another eligible recording and preview the plan again.
 
 After pinning the new version, use fresh runs for follow-up. Kora excludes comparison recordings identified in either version’s review sample.
+
+## Set up an AI judge
+
+This feature is on `master` after v0.1.3. A judge can answer a question that the exact check misses. For example, the right team received a parcel, but did the answer explain why customs clearance was needed?
+
+1. Open a finished production run in Console. Under **More → Task waits and process review**, open **Evaluate this run or prepare a case**. You need Operator and Transcripts access and a version with a review rule.
+2. Check the step and destination. Turn on **AI judge** and select **Step output**, **Step inputs** or both. Output is selected initially when available. Inputs start off. A disabled switch means the service has no [configured destination](./settings.md#choose-a-judge) for step data.
+3. Read the question from the graph or enter one short question. An author can set it once using `criterion="Does the answer explain why customs clearance was needed?"` in `Review(...)`. Keep private information out of the question. Choose **Save AI judge**.
+
+Saving makes no model call. The setting applies to your assessments of this version across runs. **Assess** can send the selected data and use quota after the exact check passes. Running the graph alone never asks the judge. The warehouse example above fails the exact check, so it still makes no judge call.
+
+**Check the contents first.** Each option shares the complete selected value. An input bound to all parameters includes every parameter. Kora adds the question and evidence references. It does not add system prompts, logs or other steps' results separately. If a source exceeds 2,048 UTF-8 bytes including its JSON wrapper, Kora records `insufficient_evidence` without sending a partial request.
+
+The judgment is advice. Read `entry.assessment` and decide whether a person needs to act. In CLI or MCP, omit `judge` on `assess` to use the saved choice, or set `judge=false` to skip it once. To stop future calls, switch off **AI judge** and save. Refresh after a conflicting change. [The API guide](https://github.com/realkarych/kora/blob/master/design/run-review.md#save-an-ai-judge-for-a-step) gives the same controls for scripts.
 
 ## Five questions for the next review
 
