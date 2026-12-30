@@ -7,9 +7,11 @@ from pydantic import ValidationError
 from kora.api.judge_evidence import JudgeUnavailable, recording
 from kora.api.judge_inputs import step_inputs
 from kora.api.judge_settings import SettingsConflict, destination, preference
-from kora.api.review_checks import evidence_digest
+from kora.api.review_checks import evidence_digest, fixture, verify_example
 from kora.api.review_contract import review_source
 from kora.api.review_judge import evaluate_request
+from kora.api.run_result_route import ResultIdentityMismatch, RunResultUnavailable
+from kora.db import run_reviews as store
 from kora.engine.agent_node_config import AgentRefused
 from kora.engine.judge import (
     Blocked,
@@ -116,22 +118,57 @@ async def _request(
     )
 
 
-async def _current(access: "Access", rule: ReviewRule, settings: JudgeSettings) -> None:
+async def _current(
+    action: "Action",
+    source: store.ReviewSource,
+    rule: ReviewRule,
+    settings: JudgeSettings,
+    operation: Assess,
+) -> None:
+    access = action.access
+    entry = action.entry
     await access.current()
     async with access.routes.results.database.read_snapshot(
         deadline=access.deadline
     ) as reader:
+        saved = await store.entries(
+            reader, access.selected.id, access.now, key=entry.key
+        )
+        if (
+            not saved
+            or saved[0].digest != action.digest
+            or saved[0].document != entry.model_dump_json()
+            or saved[0].expires_at != entry.expires_at
+        ):
+            raise JudgeUnavailable
+        if source != access.selected:
+            if (
+                not operation.example
+                or await review_source(reader, access.namespace, source.id) != source
+                or not source.eligible(access.now)
+            ):
+                raise JudgeUnavailable
+            verify_example(
+                source,
+                await fixture(reader, access.namespace, source),
+                operation.example,
+            )
         if (
             await review_source(reader, access.namespace, access.selected.id)
             != access.selected
             or (await preference(reader, access, rule)).settings != settings
             or not access.selected.eligible(access.now)
+            or (entry.expires_at and entry.expires_at <= access.now)
         ):
             raise JudgeUnavailable
 
 
 async def judge_step(
-    action: "Action", settings: JudgeSettings, operation: Assess, assessment: Assessment
+    action: "Action",
+    source: store.ReviewSource,
+    settings: JudgeSettings,
+    operation: Assess,
+    assessment: Assessment,
 ) -> Assessment:
     access = action.access
     if assessment.check != "pass":
@@ -154,40 +191,53 @@ async def judge_step(
             provider = access.routes.provider
             if provider is None:
                 return assessment
-            await _current(access, rule, settings)
-            return await evaluate_request(provider, request, assessment)
-        installation = access.routes.installation
-        if installation is None:
-            return assessment
-        spec = target.spec
-        job = await installation.preflight(access.namespace, spec, request.rubric)
+            await _current(action, source, rule, settings, operation)
+            verdict = await evaluate_request(provider, request, assessment)
+        else:
+            installation = access.routes.installation
+            if installation is None:
+                return assessment
+            job = await installation.preflight(
+                access.namespace, target.spec, request.rubric
+            )
+            if await _request(access, settings, operation, assessment) != (
+                rule,
+                request,
+            ):
+                return assessment
+            await _current(action, source, rule, settings, operation)
+            delivery = sha256(
+                (
+                    "step-review:" + request.run_id + settings.revision + action.digest
+                ).encode()
+            ).hexdigest()
+            judged = await installation.submit(access.namespace, job, request, delivery)
+            execution = judged.execution
+            if not isinstance(execution, Live):
+                return assessment
+            verdict = Assessment.model_validate(
+                {
+                    **assessment.model_dump(),
+                    "model": judged.profile.model,
+                    "profile_digest": judged.profile.settings_digest,
+                    "request_digest": request.digest,
+                    "input_tokens": execution.input_tokens,
+                    "output_tokens": execution.output_tokens,
+                    "judge_microusd": execution.cost_microusd,
+                    "judge": judged.verdict.label
+                    if execution.within_limits
+                    else "error",
+                    "citation": judged.verdict.citations[0].ref.event_id,
+                }
+            )
         if await _request(access, settings, operation, assessment) != (rule, request):
             return assessment
-        await _current(access, rule, settings)
-        delivery = sha256(
-            (
-                "step-review:" + request.run_id + settings.revision + action.digest
-            ).encode()
-        ).hexdigest()
-        judged = await installation.submit(access.namespace, job, request, delivery)
-        execution = judged.execution
-        if not isinstance(execution, Live):
-            return assessment
-        return Assessment.model_validate(
-            {
-                **assessment.model_dump(),
-                "model": judged.profile.model,
-                "profile_digest": judged.profile.settings_digest,
-                "request_digest": request.digest,
-                "input_tokens": execution.input_tokens,
-                "output_tokens": execution.output_tokens,
-                "judge_microusd": execution.cost_microusd,
-                "judge": judged.verdict.label if execution.within_limits else "error",
-                "citation": judged.verdict.citations[0].ref.event_id,
-            }
-        )
+        await _current(action, source, rule, settings, operation)
+        return verdict
     except (
         JudgeUnavailable,
+        RunResultUnavailable,
+        ResultIdentityMismatch,
         SettingsConflict,
         AgentRefused,
         OSError,

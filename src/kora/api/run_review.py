@@ -152,6 +152,13 @@ def _encode(entry: ReviewEntry) -> str:
     return document
 
 
+def _command_digest(actor: str, command: ReviewCommand) -> str:
+    body = command.model_dump_json().encode()
+    if isinstance(command.operation, Assess) and command.operation.judge is False:
+        body = b"assess.opt-out.v1\0" + body
+    return sha256(actor.encode() + body).hexdigest()
+
+
 @dataclass(frozen=True)
 class Access:
     routes: "ReviewRoutes"
@@ -281,6 +288,7 @@ class Action:
         access = self.access
         selected = access.selected
         entry = self.entry
+        source = selected
         async with access.routes.results.database.read_snapshot(
             deadline=access.deadline
         ) as reader:
@@ -296,7 +304,6 @@ class Action:
                 raise SettingsConflict
             if operation.example:
                 example = operation.example
-                source = selected
                 original = sample
                 if example.run_id != self.entry.run_id:
                     identity = RunId.validate_python(example.run_id)[4:]
@@ -361,7 +368,13 @@ class Action:
         async with access.routes.judge_slot:
             await access.current()
             verdict = (
-                await judge_step(self, settings, operation, assessment)
+                await judge_step(
+                    replace(self, entry=initial),
+                    source,
+                    settings,
+                    operation,
+                    assessment,
+                )
                 if settings and settings.enabled
                 else await judge(
                     access.routes.provider,
@@ -767,7 +780,7 @@ class Action:
                 if saved[0].digest != self.digest:
                     if (
                         not isinstance(operation, Assess)
-                        or operation.judge is not MISSING
+                        or operation.judge is True
                         or operation.judge_revision is not MISSING
                     ):
                         raise Refused(Code.IDEMPOTENCY_MISMATCH)
@@ -1026,7 +1039,11 @@ class ReviewRoutes:
                                 {
                                     **view.model_dump(),
                                     "configurable_judge": bool(
-                                        policy.targets and policy.sources
+                                        policy.targets
+                                        and any(
+                                            source not in ("step_input", "step_output")
+                                            for source in policy.sources
+                                        )
                                     ),
                                 }
                             )
@@ -1046,9 +1063,7 @@ class ReviewRoutes:
                 await access.current()
                 if command is not None:
                     actor = sha256(principal.owner.encode()).hexdigest()
-                    digest = sha256(
-                        actor.encode() + command.model_dump_json().encode()
-                    ).hexdigest()
+                    digest = _command_digest(actor, command)
                     entry = ReviewEntry(
                         key=command.key,
                         run_id=run,

@@ -3,11 +3,13 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
+from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.judge_worker import JudgeInstallation
@@ -16,12 +18,14 @@ from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import BootstrapResult, initialize
 from kora.db.connection import Database
-from kora.db.tables import judge_preference, namespace, run_review
+from kora.db.tables import judge_preference, namespace, run_inputs, run_review
+from kora.db.tables import run as runs
 from kora.engine.agent_node_config import JudgePolicy
 from kora.engine.judge import Citation, JudgeRequest, Verdict
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.judge import JudgeSettings
+from kora.models.run_review import ReviewCommand
 from kora.protocols.judge import Source
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_directory
@@ -29,14 +33,15 @@ from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_mcp import tool, tools
 from tests.api.run_read_support import authorization, token
 from tests.api.support import client_for
-from tests.api.test_custom_run_review import ROUTE, ROUTING, record
+from tests.api.test_custom_run_review import ROUTE, ROUTING, curate, record
 from tests.api.test_judge_actions import RoutingPeer
 from tests.api.test_personal_extensions import LocalService, worker
 from tests.api.test_review_judge import CONFIG
-from tests.api.test_run_review import PATH
+from tests.api.test_run_review import DRAFT, PATH
 from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.engine.test_agent_node_config import POLICY
+from tests.plugins.authentication.support import AuthorityClock
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 
@@ -337,6 +342,7 @@ async def test_graph_question_and_projections_through_cli_mcp_and_http(
     assert original.criterion == "Which data determined the lane?"
     assert original.allow_input
     assert not original.allow_output
+    assert not view.json()["configurable_judge"]
     assert invalid.status_code == other.status_code == 422
     assert accepted.code == replay.code == 0
     assert json.loads(accepted.stdout) == echoed == receipt.json()
@@ -626,3 +632,172 @@ def test_unknown_step_data_option_rejects_startup(value: str) -> None:
 
     with pytest.raises(ValueError, match="incomplete judge configuration"):
         configured_judge(environment)
+
+
+@pytest.mark.asyncio
+async def test_reviewed_example_expires_while_the_step_judge_checks_inventory(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    release = asyncio.Event()
+    peer = WaitingPeer(
+        blocked=release,
+        policy=JudgePolicy(targets=POLICY.targets, sources=("step_output",)),
+    )
+    async with deployed(
+        database, storage_dir, api_capture, preparer, peer=peer
+    ) as test:
+        example, run = await record(
+            test.client,
+            storage_dir,
+            "parcel_router",
+            ROUTING,
+            {"route": ROUTE},
+            ({"country": "FR"}, {"country": "FR"}),
+        )
+        clock = AuthorityClock(test.service.clock.now())
+        test.service.clock = clock
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(runs)
+                .where(runs.c.id == example[4:])
+                .values(
+                    retention_version=1,
+                    retention={"transcripts": "1d", "artifact_payloads": "30d"},
+                    finished_at=clock.moment,
+                )
+            )
+        original = await test.http.post(PATH.format(run=example), json=DRAFT)
+        case = curate(original, "customs")
+        body = {
+            "key": "referenced",
+            "operation": {
+                **CHECK,
+                "task_id": case.task_id,
+                "example": case.model_dump(mode="json"),
+            },
+        }
+        path = PATH.format(run=run)
+        before = await settings(test.http, run)
+        await test.http.post(path, json=change(before.revision))
+        assert test.issued.cli_credential
+        owner = authorization(test.issued.cli_credential)
+
+        async with client_for(test.service.application(preparer)) as client:
+            async with asyncio.TaskGroup() as group:
+                task = group.create_task(client.post(path, headers=owner, json=body))
+                try:
+                    await asyncio.wait_for(peer.started.wait(), 5)
+                    clock.moment += timedelta(days=1)
+                finally:
+                    release.set()
+            review = await client.get(path, headers=owner)
+
+    assert task.result().status_code == 404
+    assert review.status_code == 200
+    assert review.json()["can_review"]
+    assert not peer.calls
+    assert not peer.turns
+
+
+@pytest.mark.asyncio
+async def test_step_judgment_is_withheld_after_a_change_during_delivery(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    release = asyncio.Event()
+    peer = RoutingPeer(
+        blocked=release,
+        policy=JudgePolicy(targets=POLICY.targets, sources=("step_output",)),
+    )
+    async with deployed(
+        database, storage_dir, api_capture, preparer, peer=peer
+    ) as test:
+        [run] = await record(
+            test.client,
+            storage_dir,
+            "parcel_router",
+            ROUTING,
+            {"route": ROUTE},
+            ({"country": "FR"},),
+        )
+        path = PATH.format(run=run)
+        before = await settings(test.http, run)
+        await test.http.post(path, json=change(before.revision))
+        body = {"key": "verify", "operation": CHECK}
+
+        async with asyncio.TaskGroup() as group:
+            task = group.create_task(test.http.post(path, json=body))
+            try:
+                await asyncio.wait_for(peer.started.wait(), 5)
+                pending = await test.http.post(path, json=body)
+                async with database.transaction() as writer:
+                    await writer.execute(
+                        update(run_inputs)
+                        .where(run_inputs.c.run_id == run[4:])
+                        .values(params=canonical_bytes({"country": "DE"}))
+                    )
+            finally:
+                release.set()
+        replay = await test.http.post(path, json=body)
+
+    assert pending.json()["entry"]["assessment"]["judge"] == "unavailable"
+    assert task.result().json() == pending.json() == replay.json()
+    assert len(peer.calls) == 1
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_explicit_judge_opt_out_is_distinct_after_upgrade(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    async with deployed(database, storage_dir, api_capture, preparer) as test:
+        [run] = await record(
+            test.client,
+            storage_dir,
+            "parcel_router",
+            ROUTING,
+            {"route": ROUTE},
+            ({"country": "FR"},),
+        )
+        path = PATH.format(run=run)
+        original = await settings(test.http, run)
+        await test.http.post(path, json=change(original.revision))
+        opt_out = {"key": "off-now", "operation": {**CHECK, "judge": False}}
+        previous = {**opt_out, "key": "old-client"}
+        old = await test.http.post(path, json=previous)
+        actor = old.json()["entry"]["actor_digest"]
+        legacy = ReviewCommand.model_validate(previous)
+        digest = sha256(actor.encode() + legacy.model_dump_json().encode()).hexdigest()
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run_review)
+                .where(
+                    run_review.c.run_id == run[4:],
+                    run_review.c.request_key == "old-client",
+                )
+                .values(request_digest=digest)
+            )
+
+        old_implicit = await test.http.post(
+            path, json={"key": "old-client", "operation": CHECK}
+        )
+        old_explicit = await test.http.post(path, json=previous)
+        current = await test.http.post(path, json=opt_out)
+        mismatch = await test.http.post(
+            path, json={"key": "off-now", "operation": CHECK}
+        )
+        replay = await test.http.post(path, json=opt_out)
+
+    assert old.json() == old_implicit.json() == old_explicit.json()
+    assert current.json() == replay.json()
+    assert current.json()["entry"]["assessment"]["judge"] == "not_selected"
+    assert mismatch.status_code == 409
+    assert not test.peer.calls
