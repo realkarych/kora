@@ -103,6 +103,23 @@ async def test_ci_tutorial_compiles_one_file_offline(tmp_path: Path) -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_team_comparison_compiles_the_documented_rule(tmp_path: Path) -> None:
+    blocks = check_examples(GUIDES / "compare.md", GUIDES / "ru/compare.md")
+    source, command = blocks[-2:]
+    graph = tmp_path / "graph.py"
+    graph.write_text(source, encoding="utf-8")
+    args = shlex.split(command)
+
+    result = await kora(["compile", str(graph), *args[3:]], {"HOME": str(tmp_path)})
+
+    assert result.code == 0
+    assert args[:3] == ["kora", "compile", "graph.py"]
+    rule = json.loads(result.stdout)["graph"]["review"]
+    assert rule["outcomes"] == ["accept", "deny", "escalate"]
+    assert rule["critical"] == [{"expected": "deny", "observed": "accept"}]
+
+
 def test_first_tutorial_examples_match_across_languages() -> None:
     english = (GUIDES / "first-graph.md").read_text(encoding="utf-8")
     russian = (GUIDES / "ru/first-graph.md").read_text(encoding="utf-8")

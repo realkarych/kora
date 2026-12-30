@@ -156,7 +156,15 @@ def returns():
     )
 ```
 
-Save the example as `graph.py` and run `kora compile graph.py` to check it offline. For the comparison, use the recorded Team test environment with pinned responses for both versions. You need a local Codex step named `classify`, one required `message` and a result with just `topic`. Only the prompt may differ between A and B. Keep the rule and the order of outcomes identical to the output schema.
+Save the example as `graph.py` and check it offline.
+
+```sh
+kora compile graph.py --format json
+```
+
+Check that `graph.review.critical` lists `deny` as the expected answer and `accept` as the observed answer.
+
+For the comparison, use the recorded Team test environment with pinned responses for both versions. You need a local Codex step named `classify`, one required `message` and a result with just `topic`. Only the prompt may differ between A and B. Keep the rule and the order of outcomes identical to the output schema.
 
 Use `{"check":"review.exact.v1","repeats":1,"seconds":300,"require_price":false}` as the evaluation rules and, for example, `{"topic":"deny"}` as the expected answer. Kora reads the choices and critical pairs from the graph. Check them in the plan before authorizing the series.
 
