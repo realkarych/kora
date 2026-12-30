@@ -7,12 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.api.graph_deployment_limits import IDENTITY
 from kora.db.graph_version_reads import acquire_graph_version
 from kora.db.run_reviews import ReviewSource, source_record
+from kora.engine.checkout_eval import CHECKOUT_FILE
 from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
 )
 from kora.ir.document import GraphDocument
 from kora.ir.export import export_ir
+from kora.ir.first_slice_configuration import review_field
+from kora.ir.json import JsonValue
 from kora.ir.personal_dag import personal_extension
 from kora.ir.personal_extensions import Evaluator
 from kora.ir.review import ReviewRule
@@ -41,6 +44,48 @@ def _legacy(name: str) -> Legacy | None:
     return next((task for task in Legacy if task == name), None)
 
 
+def _accepts_label(field: JsonValue, choices: tuple[str, ...]) -> bool:
+    if not isinstance(field, dict):
+        return False
+    labels = field.get("enum")
+    return any(
+        ("const" not in field or field["const"] == choice)
+        and ("enum" not in field or isinstance(labels, list) and choice in labels)
+        for choice in choices
+    )
+
+
+def _example_rule(node: AgentNode) -> Legacy | None:
+    schema = node.config.output_schema
+    if schema is MISSING:
+        return None
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return None
+    if (
+        set(props) == {"next_action", "quote"}
+        and review_field(node, "next_action")
+        and review_field(node, "quote")
+        and _accepts_label(props["next_action"], Legacy.CI.outcomes)
+    ):
+        return Legacy.CI
+    seconds = props.get("seconds")
+    required = schema.get("required")
+    if (
+        set(props) == {"file", "action", "seconds"}
+        and review_field(node, "file")
+        and review_field(node, "action")
+        and isinstance(required, list)
+        and "seconds" in required
+        and isinstance(seconds, dict)
+        and seconds.get("type") == "integer"
+        and _accepts_label(props["file"], (CHECKOUT_FILE,))
+        and _accepts_label(props["action"], ("sleep", "wait_for_update"))
+    ):
+        return Legacy.CHECKOUT
+    return None
+
+
 def _implicit(graph: Graph) -> Contract | None:
     evaluators = [
         name
@@ -63,13 +108,8 @@ def _implicit(graph: Graph) -> Contract | None:
             return None
     if len(graph.nodes) == 1:
         node = next(iter(graph.nodes.values()))
-        if isinstance(node, AgentNode) and node.config.output_schema is not MISSING:
-            props = node.config.output_schema.get("properties")
-            if isinstance(props, dict):
-                if set(props) == {"next_action", "quote"}:
-                    return Legacy.CI
-                if set(props) == {"file", "action", "seconds"}:
-                    return Legacy.CHECKOUT
+        if isinstance(node, AgentNode):
+            return _example_rule(node)
     return None
 
 

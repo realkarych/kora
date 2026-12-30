@@ -5,6 +5,7 @@ from hashlib import sha256
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.improvement_evidence import observations, signals
+from kora.api.review_checks import fixture
 from kora.api.review_contract import (
     Contract,
     Legacy,
@@ -39,6 +40,7 @@ from kora.models.run_review import (
     Pending,
     ReleaseEffect,
     ReviewEntry,
+    ReviewInputError,
     RunReview,
     StepStats,
     TransitionStats,
@@ -365,6 +367,12 @@ async def history(
         if transcripts and selected.eligible(now)
         else (None, None)
     )
+    available = rule if operator else None
+    if available is not None:
+        try:
+            await fixture(reader, ns, selected, available)
+        except ReviewInputError:
+            available = None
     groups = cause_groups(selected.graph.name, records, rule, graph)
     deadlines = await follow_up(reader, ns, selected, now, groups)
     deadlines.extend(row.expires_at for row in records if row.expires_at)
@@ -420,10 +428,10 @@ async def history(
         usd_estimate=money_text(analyzed.spend.total_usd),
         entries=tuple(entry for entry in records if entry.run_id == run),
         causes=tuple(group.view for group in groups.values()),
-        can_review=operator and rule is not None,
-        outcomes=rule.outcomes
-        if operator and rule and rule != selected.graph.name
+        can_review=available is not None,
+        outcomes=available.outcomes
+        if available and available != selected.graph.name
         else (),
-        judge_enabled=operator and judge_enabled and rule is Legacy.CI,
+        judge_enabled=judge_enabled and available is Legacy.CI,
     )
     return view, groups

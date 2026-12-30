@@ -17,7 +17,7 @@ from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
-from kora.db.tables import namespace, run, run_review
+from kora.db.tables import graph, namespace, run, run_review
 from kora.engine.agent_node_config import JudgePolicy, WorkerProfile, preflight_agent
 from kora.engine.judge import Citation, Label, Verdict
 from kora.engine.judge_calibration import LABELS
@@ -192,6 +192,32 @@ def application(
         run_result=RunResultRoute(saved.database, saved.read),
         judge_installation=JudgeInstallation({saved.namespace: policy}, peer),
     )
+
+
+@pytest.mark.asyncio
+async def test_installation_does_not_advertise_a_judge_without_a_review_rule(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    peer = Peer()
+    async with database.transaction() as writer:
+        await writer.execute(update(graph).values(name="route_orders"))
+
+    async with client_for(
+        application(saved, api_capture, AuthorityClock(), peer)
+    ) as client:
+        view = await client.get(path, headers=HEADERS)
+        preflight = await client.post(
+            path, json=command("judge_preflight"), headers=HEADERS
+        )
+
+    assert view.status_code == 200
+    assert not view.json()["can_review"]
+    assert not view.json()["configurable_judge"]
+    assert preflight.json()["judge"]["status"] == "unavailable"
+    assert not peer.calls
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio

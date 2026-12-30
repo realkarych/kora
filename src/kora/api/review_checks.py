@@ -10,6 +10,7 @@ from kora.db.run_input_reads import RunInputBinding, read_params_preview
 from kora.db.run_reviews import ReviewSource
 from kora.engine.checkout_eval import (
     CHECKOUT,
+    CHECKOUT_FILE,
     PENDING,
     Patch,
     simple_checkout_fix,
@@ -27,7 +28,7 @@ from kora.protocols.eval_cases import Behavior, ReviewedCase
 
 CHECKOUT_INPUT: JsonObject = {
     "job": "e2e-checkout",
-    "log": f"FAILED tests/test_checkout.py::test_order_ready_banner - {PENDING}",
+    "log": f"FAILED {CHECKOUT_FILE}::test_order_ready_banner - {PENDING}",
     "snippet": """def test_order_ready_banner(order: Order) -> None:
     banner = order.banner
     if banner != "ready":
@@ -196,7 +197,7 @@ def check(
         else:
             if (
                 set(output) != {"file", "action", "seconds"}
-                or output["file"] != "tests/test_checkout.py"
+                or output["file"] != CHECKOUT_FILE
             ):
                 return Checked("fail", "invalid_output", "abstain")
             patch = Patch.model_validate(
