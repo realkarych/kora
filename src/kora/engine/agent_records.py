@@ -39,6 +39,7 @@ from kora.db.tables import (
     artifact_version,
     attempt,
     attempt_dispatcher,
+    graph,
     graph_version,
     node_instance,
     run,
@@ -383,9 +384,18 @@ async def _contracts(
     checked_step = team and plan is None and len(nodes) == len(KINDS)
     successor: ReportTarget | AgentChain | None = None
     if checked_step:
+        document = GraphDocument.model_validate(checked.values.ir)
         if (
             plan is not None
-            or checked_review(GraphDocument.model_validate(checked.values.ir)) is None
+            or checked_review(document) is None
+            or await connection.scalar(
+                select(graph.c.id).where(
+                    graph.c.namespace_id == namespace_id,
+                    graph.c.id == checked.pin.graph_id,
+                    graph.c.name == document.graph.id,
+                )
+            )
+            is None
             or not isinstance(outputs, list)
             or len(outputs) != 6
             or target["kind"] != "agent"

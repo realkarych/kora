@@ -9,7 +9,7 @@ import { request, type Action, type Review, type View } from './api/inbox'
 import RunState from './RunState'
 import Usage from './Usage'
 
-type Question = { id: string; run: string; graphVersion: string }
+type Question = { id: string; run: string; graphVersion: string; checkedGraph?: string }
 type Selection = Extract<Action, { kind: 'list' }> | ({ kind: 'read' } & Question)
 type Decision = Extract<Action, { kind: 'submit' }>
 type Props = {
@@ -158,7 +158,8 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       if (result.kind === 'expired' || marker !== csrfToken()) { expire(); return }
       tick(Date.now())
       if (result.kind === 'review' && (action.kind !== 'read' || action.run !== result.item.run_id
-        || action.graphVersion !== result.item.graph_version_id)) {
+        || action.graphVersion !== result.item.graph_version_id
+        || (action.checkedGraph !== undefined && (result.item.version !== 3 || action.checkedGraph !== result.item.graph)))) {
         save(null)
         show({ kind: 'error', message: 'The question no longer matches this run.' })
         return
@@ -271,7 +272,8 @@ export default function Inbox({ namespace, marker, initial, checking, expire, cl
       {!view.items.length && <p role="status">No pending questions on this page.</p>}
       <ul>{view.items.map(entry => <li key={entry.id}>
         <button type="button" data-question={entry.id} onClick={() => {
-          send({ kind: 'read', id: entry.id, run: entry.run_id, graphVersion: entry.graph_version_id })
+          send({ kind: 'read', id: entry.id, run: entry.run_id, graphVersion: entry.graph_version_id,
+            checkedGraph: entry.version === 3 ? entry.graph : undefined })
         }}>
           <strong><bdi>{entry.question}</bdi></strong>
           <Deadline deadline={entry.deadline} now={now} />

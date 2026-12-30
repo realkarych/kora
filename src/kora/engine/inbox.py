@@ -23,8 +23,12 @@ from kora.db.tables import (
 from kora.db.types import JsonObject, normalise_timestamp
 from kora.engine.approval_cost import calculate_approval_cost
 from kora.engine.expiry_context import ExpiryContext, bounded_json
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_resource_references import GraphResourceScope
-from kora.engine.graph_version_identity import CheckedGraphVersionIdentity
+from kora.engine.graph_version_identity import (
+    CheckedGraphVersionIdentity,
+    GraphVersionPin,
+)
 from kora.engine.quote_evidence import read_quote
 from kora.engine.run_settlement import RunSettlementState, settle_run
 from kora.ir.checked_review import KINDS
@@ -134,6 +138,12 @@ async def open_review(
     )
     if not isinstance(name, str) or await connection.scalar(
         select(wait.c.id).where(wait.c.node_instance_id == node_id).limit(1)
+    ):
+        raise StaleReview()
+    if proof is not MISSING and (
+        checked.pin
+        != GraphVersionPin(scope.graph_id, scope.version_id, proof.execution_contract)
+        or object_at(checked.values.ir, ["graph"]).get("id") != name
     ):
         raise StaleReview()
     item = InboxItem(

@@ -832,9 +832,9 @@ def checked_step(
     initial: ParameterAgent,
     params: JsonObject,
 ) -> InboxStep:
-    if function.name != "support_topic" or not valid_params(params):
+    if not valid_params(params):
         raise SourceRefusal(
-            "Use support_topic with one required message string.",
+            "Use one required message string for a quote check.",
             function.lineno,
             "DSL016",
         )

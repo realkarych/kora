@@ -85,7 +85,9 @@ The [feedback example](../examples/feedback/graph.py) uses a single named Codex 
 
 In the [team review example](../examples/review/graph.py), bind the agent call to a variable and end the function with `node.human_input("review", result=_classify, question="Accept the classifications for this report?")`. Give the step a distinct name and a nonblank, printable question of up to 512 characters. The compiler binds the question to the agent's summary. The team installation accepts this exact two-step form with an Inbox channel, one-hour timeout and failure on expiry. Personal execution and the command approval example have separate admission rules.
 
-The [checked review example](../examples/checked-review/README.md) adds one fixed form for synthetic recorded Codex staging. Use the literal `support_topic` graph, the required `message` parameter and the exact `classify.summary` schema in [graph.py](../examples/checked-review/graph.py). Supply a topic of `billing`, `delivery` or `other` and a nonblank quote of 1 to 160 Unicode code points. The explicit `Schema` keeps the required fields in the order `["topic", "quote"]`.
+The [checked review example](../examples/checked-review/README.md) adds one fixed form for synthetic recorded Codex staging. Choose a valid graph name for your task, such as `vendor_notice`. The example uses `support_topic`. The version 3 Inbox request binds the graph name and pinned version to the reviewed result and its proof.
+
+Keep the required `message` parameter and the exact `classify.summary` schema in [graph.py](../examples/checked-review/graph.py). Supply a topic of `billing`, `delivery` or `other` and a nonblank quote of 1 to 160 Unicode code points. The explicit `Schema` keeps the required fields in the order `["topic", "quote"]`.
 
 ```python
 from pydantic import BaseModel, Field

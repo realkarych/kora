@@ -141,7 +141,7 @@ def review_nodes(step: InboxStep) -> JsonObject:
 
 def checked_review(document: GraphDocument) -> InboxStep | None:
     graph = document.graph
-    if graph.nodes.keys() != KINDS.keys() or graph.id != "support_topic":
+    if graph.nodes.keys() != KINDS.keys():
         return None
     agent = graph.nodes["classify"]
     review = graph.nodes["review"]

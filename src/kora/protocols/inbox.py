@@ -84,9 +84,7 @@ class InboxItem(BoundaryModel):
     @model_validator(mode="after")
     def require_binding(self) -> "InboxItem":
         if (self.version == 3) != (self.proof is not MISSING) or (
-            self.version == 3
-            and (self.graph, self.agent, self.step)
-            != ("support_topic", "classify", "review")
+            self.version == 3 and (self.agent, self.step) != ("classify", "review")
         ):
             raise ValueError("Incompatible review binding")
         return self

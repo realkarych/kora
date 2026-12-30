@@ -3,12 +3,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.exchange import COMPONENT
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.db.tables import approval_request, artifact_version
+from kora.db.tables import approval_request, artifact_version, graph
 from kora.db.team_authentication import TeamDirectory
 from kora.models.first_agent import prepare_team_request
 from kora.models.worker_usage import UsageReport
@@ -134,7 +134,7 @@ async def test_checked_completion_requires_current_recorded_profile(
             team=unrecorded,
         )
 
-        with pytest.raises(AgentExecutionRefused):
+        async def complete() -> None:
             await execution.complete(
                 claim,
                 case.credential.principal,
@@ -144,18 +144,29 @@ async def test_checked_completion_requires_current_recorded_profile(
                 None,
             )
 
+        with pytest.raises(AgentExecutionRefused):
+            await complete()
+
         async with service.database.read_snapshot() as reader:
             assert await reader.scalar(select(artifact_version.c.id)) is None
             assert await reader.scalar(select(approval_request.c.id)) is None
+
         execution.team = worker.execution
-        await execution.complete(
-            claim,
-            case.credential.principal,
-            descriptor,
-            artifacts,
-            answer.source_binding_digest,
-            None,
-        )
+        rename = update(graph).where(graph.c.id == pilot.settings.graph_id)
+        async with service.database.transaction() as writer:
+            await writer.execute(rename.values(name="vendor_notice"))
+
+        with pytest.raises(AgentExecutionRefused):
+            await complete()
+
+        async with service.database.read_snapshot() as reader:
+            assert await reader.scalar(select(artifact_version.c.id)) is None
+            assert await reader.scalar(select(approval_request.c.id)) is None
+
+        async with service.database.transaction() as writer:
+            await writer.execute(rename.values(name="support_topic"))
+
+        await complete()
 
         async with service.database.read_snapshot() as reader:
             assert await reader.scalar(select(approval_request.c.status)) == "pending"
