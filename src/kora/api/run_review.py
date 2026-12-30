@@ -30,6 +30,7 @@ from kora.api.review_checks import (
     fixture,
     verify_example,
 )
+from kora.api.review_contract import review_source
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
 from kora.api.review_matrix import (
@@ -267,7 +268,7 @@ class Action:
                     identity = RunId.validate_python(example.run_id)[4:]
                     if not await run_event_scope(reader, access.namespace, identity):
                         raise Refused(Code.NOT_FOUND)
-                    source = await store.source(reader, access.namespace, identity)
+                    source = await review_source(reader, access.namespace, identity)
                     if not source.eligible(access.now):
                         raise Refused(Code.NOT_FOUND)
                     original = await fixture(reader, access.namespace, source)
@@ -420,7 +421,7 @@ class Action:
             if group is None or self.entry.run_id not in group.view.runs:
                 raise Refused()
             items = [
-                await store.source(reader, access.namespace, run[4:])
+                await review_source(reader, access.namespace, run[4:])
                 for run in group.sources
             ]
             if any(not item.eligible(access.now) for item in items):
@@ -901,7 +902,7 @@ class ReviewRoutes:
                     )
                     if isinstance(target, Response):
                         return unavailable or target, 0
-                    selected = await store.source(reader, *target)
+                    selected = await review_source(reader, *target)
                     access = Access(
                         self, request, principal, target[0], selected, deadline
                     )
@@ -919,6 +920,7 @@ class ReviewRoutes:
                             self.installation
                             and access.operator
                             and access.transcripts
+                            and view.can_review
                             and selected.eligible(access.now)
                         ):
                             policy = self.installation.policy(access.namespace)

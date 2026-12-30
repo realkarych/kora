@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.review_checks import Checked, Fixture, fixture, verify_example
-from kora.api.review_contract import contract
+from kora.api.review_contract import contract, review_source
 from kora.api.review_history import events
 from kora.api.run_cost_route import cost_tree
 from kora.db import run_reviews as store
@@ -108,7 +108,7 @@ async def prepare(
                 identity = RunId.validate_python(name)[4:]
                 if name in sources or not await run_event_scope(reader, ns, identity):
                     raise ValueError("unexpected run")
-                item = await store.source(reader, ns, identity)
+                item = await review_source(reader, ns, identity)
                 if (
                     not item.eligible(now)
                     or (item.legacy_encoding or selected.legacy_encoding)

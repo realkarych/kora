@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from kora.api.judge_evidence import JudgeUnavailable, current_input
 from kora.api.judge_worker import JudgeInstallation
+from kora.api.review_contract import review_source
 from kora.api.review_history import unpack
 from kora.db import run_reviews as store
 from kora.db.run_event_reads import run_event_scope
@@ -268,7 +269,7 @@ class JudgeReview:
                 run = sample.run_id[4:]
                 if not await run_event_scope(reader, access.namespace, run):
                     raise JudgeUnavailable
-                source = await store.source(reader, access.namespace, run)
+                source = await review_source(reader, access.namespace, run)
                 delivery = self.delivery(spec, sample.run_id, sample.key)
                 saved = await store.entries(
                     reader, run, access.now, key=store.judge_key(delivery)

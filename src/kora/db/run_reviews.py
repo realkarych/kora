@@ -87,7 +87,7 @@ def _production(trigger: JsonObject) -> bool:
     )
 
 
-async def source(
+async def source_record(
     connection: AsyncConnection, namespace: str, identity: str
 ) -> ReviewSource:
     graph = await read_event_graph(connection, namespace, identity)
@@ -123,8 +123,7 @@ async def source(
     elif evaluation or state == "trial":
         origin = "evaluation"
     elif (
-        graph.name not in ("review_checkout_learning", "improve_ci_decision")
-        and not rerun
+        not rerun
         and not reserved
         and state == "active"
         and isinstance(trigger, dict)

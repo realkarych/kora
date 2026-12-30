@@ -5,7 +5,7 @@ from hashlib import sha256
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.improvement_evidence import observations, signals
-from kora.api.review_contract import Legacy, contract, review_task
+from kora.api.review_contract import Legacy, contract, review_source, review_task
 from kora.api.run_cost_route import cost_tree
 from kora.api.run_event_route import DEBUG_KINDS, decode_run_event, event_debug_fields
 from kora.db import run_reviews as store
@@ -192,7 +192,7 @@ async def follow_up(
     observed: list[tuple[list[ReviewEntry], datetime]] = []
     pinned_task: str | None = None
     for identity, at in sample.runs:
-        source = await store.source(reader, ns, identity)
+        source = await review_source(reader, ns, identity)
         if not source.eligible(now):
             continue
         if pinned_task is None:
@@ -288,7 +288,7 @@ async def history(
         item = (
             selected
             if identity == selected.id
-            else await store.source(reader, ns, identity)
+            else await review_source(reader, ns, identity)
         )
         if identity != selected.id and (
             item.origin != selected.origin or item.origin != "production"

@@ -2,9 +2,9 @@ from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from kora.api.review_checks import check, fixture
+from kora.api.review_contract import review_source
 from kora.api.review_history import events
 from kora.api.review_judge import approved_excerpt
-from kora.db import run_reviews as store
 from kora.engine.judge import Fact, FactRef, ReviewAccess, RunEvidence, Source
 from kora.engine.judge_dispatch import ReviewInput
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -26,7 +26,7 @@ async def current_input(access: "Access", operation: JudgeRun) -> ReviewInput:
     async with access.routes.results.database.read_snapshot(
         deadline=access.deadline
     ) as reader:
-        if await store.source(reader, ns, item.id) != item or not item.eligible(
+        if await review_source(reader, ns, item.id) != item or not item.eligible(
             access.now
         ):
             raise JudgeUnavailable

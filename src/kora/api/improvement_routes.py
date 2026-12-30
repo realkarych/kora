@@ -2,7 +2,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from kora.api.review_contract import contract, review_task
+from kora.api.review_contract import contract, review_source, review_task
 from kora.api.review_history import Group, cause_groups, unpack
 from kora.api.review_matrix import Prepared, recordings
 from kora.db import run_reviews as store
@@ -177,7 +177,7 @@ async def guard_review(
         raise ValueError("missing cause")
     records: list[ReviewEntry] = []
     for identity in await store.recent(writer, ns, selected):
-        item = await store.source(writer, ns, identity)
+        item = await review_source(writer, ns, identity)
         if item.eligible(now):
             records.extend(
                 unpack(row, item)

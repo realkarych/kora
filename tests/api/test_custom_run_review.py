@@ -13,7 +13,7 @@ from kora.__main__ import personal_access
 from kora.api.application import create_application
 from kora.api.graph_deployment_limits import IDENTITY
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.api.review_contract import Legacy, contract
+from kora.api.review_contract import Legacy, contract, review_source
 from kora.api.run_result_route import RunResultRoute
 from kora.client import KoraClient
 from kora.client.extension_files import binding_file, provision
@@ -21,7 +21,6 @@ from kora.client.personal import personal_security
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
-from kora.db.run_reviews import source as review_source
 from kora.db.tables import graph, graph_version
 from kora.engine.graph_version_identity import prepare_graph_version_identity
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
@@ -251,6 +250,42 @@ async def test_ci_review_depends_on_step_and_schema_after_rename(
         assert errors == draft.json()["error"]["details"]["errors"]
         assert errors[0]["path"] == ["graph"]
         assert "can_review" in errors[0]["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["improve_ci_decision", "review_checkout_learning", "customs_gate"]
+)
+async def test_explicit_review_keeps_production_evidence_after_rename(
+    scenario: Scenario, name: str
+) -> None:
+    [run] = await record(
+        scenario.client,
+        scenario.path.parent,
+        name,
+        ROUTING.replace("parcel_router", name),
+        {"route": ROUTE},
+        ({"country": "FR"},),
+    )
+    headers = {"authorization": "Bearer " + scenario.credential}
+    path = PATH.format(run=run)
+    command = {
+        "key": "assess",
+        "operation": {"action": "assess", "task_id": "P9", "expected": "customs"},
+    }
+
+    async with client_for(scenario.application) as client:
+        view = await client.get(path, headers=headers)
+        checked = await client.post(path, json=command, headers=headers)
+        draft = await client.post(path, json=DRAFT, headers=headers)
+
+    assert view.status_code == 200, view.text
+    assert view.json()["origin"] == "production"
+    assert view.json()["can_review"]
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["entry"]["assessment"]["check"] == "pass"
+    assert draft.status_code == 200, draft.text
+    assert curate(draft, "customs").task_class == "shipping"
 
 
 @pytest.mark.asyncio

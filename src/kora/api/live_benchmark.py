@@ -17,6 +17,7 @@ from kora.api.review_checks import (
     fixture,
     verify_example,
 )
+from kora.api.review_contract import review_source
 from kora.api.review_history import events
 from kora.api.review_matrix import ISOLATION, RunId
 from kora.api.run_cost_route import cost_tree
@@ -129,7 +130,7 @@ async def prepare_matrix(
             identity = RunId.validate_python(name)[4:]
             if not await run_event_scope(reader, ns, identity):
                 raise ValueError("unavailable run")
-            item = await store.source(reader, ns, identity)
+            item = await review_source(reader, ns, identity)
             if not item.eligible(now) or item.graph.graph_id != selected.graph.graph_id:
                 raise ValueError("unavailable source")
             sources[name] = item

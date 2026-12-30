@@ -1,3 +1,4 @@
+from dataclasses import replace
 from enum import StrEnum
 
 from pydantic import MISSING, ValidationError
@@ -5,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.graph_deployment_limits import IDENTITY
 from kora.db.graph_version_reads import acquire_graph_version
-from kora.db.run_reviews import ReviewSource
+from kora.db.run_reviews import ReviewSource, source_record
 from kora.engine.graph_version_identity import (
     GraphVersionPin,
     read_graph_version_identity,
@@ -103,3 +104,18 @@ async def contract(
 ) -> Contract | None:
     rule, _ = await read_contract(reader, ns, item)
     return rule
+
+
+async def review_source(
+    reader: AsyncConnection, ns: str, identity: str
+) -> ReviewSource:
+    item = await source_record(reader, ns, identity)
+    if item.origin != "production" or item.graph.name not in (
+        "review_checkout_learning",
+        "improve_ci_decision",
+    ):
+        return item
+    rule, graph = await read_contract(reader, ns, item)
+    if graph is None or graph.id != item.graph.name or rule is None:
+        return replace(item, origin="unknown")
+    return item
