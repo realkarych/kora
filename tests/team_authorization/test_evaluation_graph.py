@@ -112,6 +112,9 @@ async def test_protected_classifier_uses_its_own_name(
             params={"plan": proposal.plan_id},
         )
         pilot.browser.cookies.clear()
+        public = await pilot.browser.get(
+            f"{BASE}/launchable-graphs/{NAME}", headers=pilot.maker
+        )
         alias = await pilot.browser.get(EVAL, headers=pilot.maker)
         malformed = await pilot.browser.get(
             f"{BASE}/graphs/{NAME}%252Fextra/evals", headers=pilot.maker
@@ -130,7 +133,12 @@ async def test_protected_classifier_uses_its_own_name(
             json=command(proposal, "release", report),
         )
 
+        assert catalog.headers["X-Kora-Evaluations"] == "recorded"
         assert catalog.headers["X-Kora-Experiments"] == "recorded"
+        assert public.status_code == 200
+        assert public.json() == catalog.json()
+        assert "X-Kora-Evaluations" not in public.headers
+        assert "X-Kora-Experiments" not in public.headers
         assert Evaluations.model_validate_json(console.content).report == report
         assert report.plan.graph_id == pilot.settings.graph_id
         assert report.plan.candidate.graph == NAME
@@ -190,7 +198,15 @@ async def test_mismatched_plan_and_rebound_graph_fail_closed(
             json=deployment(tmp_path, SOURCE, NAME),
         )
         assert replacement.status_code == 201, replacement.text
+        session = pilot.team.console.sessions.start_team(case.colleague)
+        assert session
+        pilot.browser.cookies.set(SESSION, session[0])
+        pilot.browser.cookies.set(CSRF, session[1].csrf)
 
+        card = await pilot.browser.get(
+            f"/console{BASE}/launchable-graphs/{NAME}", headers=SAME_ORIGIN
+        )
+        pilot.browser.cookies.clear()
         listing = await pilot.browser.get(path, headers=pilot.maker)
         queue = await pilot.browser.get(
             pilot.path + "/experiments", headers=pilot.maker
@@ -208,6 +224,9 @@ async def test_mismatched_plan_and_rebound_graph_fail_closed(
             },
         )
 
+        assert card.status_code == 200
+        assert "X-Kora-Evaluations" not in card.headers
+        assert "X-Kora-Experiments" not in card.headers
         assert (
             listing.status_code
             == queue.status_code

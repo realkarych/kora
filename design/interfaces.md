@@ -426,6 +426,8 @@ The HTML advertises the version reader with the `kora-topology` meta tag set to 
 
 The details route accepts the same optional `graph_version` selector. The response adds an advisory `X-Kora-Start` header. Only `request` enables the form. A missing grant returns `denied`. A retired release or an unconfirmed team execution profile returns `unavailable`. A signed-in operator can use a direct OIDC session or a console link from the CLI. The browser never needs the bearer token.
 
+For the configured recorded evaluation target, the session details response includes `X-Kora-Evaluations: recorded` when the namespace ID, graph ID and name match. The exact classifier also gets `X-Kora-Experiments: recorded`. These display hints confer no access. They are absent from bearer responses, topology and retired versions.
+
 The console POST requires the configured origin, matching CSRF cookie and header, an idempotency key and a JSON body pinning `graph_version`. It rejects secret enforcement overrides and query parameters. The server rechecks the session after reading the body. Both entry points share the [trigger handler](../src/kora/api/run_trigger_route.py), including permission, replay, graph account, input and capacity checks. Viewing a release or receiving a run ID grants no result access.
 
 ### Run identity

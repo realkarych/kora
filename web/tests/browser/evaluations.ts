@@ -55,7 +55,7 @@ export async function evaluationChecks(output: string) {
     let expiredRequests = 0
     await page.route(origin + root + 'launchable-graphs?**', route => route.fulfill({ json: { items: [version], next_cursor: null } }))
     await page.route(origin + root + 'launchable-graphs/' + graph, route => route.fulfill({
-      headers: { 'X-Kora-Start': 'request' }, json: { ...version, params_schema: {} },
+      headers: { 'X-Kora-Start': 'request', 'X-Kora-Evaluations': 'recorded' }, json: { ...version, params_schema: {} },
     }))
     await page.route(origin + root + 'graphs/' + graph + '/candidates', route => route.fulfill({ json: {
       graph, graph_id: '3'.repeat(26), namespace_id: '4'.repeat(26), default_version: version.graph_version_id,

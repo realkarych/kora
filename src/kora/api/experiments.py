@@ -1,7 +1,7 @@
 import asyncio
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -120,11 +120,19 @@ class ExperimentRoutes:
     def runner(self) -> ExperimentRunner:
         return ExperimentRunner(self.evaluations)
 
-    def supports(self, graph: str, ir: str) -> bool:
-        env = self.runner.env
-        return graph == env.settings.graph_id and compatible(
-            ir, env.ns, env.graph_name, checked=False
-        )
+    def recorded_panels(
+        self, namespace_id: str, graph_id: str, name: str, ir: str
+    ) -> Literal["evaluations", "experiments"] | None:
+        env = self.evaluations.env
+        if (
+            namespace_id != env.settings.namespace_id
+            or graph_id != env.settings.graph_id
+            or name != env.graph_name
+        ):
+            return None
+        if compatible(ir, env.ns, name, checked=False):
+            return "experiments"
+        return "evaluations"
 
     async def reviewer(
         self, connection: AsyncConnection, access: Access, series: Series, *, lock: bool

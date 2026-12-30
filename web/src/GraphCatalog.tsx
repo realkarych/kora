@@ -362,7 +362,7 @@ export default function GraphCatalog({ ref, initialGraph, namespace, marker, exp
         </aside>
       </div>
       {document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
-        && <EvaluationPanel experiments={!!view.experiments} key={'evaluations-' + view.details.graph_version_id} graph={view.details.graph}
+        && view.evaluations && <EvaluationPanel experiments={!!view.experiments} key={'evaluations-' + view.details.graph_version_id} graph={view.details.graph}
           namespace={namespace} version={view.details.graph_version_id}
           marker={marker} expire={expire} unconfirmed={warnEvaluation} />}
     </>}

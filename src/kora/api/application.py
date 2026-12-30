@@ -803,7 +803,7 @@ def create_application(
             deployment,
             authenticator,
             clock,
-            experiments.supports if experiments else None,
+            experiments.recorded_panels if experiments else None,
         )
         GraphDefaultRoute(launchable, clock, team is not None, authenticator).register(
             framework

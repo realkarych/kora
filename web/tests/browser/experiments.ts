@@ -33,7 +33,8 @@ export async function experimentChecks(output: string) {
     const replied = new AbortController()
     await page.route(origin + root + 'launchable-graphs?**', route => route.fulfill({ json: { items: [version], next_cursor: null } }))
     await page.route(origin + root + 'launchable-graphs/' + graph, route => route.fulfill({
-      headers: { 'X-Kora-Start': 'request', 'X-Kora-Experiments': 'recorded' }, json: { ...version, params_schema: {} },
+      headers: { 'X-Kora-Start': 'request', 'X-Kora-Evaluations': 'recorded', 'X-Kora-Experiments': 'recorded' },
+      json: { ...version, params_schema: {} },
     }))
     await page.route(url + '**', async (route, request) => {
       assert.equal(await request.headerValue('authorization'), null)
