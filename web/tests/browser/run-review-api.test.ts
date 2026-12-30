@@ -68,6 +68,24 @@ await test('review actions use the scoped console route, send CSRF and reject st
   assert.equal(calls[0].init.redirect, 'error')
 })
 
+await test('an unreadable run history needs different guidance from an invalid review action', async () => {
+  const failure = { error: { details: { errors: [{ path: ['run_id'], message: 'private-canary' }] } } }
+  Object.assign(globalThis, {
+    document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () =>
+      Promise.resolve(Response.json(failure, { status: 422 })) },
+  })
+  const signal = new AbortController().signal
+
+  const view = exchangeReview(scope, signal)
+  const action = exchangeReview(scope, signal, { key: 'preview', operation: { action: 'preview' } })
+
+  await Promise.all([
+    assert.rejects(view, { message: 'Review timing unavailable. Ask an operator to check the saved event order for this version.' }),
+    assert.rejects(action, { message: 'Invalid review request. Check the case pins, rule, inputs and limits.' }),
+  ])
+})
+
 await test('a forbidden or unavailable review does not expire the Console session', async () => {
   const events: string[] = []
   const session = { ...scope, expire: () => events.push('expired'), onAccessLost: () => events.push('denied') }

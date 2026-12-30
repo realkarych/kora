@@ -240,8 +240,9 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
 }
 
 export class ReviewRefusal extends Error {
-  constructor(status: number) {
-    super(status === 422 ? 'Invalid review request. Check the case pins, rule, inputs and limits.'
+  constructor(status: number, method: 'GET' | 'POST') {
+    super(status === 422 && method === 'GET' ? 'Review timing unavailable. Ask an operator to check the saved event order for this version.'
+      : status === 422 ? 'Invalid review request. Check the case pins, rule, inputs and limits.'
       : status === 409 ? 'Review conflict. Refresh to check for changes before retrying.'
       : status === 404 ? 'Evidence unavailable. Check the selected runs and retention.'
       : status === 403 ? 'Check Operator and transcript access.'
@@ -254,16 +255,17 @@ export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, co
   if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)) throw new Error()
   if (marker !== csrfToken()) { expire(); throw new Error() }
   const budget = runBudget(signal, command ? 14000 : 6500)
+  const method = command ? 'POST' : 'GET'
   try {
     const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
-      ...sessionRequest(command ? 'POST' : 'GET'),
+      ...sessionRequest(method),
       ...(command ? { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
       signal: budget.signal,
     }), budget.check, { requestId: null, errorText: null }, marker, false, 524288)
     budget.check()
     if (response.status === 401 || marker !== csrfToken()) { expire(); throw new Error() }
     if (response.status === 403) scope.onAccessLost()
-    if (response.status !== 200) throw new ReviewRefusal(response.status)
+    if (response.status !== 200) throw new ReviewRefusal(response.status, method)
     const result: unknown = await response.json()
     budget.check()
     if (marker !== csrfToken()) { expire(); throw new Error() }

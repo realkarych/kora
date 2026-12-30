@@ -198,7 +198,9 @@ The feedback table pairs each topic's reported unique customer count with its so
 
 ### Reviewing a saved run
 
-Open **More** → **Task waits and process review** to inspect pending steps, timings and [saved evidence](run-review.md). Review commands need a retained production run, Operator and transcript access, and a supported rule on the pinned version. **Expected outcome** uses the labels supplied by the server, even when a graph shares a name with an example. The original CI and checkout checks retain their **Expected action** choices when the response omits labels.
+Open **More** → **Task waits and process review** to inspect pending steps, timings and [saved evidence](run-review.md). If the server rejects the saved history, ask an operator to check event order for this version. A rejected comparison preview points to the submitted case pins, rule, inputs and limits. Neither message includes response text.
+
+Review commands need a retained production run, Operator and transcript access, and a supported rule on the pinned version. **Expected outcome** uses the labels supplied by the server, even when a graph shares a name with an example. The original CI and checkout checks retain their **Expected action** choices when the response omits labels.
 
 In **Build a Quality vs Cost benchmark**, load reviewed cases that include this run. The first graph variant sets the comparison baseline. The additional plain check uses a field rule’s constant or the built-in example code. For each graph variant, enter whole human minutes for every case and round or leave the option off for unknown effort. Zero means measured zero. This form collects no minutes for the plain check.
 
