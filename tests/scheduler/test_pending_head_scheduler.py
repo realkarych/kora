@@ -38,6 +38,7 @@ from tests.engine.test_bound_approval import (
     seed_bound_case,
 )
 from tests.plugins.vcs.git_support import GONE_REPO, make_world
+from tests.scheduler.test_first_claim_scheduler import scheduler
 
 
 @pytest.fixture
@@ -463,6 +464,41 @@ async def test_observer_cancels_in_flight_calls_and_releases_credits_on_stop(
     assert slow.active == 0
     assert pool.in_use == 0
     assert pool.available == 1
+
+
+@pytest.mark.asyncio
+async def test_scheduler_stop_drains_current_head_without_starting_another(
+    database: Database, tmp_path: Path, kora_capture: Capture
+) -> None:
+    world = make_world(tmp_path, kora_capture)
+    case = await seed_bound_case(database)
+    await open_case_approval(database, case, make_spec(case, world))
+    ref = make_ref(world, world.base)
+    await _add_bound_approval(database, case, ref, world.base, suffix="b")
+    started, gate = asyncio.Event(), asyncio.Event()
+    reader = _SlowReader(world.base, started, gate)
+    pool = ObservationCreditPool(capacity=1)
+    observer = PendingHeadObserver(
+        database,
+        reader,
+        world.context,
+        case.clock.now,
+        case.identifiers,
+        pool=pool,
+        per_tick_budget=2,
+    )
+    owner = scheduler(database, case.clock, 55, pending_heads=observer)
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(owner.run())
+        await started.wait()
+        owner.stop()
+        gate.set()
+
+    assert reader.calls == 1
+    assert reader.cancelled == reader.active == 0
+    assert pool.available == 1
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio
