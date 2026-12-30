@@ -94,7 +94,11 @@ kora eval review "$run_id" --json > review.json &&
 JSON
 ```
 
-Check `entry.assessment.check`, `judge` and `needs_human_review` even after exit 0. In v0.1.3, `judge_enabled` requires Operator and Transcripts access, `ci_decision` and a judge configured on the service (see [Improve a workflow](./improve.md) for configurable judges on `master`). With `judge=true` an unavailable judge can still leave a recorded assessment. Use `judge=false` for the deterministic check.
+Even after exit 0, read `check`, `judge` and `needs_human_review` in `entry.assessment`. With `judge=false`, the example above checks the expected action and looks for the exact quote in the log. It records `judge=not_selected`.
+
+In v0.1.3, `judge_enabled=true` means you can request a verdict. It requires Operator and Transcripts access, `ci_decision` and a judge configured on the service (see [Improve a workflow](./improve.md) for configurable judges on `master`). Kora can save an assessment even if the judge is unavailable.
+
+**Why can a passing check still need human review?** Kora sends only approved log excerpts to the judge. The full quote in the [checkout lesson](./ci-run.md) passes the check but falls outside that set. When `judge=true` and the filter blocks this quote, Kora records `check=pass`, `judge=insufficient_evidence` and `needs_human_review=true` without calling the judge. In this case `model` and `request_digest` stay `null`. Review the original answer against the log without rerunning the graph.
 
 Personal leaves the local judge off by default. Run `kora down`, then `KORA_PERSONAL_JUDGE=1 kora setup --claude` to use Claude Code, or choose Codex or Pi as the primary client. Only an assessment with `judge=true` requests a verdict. Use a fresh key for a new assessment. The client receives filtered evidence, uses your subscription quota and can use its local permissions. Treat the verdict as advice.
 
