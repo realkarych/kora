@@ -904,6 +904,8 @@ def test_nfs_acquisition_uses_one_runner_ubuntu_scope() -> None:
     assert 'ubuntu_nfs_apt.py" "${target[@]}"' in apt_script
     assert 'f"Dir::Etc::sourcelist={source}"' in scoped_helper
     assert '"Dir::Etc::sourceparts=/dev/null"' in scoped_helper
+    assert "scope = source_options(source)" in scoped_helper
+    assert '"Acquire::Languages=none"' in scoped_helper
     assert 'update_options = ("--no-list-cleanup",)' in scoped_helper
     assert '"/usr/bin/apt-get", *APT_OPTIONS, *scope, *update_options' in scoped_helper
     assert "sudo --preserve-env=" + NFS_JOB_ENV in teardown

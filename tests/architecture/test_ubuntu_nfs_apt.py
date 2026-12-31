@@ -1,6 +1,8 @@
+from pathlib import Path
+
 import pytest
 
-from scripts.ci.ubuntu_nfs_apt import Refused, rewrite_source
+from scripts.ci.ubuntu_nfs_apt import Refused, rewrite_source, source_options
 
 ORIGINAL_SIGNER = b"/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 STAGED_SIGNER = b"/run/job/attempt/ubuntu-archive-keyring.gpg"
@@ -20,6 +22,23 @@ NOBLE = b"\n".join(
 SCOPED_NOBLE = NOBLE.replace(b"URIs:\t" + ORIGINAL_URI, b"URIs:\t" + AZURE_URI).replace(
     b"Signed-By:\t" + ORIGINAL_SIGNER, b"Signed-By:\t" + STAGED_SIGNER
 )
+
+
+def test_only_staged_nfs_acquisition_omits_description_translations() -> None:
+    source = Path("/run/job/attempt/ubuntu.sources")
+
+    ordinary = source_options(None)
+    scoped = source_options(source)
+
+    assert ordinary == ()
+    assert scoped == (
+        "-o",
+        "Dir::Etc::sourcelist=/run/job/attempt/ubuntu.sources",
+        "-o",
+        "Dir::Etc::sourceparts=/dev/null",
+        "-o",
+        "Acquire::Languages=none",
+    )
 
 
 def test_scoped_source_changes_only_each_explicit_uri_and_signer() -> None:

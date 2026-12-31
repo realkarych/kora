@@ -560,7 +560,7 @@ With Python 3.11, the Linux static checks job runs the source storage tests. On 
 
 The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of seven macOS jobs or two Linux jobs. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
 
-On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
+On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The [scoped Ubuntu install](../scripts/ci/ubuntu_nfs_apt.py) skips package description translations for NFS only. It keeps the same package indexes, signed repository metadata and acquisition deadlines. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
 
 The macOS [workspace spelling tests](../tests/plugins/runtime/local/test_workspace_target.py) own a disposable APFS image. If normal detach reports a busy device, cleanup checks the image file, attachment and whole device again before one more normal detach within the original 30 seconds. A changed identity, a second refusal or an expired deadline fails the test. Cleanup never forces an eject. It verifies that the image and mounts are gone before deleting the file.
 

@@ -428,16 +428,23 @@ async def check_checkout_paths(paths: Sequence[Path]) -> None:
         raise Refused("a protected input or staging path is writable by checkout")
 
 
+def source_options(source: Path | None) -> tuple[str, ...]:
+    if source is None:
+        return ()
+    return (
+        "-o",
+        f"Dir::Etc::sourcelist={source}",
+        "-o",
+        "Dir::Etc::sourceparts=/dev/null",
+        "-o",
+        "Acquire::Languages=none",
+    )
+
+
 async def package_attempt(packages: Sequence[str], source: Path | None = None) -> int:
-    scope = ()
+    scope = source_options(source)
     update_options = ()
     if source is not None:
-        scope = (
-            "-o",
-            f"Dir::Etc::sourcelist={source}",
-            "-o",
-            "Dir::Etc::sourceparts=/dev/null",
-        )
         update_options = ("--no-list-cleanup",)
     if next(Path("/var/lib/dpkg/updates").glob("[!.]*"), None) is not None:
         sys.stderr.write("Recovering an interrupted dpkg run\n")
