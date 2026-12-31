@@ -3,7 +3,7 @@ import json
 import os
 import re
 import sys
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.types import ASGIApp
 
 from kora.api.console_assets import ConsoleAssets
 from kora.api.graph_deployment_worker import DeploymentPreparer
@@ -350,6 +351,7 @@ async def local_team(
     client: OidcClient,
     *,
     store_patches: bool = False,
+    wrap_worker: Callable[[ASGIApp], ASGIApp] | None = None,
 ) -> AsyncGenerator[LiveTeam]:
     service = case.service
     db = service.database
@@ -466,7 +468,10 @@ async def local_team(
                 trust_env=False,
             ) as browser,
             running_tls_server(
-                apps.worker, build_team_tls_context(settings), 0, service.diagnostics
+                wrap_worker(apps.worker) if wrap_worker else apps.worker,
+                build_team_tls_context(settings),
+                0,
+                service.diagnostics,
             ) as url,
         ):
             await apps.scheduler.recover()
