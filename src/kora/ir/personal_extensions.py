@@ -1,6 +1,14 @@
-from typing import Annotated, Literal
+import re
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from kora.ir.json import JsonObject, JsonObjectField
 from kora.ir.standard_schema_policy import SchemaDomain, domain_limits
@@ -36,15 +44,65 @@ class Signal(Extension):
     timeout_seconds: int = Field(ge=1, le=31536000)
 
 
-class SimulationSpec(Extension):
+class PublicationSpec(Extension):
     kind: Literal["publish"]
     destination: Annotated[
         str,
-        Field(pattern=r"^(github|gitlab|confluence|telegram):[a-z][a-z0-9_]{0,31}$"),
+        Field(
+            pattern=r"^(github|github_issue|gitlab|confluence|telegram):[a-z][a-z0-9_]{0,31}$"
+        ),
     ]
 
+    mode: Literal["dry_run", "live"] = "dry_run"
+    dedup_key: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.:/-]{0,127}$"
+    )
+    on_existing: Literal["reuse", "skip", "fail"] = "reuse"
+    labels: list[Annotated[str, Field(min_length=1, max_length=50)]] | None = Field(
+        default=None, max_length=16
+    )
+    notify_inbox: bool = False
+    notify_mentions: (
+        list[
+            Annotated[
+                str, Field(pattern=r"^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$")
+            ]
+        ]
+        | None
+    ) = Field(default=None, max_length=8)
 
-PersonalExtension = WorkerStep | Evaluator | Signal | SimulationSpec
+    @model_validator(mode="after")
+    def validate_options(self) -> Self:
+        if (self.labels or self.notify_mentions) and not self.destination.startswith(
+            "github_issue:"
+        ):
+            raise ValueError("Issue options require a GitHub issue destination.")
+        for values in (self.labels or [], self.notify_mentions or []):
+            if len(set(item.casefold() for item in values)) != len(values):
+                raise ValueError("Duplicate publication option.")
+        if any(
+            not item.isprintable()
+            or item.strip() != item
+            or "\\" in item
+            or any(part in (".", "..") for part in item.split("/"))
+            for item in self.labels or []
+        ):
+            raise ValueError("Invalid label.")
+        if any("--" in user for user in self.notify_mentions or []):
+            raise ValueError("Invalid GitHub login.")
+        if (
+            self.dedup_key
+            and self.dedup_key.startswith("inputs.")
+            and not re.fullmatch(
+                r"inputs[.][a-z][a-z0-9_]*(?:[.][a-zA-Z_][a-zA-Z0-9_]*)+",
+                self.dedup_key,
+            )
+        ):
+            raise ValueError("Invalid deduplication path.")
+        return self
+
+
+PersonalExtension = WorkerStep | Evaluator | Signal | PublicationSpec
 _SPEC = TypeAdapter(Annotated[PersonalExtension, Field(discriminator="kind")])
 
 

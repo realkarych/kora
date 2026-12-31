@@ -87,8 +87,14 @@ class Nodes:
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
         destination: str,
+        mode: Literal["dry_run", "live"] = "dry_run",
+        dedup_key: str | None = None,
+        on_existing: Literal["reuse", "skip", "fail"] = "reuse",
+        labels: list[str] | None = None,
+        notify_inbox: bool = False,
+        notify_mentions: list[str] | None = None,
     ) -> TransformStep:
-        """Simulate publication to a logical destination offline."""
+        """Preview publication or deliver to a configured Personal destination."""
         static_only()
 
     @overload

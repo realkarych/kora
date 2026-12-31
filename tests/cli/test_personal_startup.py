@@ -18,7 +18,7 @@ from kora.cli.personal import ServiceProcess, personal_command, spawn_service
 from kora.cli.wait import state_option
 from kora.client.personal import personal_security, repository_settings
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
-from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.observability.catalog import SCHEMA_VERSION
 from kora.observability.settings import MAX_STRING_BYTES
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
@@ -403,7 +403,7 @@ def test_upgrade_hint_keeps_percent_escapes_in_the_state_directory(
     assert status == 78
     assert output.out == ""
     assert result.returncode == 0
-    assert result.stdout == f"{RUNTIME_FOUNDATIONS_REVISION}\n".encode()
+    assert result.stdout == f"{PERSONAL_PUBLICATION_REVISION}\n".encode()
     assert sqlite_files(other.sqlite_path) == before
     asyncio.run(require_current_installation(selected.sqlite_path))
 
@@ -533,3 +533,33 @@ def test_empty_executable_refused_without_launch(
     assert "executable is empty" in checks["harness"]["detail"]
     assert "private-empty" not in startup.out + diagnostics.out
     assert not (state / "credentials").exists()
+
+
+def test_up_forwards_publisher_path_only(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    publishers = tmp_path / "publishers.json"
+    publishers.write_text("private-test-value")
+    publishers.chmod(0o600)
+    env = {
+        "KORA_STATE_DIR": str(tmp_path / "state"),
+        "KORA_PERSONAL_CODEX": os.path.realpath(sys.executable),
+        "KORA_PERSONAL_PUBLISHERS": str(publishers),
+        "GITHUB_TOKEN": "private-test-value",
+    }
+    forwarded: dict[str, str] = {}
+
+    def launch(
+        environment: Mapping[str, str], port: int, output: int | None, log: int
+    ) -> ServiceProcess:
+        forwarded.update(environment)
+        return spawn_service(
+            ["-I", "-c", "raise SystemExit(78)"], environment, output, log
+        )
+
+    with personal_security(personal_access()), pytest.raises(typer.Exit):
+        personal_command(env, False, port=0, launch=launch)
+    result = capfd.readouterr()
+
+    assert forwarded["KORA_PERSONAL_PUBLISHERS"] == str(publishers)
+    assert "private-test-value" not in str(forwarded) + result.out + result.err

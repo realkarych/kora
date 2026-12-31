@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react'
-import { csrfToken, endSession, readAuthMode, sessionPage, type SessionResult } from './api/currentSession'
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { csrfToken, endSession, inboxFor, readAuthMode, sessionPage, type InboxKind, type SessionResult } from './api/currentSession'
 import KoraLogo from './KoraLogo'
 import { restoreFocus, type Browse, type RunNavigation } from './runNavigation'
 import { NavigationLock } from './navigationLock'
@@ -13,6 +13,7 @@ import SessionPanel, { SessionPreferences } from './SessionPanel'
 import RunList from './RunList'
 import BoundInbox from './BoundInbox'
 import Inbox from './Inbox'
+import PersonalInbox from './PersonalInbox'
 import GraphCatalog, { type LeaveGraph } from './GraphCatalog'
 
 type Scope = { namespace: string; run: string }
@@ -49,9 +50,11 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const [submitting, lock] = useState(false)
   const leaveGraph = useRef<LeaveGraph>(null)
   const [browser, setBrowser] = useState(() => destination(navigation))
+  const [openedInbox, setOpenedInbox] = useState<InboxKind>(null)
   const view = browser?.view
   const [theme, setTheme] = useState<Theme>('system')
   const initialRead = useRef<number | undefined>(undefined)
+  const accessPage = useRef<{ position: string | null; personal: boolean } | null>(null)
   const read = useRef<AbortController | null>(null)
   const logout = useRef<AbortController | null>(null)
   const account = useRef<HTMLButtonElement>(null)
@@ -98,6 +101,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
       return
     }
     if (result.kind === 'api-error' && result.error.error.code === 'API005') navigation.clear()
+    if (result.kind === 'ready') accessPage.current = { position, personal: result.personalInbox !== null }
     if (scope && result.kind === 'ready') {
       const grant = result.page.items.find(item => item.name === scope.namespace)
       if (grant) denyTranscripts(!grant.transcripts)
@@ -106,7 +110,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     setAccess(result)
   }, [scope, marker, discard, expire, navigation])
 
-  const refresh = useCallback(() => { void load() }, [load])
+  const refresh = useCallback(() => { void load(view ? accessPage.current?.position : null) }, [load, view])
   const revokeReview = useCallback(() => {
     setAccess(previous => previous?.kind === 'ready' && previous.inbox === scope?.namespace
       ? { ...previous, inbox: null } : previous)
@@ -121,24 +125,27 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
     return () => { document.title = 'kora' }
   }, [scope, generation, browser, view])
 
+  const recheck = useEffectEvent((local: boolean) => {
+    if (marker !== csrfToken()) expire()
+    else if (scope) discard()
+    else if (selectedInbox === 'personal' ? !submitting : !local) refresh()
+  })
+
   useLayoutEffect(() => {
     if (phase !== 'active') {
       heading.current?.focus()
       return
     }
-    if (browser && authMode === 'local' && !boundEnabled()) return
-    const focus = () => {
-      if (marker !== csrfToken()) expire()
-      else if (scope) discard()
-      else refresh()
-    }
+    const local = !!browser && authMode === 'local' && !boundEnabled() && accessPage.current?.personal === false
+    if (local && browser.view !== 'Inbox') return
+    const focus = () => { recheck(local) }
     initialRead.current = window.setTimeout(refresh, 0)
     window.addEventListener('focus', focus)
     return () => {
       window.removeEventListener('focus', focus)
       cancelRead()
     }
-  }, [scope, phase, marker, cancelRead, discard, expire, refresh, browser, generation, authMode])
+  }, [phase, cancelRead, refresh, browser, generation, authMode])
 
   useLayoutEffect(() => () => { logout.current?.abort(); logout.current = null }, [])
 
@@ -189,7 +196,9 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
   const namespace = scope?.namespace ?? browser?.namespace
   const grant = access?.kind === 'ready' && access.page.items.find(item => item.name === namespace)
   const granted = !!grant && grant.transcripts && resultAccess !== 'denied'
-  const inbox = granted && access.inbox === namespace
+  const inbox = grant ? inboxFor(access, grant.name, granted) : null
+  const selectedInbox = view !== 'Inbox' ? null : access ? inbox : openedInbox
+  if (selectedInbox !== openedInbox) setOpenedInbox(selectedInbox)
   const commits = granted && boundEnabled()
   const leave: LeaveGraph = (button, proceed) => {
     if (leaveGraph.current) leaveGraph.current(button, proceed)
@@ -226,7 +235,7 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           onClick={() => { void signOut() }}><Icon name="signOut" /><span>Sign out</span></button>}
       </div>
       {(!scope || !enabled) && <h1 tabIndex={-1} ref={heading}
-        className={view === 'Graphs' || view === 'Runs' ? 'focus-heading' : undefined}>
+        className={view === 'Graphs' || view === 'Runs' || selectedInbox === 'personal' ? 'focus-heading' : undefined}>
         {scope ? 'Run history' : view ?? 'Your session'}
       </h1>}
       {scope && !enabled && <code className="run-id" title={scope.run}>{shortId(scope.run)}</code>}
@@ -253,7 +262,13 @@ export default function RunPage({ scope, generation, navigation, navigate }: Pro
           if (marker !== csrfToken()) expire()
           else navigate(() => navigation.backToList())
         }}><Icon name="back" />Back to runs</button>} />}
-      {browser?.view === 'Inbox' && <Inbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
+      {browser && selectedInbox === 'team' && <Inbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
+      {browser && selectedInbox === 'personal' && <PersonalInbox key={browser.namespace} namespace={browser.namespace} marker={marker}
+        expire={expire} close={exitBrowser} checking={!access} visit={run => navigate(() => navigation.fromSession(browser.namespace, run))} />}
+      {view === 'Inbox' && !selectedInbox && (!access ? <p role="status">Checking Inbox…</p> : <div role="alert">
+        <p>{access.kind === 'ready' ? 'Inbox is unavailable in this namespace.' : 'Could not check Inbox access.'}</p>
+        <button type="button" onClick={refresh}>Refresh access</button>
+      </div>)}
       {browser?.view === 'Commit reviews' && <BoundInbox namespace={browser.namespace} marker={marker} expire={expire} close={exitBrowser} />}
       {browser?.view === 'Runs' && <RunList key={generation} namespace={browser.namespace} marker={marker}
         personal={authMode === 'local'} save={position => navigation.saveList(position)}

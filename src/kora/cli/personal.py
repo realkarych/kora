@@ -482,6 +482,7 @@ async def _start(
             "LANG",
             "KORA_WORKTREES_DIR",
             "KORA_PERSONAL_JUDGE",
+            "KORA_PERSONAL_PUBLISHERS",
             "KORA_JUDGE_CONFIG",
             *VARIABLES.values(),
         )

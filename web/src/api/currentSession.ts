@@ -6,8 +6,16 @@ import {
 import { RunEventsFailure } from './runEventsBody'
 
 export type SessionResult =
-  | { kind: 'ready'; page: CurrentSessionPage; inbox: string | null; continued: boolean; requestId: string | null }
+  | { kind: 'ready'; page: CurrentSessionPage; inbox: string | null; personalInbox: string | null
+    continued: boolean; requestId: string | null }
   | ReadFailure
+
+export type InboxKind = 'team' | 'personal' | null
+
+export function inboxFor(access: Extract<SessionResult, { kind: 'ready' }>, namespace: string, transcripts: boolean): InboxKind {
+  if (access.inbox === namespace) return transcripts ? 'team' : null
+  return access.personalInbox === namespace ? 'personal' : null
+}
 
 export function readAuthMode(): 'local' | 'oidc' {
   return document.querySelector('meta[name="kora-auth-mode"]')?.getAttribute('content') === 'oidc'
@@ -41,6 +49,7 @@ export async function sessionPage(position: string | null, signal: AbortSignal, 
   const exchange: Exchange = { requestId: null, errorText: null, session: { ...session, signal } }
   try {
     let inbox: string | null = null
+    let personalInbox: string | null = null
     const result = await readCurrentSession({
       baseUrl: origin, query: { limit: 100, cursor: position ?? undefined },
       headers: { Accept: 'application/json' },
@@ -56,6 +65,7 @@ export async function sessionPage(position: string | null, signal: AbortSignal, 
         return readResponse(async () => {
           const wire = await window.fetch(request)
           inbox = wire.headers.get('X-Kora-Inbox')
+          personalInbox = wire.headers.get('X-Kora-Personal-Inbox')
           return wire
         }, budget.check, exchange)
       },
@@ -71,7 +81,7 @@ export async function sessionPage(position: string | null, signal: AbortSignal, 
     if (result.error !== undefined) throw new RunEventsFailure('json')
     if (!validSession(result.data)) throw new RunEventsFailure('schema')
     budget.check()
-    return { kind: 'ready', page: result.data, inbox, continued: position !== null, requestId: exchange.requestId }
+    return { kind: 'ready', page: result.data, inbox, personalInbox, continued: position !== null, requestId: exchange.requestId }
   } catch (error) {
     try {
       budget.check()

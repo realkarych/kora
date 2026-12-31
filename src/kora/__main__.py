@@ -1967,6 +1967,37 @@ def compose_application(
         )
 
     @app.command(
+        name="personal-inbox",
+        help="List publication notifications or mark one read with ack ITEM.",
+    )
+    def personal_inbox(
+        operation: Annotated[
+            str | None, typer.Argument(help="Use ack to mark an item read.")
+        ] = None,
+        item: Annotated[
+            str | None, typer.Argument(help="Personal Inbox item ID.")
+        ] = None,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        status: str = typer.Option("all", "--status"),
+        limit: int = typer.Option(50, "--limit"),
+        cursor: str | None = typer.Option(None, "--cursor"),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.inbox import personal_inbox_command
+
+        personal_inbox_command(
+            environment,
+            diagnostics,
+            namespace,
+            operation,
+            item,
+            status,
+            limit,
+            cursor,
+            as_json,
+        )
+
+    @app.command(
         name="inbox",
         help="List pending questions or inspect a result." + INBOX_HELP,
     )

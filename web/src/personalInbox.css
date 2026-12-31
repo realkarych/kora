@@ -1,0 +1,43 @@
+.personal-inbox { max-width: 64rem; margin: 20px auto 0; }
+.personal-toolbar, .personal-toolbar label, .personal-heading, .personal-outcomes, .personal-actions,
+.personal-inbox button, .personal-inbox a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.personal-toolbar, .personal-heading, .personal-outcomes, .personal-actions { flex-wrap: wrap; }
+.personal-toolbar { margin-bottom: 16px; }
+.personal-toolbar h2 { margin-right: auto; font-size: 26px; line-height: 34px; }
+.personal-toolbar label { font-weight: 700; }
+.personal-toolbar select {
+  height: max(44px, 2em);
+  padding-inline: 8px;
+  color: var(--text);
+  background: var(--canvas);
+  border: 1px solid var(--line-gray);
+  border-radius: 6px;
+  font: 14px/20px var(--font-sans);
+}
+.personal-inbox button, .personal-inbox a { min-height: 44px; gap: 6px; }
+.personal-inbox a { color: var(--accent); text-underline-offset: 3px; max-width: 100%; }
+.personal-inbox [role="alert"] { color: var(--danger); margin-bottom: 16px; }
+.personal-inbox li { border-top: 1px solid var(--line); padding-block: 16px; }
+.personal-heading { justify-content: space-between; }
+.personal-heading time, .personal-detail { color: var(--muted); font-size: 13px; }
+.personal-inbox h3 { width: fit-content; margin: 8px 0 4px; font-size: 17px; line-height: 24px; }
+.personal-inbox p { max-width: 75ch; white-space: pre-wrap; }
+.personal-outcomes, .personal-actions { margin-top: 12px; }
+.personal-detail { margin-top: 6px; }
+.personal-inbox .run-state {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--state-bg, var(--selected));
+  font-size: 13px;
+}
+.personal-heading .run-state { font-weight: 700; }
+.personal-actions a { margin-left: 8px; }
+@media (max-width: 600px) {
+  .personal-toolbar h2 { flex-basis: 100%; }
+  .personal-toolbar { justify-content: space-between; }
+  .personal-actions a { margin-left: 0; }
+}

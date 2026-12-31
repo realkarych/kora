@@ -91,11 +91,11 @@ def test_log_filtering_does_not_change_durable_events(
 
     assert [result.code for result in results.values()] == [0, 0]
     assert [result.stdout for result in results.values()] == [
-        b"runtime_foundations_0048\n",
-        b"runtime_foundations_0048\n",
+        b"personal_publication_0049\n",
+        b"personal_publication_0049\n",
     ]
     assert snapshots["ERROR"] == snapshots["DEBUG"]
-    assert snapshots["ERROR"]["version"] == [("runtime_foundations_0048",)]
+    assert snapshots["ERROR"]["version"] == [("personal_publication_0049",)]
     assert len(records(results["ERROR"])) < len(records(results["DEBUG"]))
     debug_events = [str(record["event"]) for record in records(results["DEBUG"])]
     assert debug_events.index("db.migration.started") < debug_events.index(

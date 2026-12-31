@@ -1,4 +1,13 @@
-from sqlalchemy import Connection, Table, bindparam, text
+from sqlalchemy import (
+    CheckConstraint,
+    Connection,
+    ForeignKeyConstraint,
+    PrimaryKeyConstraint,
+    Table,
+    UniqueConstraint,
+    bindparam,
+    text,
+)
 from sqlalchemy.dialects.postgresql import dialect as postgres_dialect
 from sqlalchemy.dialects.sqlite import dialect as sqlite_dialect
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -14,6 +23,7 @@ from kora.db.first_claim_basis import (
     claim_basis_revision,
     first_claim_basis_available,
 )
+from kora.db.personal_publication_v1 import TABLES as PERSONAL_TABLES
 from kora.db.tables import metadata
 from kora.db.team_authorization_v1 import TABLES, TEAM_OWNER_INDEX
 from kora.db.types import POSTGRESQL, SQLITE
@@ -671,4 +681,77 @@ def run_revisions_available(connection: Connection, *, previous: bool = False) -
         count = 0 if previous else 1
         return connection.execute(_REVISION_SQLITE).one() == (count, count, 0)
     absent, exact = connection.execute(_REVISION_POSTGRES).one()
+    return (absent if previous else exact) is True
+
+
+_PERSONAL_TABLES = tuple(metadata.tables[name] for name, _ in PERSONAL_TABLES)
+_PERSONAL_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=tuple(
+            (
+                table.name,
+                str(CreateTable(table).compile(dialect=sqlite_dialect())).strip(),
+            )
+            for table in _PERSONAL_TABLES
+        ),
+    )
+)
+
+
+def _personal_constraints() -> tuple[str, ...]:
+    checks: list[str] = []
+    for table in _PERSONAL_TABLES:
+        for constraint in table.constraints:
+            name = postgres_dialect().identifier_preparer.format_constraint(constraint)
+            if isinstance(constraint, CheckConstraint):
+                expression = str(constraint.sqltext)
+                if " IN " in expression:
+                    column, values = expression.removeprefix("CAST(").split(
+                        " AS TEXT) IN "
+                    )
+                    items = ", ".join(
+                        f"{item}::text" for item in values[1:-1].split(", ")
+                    )
+                    expression = f"{column}::text = ANY (ARRAY[{items}])"
+                definition = f"CHECK ({expression})"
+            else:
+                if not isinstance(
+                    constraint,
+                    (ForeignKeyConstraint, PrimaryKeyConstraint, UniqueConstraint),
+                ):
+                    raise ValueError("Invalid publication constraint.")
+                columns = ", ".join(constraint.columns.keys())
+                if isinstance(constraint, ForeignKeyConstraint):
+                    table_name = constraint.referred_table.name
+                    definition = f"FOREIGN KEY ({columns}) REFERENCES {table_name}(id)"
+                elif isinstance(constraint, PrimaryKeyConstraint):
+                    definition = f"PRIMARY KEY ({columns})"
+                else:
+                    definition = f"UNIQUE ({columns})"
+            checks.append(f"{name}:{definition}")
+    return tuple(sorted(checks))
+
+
+_PERSONAL_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam(
+        "names", expanding=True, value=tuple(table.name for table in _PERSONAL_TABLES)
+    ),
+    owner_index="",
+    objects=4,
+    indexes=6,
+    special=0,
+    columns=_columns(_PERSONAL_TABLES),
+    constraints=_personal_constraints(),
+)
+
+
+def personal_publication_available(
+    connection: Connection, *, previous: bool = False
+) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else len(_PERSONAL_TABLES)
+        return connection.execute(_PERSONAL_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_PERSONAL_POSTGRES).one()
     return (absent if previous else exact) is True

@@ -124,6 +124,11 @@ class ReportStep(CommandStep):
 class ChangeCommandStep(GateStep, ReportStep):
     """A change check usable as a gate or a trusted verification report."""
 
+    @property
+    def result(self) -> Port:
+        """Bind the trusted command verification report to a publisher."""
+        static_only()
+
 
 class SelectorStep(CommandStep):
     """The selector command that chooses between benchmarked Git candidates."""

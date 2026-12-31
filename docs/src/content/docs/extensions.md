@@ -49,7 +49,7 @@ Operators can also call `POST /api/v1/namespaces/default/runs/{run}/signal` with
 
 The evaluator returns `outcome` equal to `pass` for 42 and `fail` otherwise. It can also report `incomplete` or `error`. These are output data. The example publishes the verdict for every outcome.
 
-`node.publish` uses an offline publisher. Try `github:reports`, `gitlab:reports`, `confluence:reports` or `telegram:reports` as the destination and repeat deployment and installation. Telegram reports `created`. The others verify simulated readback and report `reconciled`. The receipt has `dry_run=true`. No external request is sent. Copy the returned `intent_digest` into the lookup command. Remove local bindings only after all runs using them finish.
+`node.publish` defaults to `mode="dry_run"`. Try `github:reports`, `github_issue:reports`, `gitlab:reports`, `confluence:reports` or `telegram:reports` as the destination and repeat deployment and installation. Telegram reports `created`. The others verify simulated readback and report `reconciled`. The receipt has `dry_run=true`. No external request is sent. Copy the returned `intent_digest` into the lookup command. Remove local bindings only after all runs using them finish.
 
 ```sh
 kora actions "$run_id" --lookup "$intent_digest" --receipt
@@ -58,3 +58,42 @@ for node in read write append check; do
   kora extensions remove "$version" "$node"
 done
 ```
+
+## Publish a live result in Personal mode
+
+Set `KORA_PERSONAL_PUBLISHERS` on the service to the path of a private JSON file you own. Create it outside the workspace with permissions `0600`. Replace the example values with your repository, its numeric ID, the publishing account ID and a fine-grained token. Keep the token out of the graph and agent inputs. Restart the service after changing bindings.
+
+```json
+{
+  "targets": [
+    {
+      "target": {
+        "name": "github_issue:tracker",
+        "kind": "github_issue",
+        "repo": "team/widgets",
+        "repository_id": "32",
+        "account_id": "45",
+        "allowed_labels": ["bug"],
+        "notify_mentions": ["alice"],
+        "require_approval": false,
+        "personal_direct": true
+      },
+      "secret": "<fine-grained GitHub token>"
+    }
+  ]
+}
+```
+
+For an issue, pass a structured input named `data` containing `title`, `body` and a stable field such as `key`. Set `destination="github_issue:tracker"`, `mode="live"`, `dedup_key="inputs.data.key"`, `labels=["bug"]`, `notify_inbox=True` and `notify_mentions=["alice"]` on `node.publish`. GitHub must already have the label. You can configure up to 16 labels and eight logins per step. The service checks these against the target's lists.
+
+A static key also works. Across runs of this graph at the same destination, Kora verifies an existing GitHub item before reusing it. Choose `on_existing="skip"` or `"fail"` to change the default `"reuse"`. For a confirmed issue Kora posts mentions in a separate comment. A comment retry never creates another issue. `requested` records an attempt and `delivered` confirms the comment. GitHub controls delivery to each person.
+
+Copy the `pinb_` item ID to `item_id` before acknowledging the receipt. Continue with `--cursor` and the same filters if the response includes a `next_cursor`.
+
+```sh
+kora actions "$run_id" --json
+kora personal-inbox --status unread --limit 50 --json
+kora personal-inbox ack "$item_id" --json
+```
+
+A live `github` target requires a nonempty `change` from a VcsRef. If you supply a command check, it must pass on that exact patch. Kora opens a draft PR and never merges it. A live `telegram` target sends the input's `text` within the configured UTF-8 byte limit. Unconfigured destinations fail. GitLab and Confluence support preview only. Reading results and actions never repeats a publication.

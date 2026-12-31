@@ -1,7 +1,9 @@
 import json
+import re
 import threading
 from collections.abc import Callable, Mapping
-from typing import Annotated, Final, NoReturn, Protocol, cast, final
+from contextlib import AbstractAsyncContextManager
+from typing import TYPE_CHECKING, Annotated, Final, NoReturn, Protocol, cast, final
 
 from pydantic import PlainSerializer, PlainValidator, SerializationInfo, ValidationInfo
 from pydantic_core import PydanticCustomError
@@ -14,6 +16,9 @@ from kora.observability import (
     SecretRegistration,
 )
 from kora.observability.redaction import StreamMasker
+
+if TYPE_CHECKING:
+    import httpcore
 
 RENDERED: Final[str] = "SecretValue(<redacted>)"
 TRANSFER_SCOPE_KEY: Final[str] = "secret_scope"
@@ -161,6 +166,31 @@ class SecretValue:
 
     def usable_in(self, scope: SecretScope) -> bool:
         return self.belongs_to(scope) and not scope.released and bool(self._kora_secret)
+
+    def is_github_pat(self) -> bool:
+        return re.fullmatch(r"github_pat_[a-zA-Z0-9_]{82}", self.reveal()) is not None
+
+    def is_telegram_bot_token(self) -> bool:
+        return (
+            re.fullmatch(r"[1-9][0-9]{4,15}:[A-Za-z0-9_-]{32,64}", self.reveal())
+            is not None
+        )
+
+    def telegram_message(
+        self, pool: "httpcore.AsyncConnectionPool", origin: str, content: bytes
+    ) -> AbstractAsyncContextManager["httpcore.Response"]:
+        if not self.is_telegram_bot_token() or (
+            origin != "https://api.telegram.org"
+            and not re.fullmatch(r"https://127[.]0[.]0[.]1:[0-9]{1,5}", origin)
+        ):
+            raise SecretRevealRefused()
+        return pool.stream(
+            "POST",
+            origin,
+            extensions={"target": f"/bot{self.reveal()}/sendMessage".encode("ascii")},
+            headers={"Content-Type": "application/json", "Accept-Encoding": "identity"},
+            content=content,
+        )
 
     def reveal(self) -> str:
         if self._scope.released:

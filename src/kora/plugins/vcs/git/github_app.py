@@ -47,6 +47,7 @@ from kora.protocols.secret_value import (
     ScopeAdmission,
     SecretRevealRefused,
     SecretScope,
+    SecretValue,
 )
 from kora.protocols.secrets import SecretsProvider
 from kora.protocols.vcs import (
@@ -110,7 +111,9 @@ def refused(reason: str) -> NoReturn:
     ) from None
 
 
-def assertion(value: str, client_id: str, now: datetime) -> str:
+def assertion(value: str | SecretValue, client_id: str, now: datetime) -> str:
+    if isinstance(value, SecretValue):
+        value = value.reveal()
     if not value.isascii() or not fits_utf8(value, MAX_TRANSFER_BYTES):
         refused("signing_key_invalid")
     try:

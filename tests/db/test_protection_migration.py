@@ -14,6 +14,7 @@ from kora.db.connection import (
 from kora.db.graph_defaults import clear_graph_default
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.protection import (
     GRAPH_PROTECTION,
     LATEST_PROTECTION,
@@ -22,7 +23,6 @@ from kora.db.protection import (
 )
 from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_list_v1 import RUN_LIST_REVISION
-from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.tables import (
     graph_default,
     graph_protection,
@@ -70,7 +70,7 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
     try:
         with pytest.raises(
             RuntimeError,
-            match="^restore a compatible backup to downgrade run revisions$",
+            match="^restore a compatible backup to downgrade personal publication$",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
@@ -89,8 +89,8 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         RUN_LIST_REVISION,
-        RUNTIME_FOUNDATIONS_REVISION,
-        8,
+        PERSONAL_PUBLICATION_REVISION,
+        9,
     )
     assert repeat.steps == 0
     assert ready
@@ -258,8 +258,8 @@ async def test_evaluation_upgrade_preserves_guard_and_refuses_index_loss(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         PROTECTION_REVISION,
-        RUNTIME_FOUNDATIONS_REVISION,
-        7,
+        PERSONAL_PUBLICATION_REVISION,
+        8,
     )
     assert current == expected
     assert ready

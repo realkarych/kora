@@ -7,6 +7,7 @@ import { experimentChecks } from './experiments.ts'
 import { candidateChecks } from './candidates.ts'
 import { checkPhase } from './check-phase.ts'
 import { boundInboxChecks } from './bound-inbox.ts'
+import { personalInboxChecks } from './personal-inbox.ts'
 import { runInspectionChecks } from './run-inspection.ts'
 import { journey, runListChecks } from './run-list.ts'
 import { webRoot } from './build.ts'
@@ -732,6 +733,7 @@ export async function graphLaunchChecks(output: string) {
   await runListChecks(output)
   await runInspectionChecks(output)
   await boundInboxChecks(output)
+  await personalInboxChecks(output)
   const item = {
     version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,
     deadline: new Date(Date.now() + 42 * 60000).toISOString().replace('Z', '000Z'), id: '01JCE8H63M86YBS2P0NN4R3JDQ',

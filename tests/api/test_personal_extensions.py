@@ -266,7 +266,9 @@ async def test_personal_signal_lifecycle(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["github", "gitlab", "confluence", "telegram"])
+@pytest.mark.parametrize(
+    "provider", ["github", "github_issue", "gitlab", "confluence", "telegram"]
+)
 async def test_offline_receipt(
     database: Database,
     storage_dir: Path,

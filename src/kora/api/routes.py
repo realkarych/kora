@@ -71,6 +71,10 @@ class RouteName(StrEnum):
     RUN_ARTIFACTS = "/api/v1/namespaces/{ns}/runs/{run}/artifacts"
     ARTIFACT_DETAIL = "/api/v1/namespaces/{ns}/artifacts/{art}"
     ARTIFACT_LINEAGE = "/api/v1/namespaces/{ns}/artifacts/{art}/lineage"
+    PERSONAL_INBOX = "/api/v1/namespaces/{ns}/personal-inbox"
+    PERSONAL_INBOX_ACK = "/api/v1/namespaces/{ns}/personal-inbox/{item}/ack"
+    CONSOLE_PERSONAL_INBOX = "/console" + PERSONAL_INBOX
+    CONSOLE_PERSONAL_INBOX_ACK = "/console" + PERSONAL_INBOX_ACK
     INBOX = "/api/v1/namespaces/{ns}/inbox"
     REVIEW = "/api/v1/namespaces/{ns}/inbox/{item}"
     ANSWER = "/api/v1/namespaces/{ns}/inbox/{item}/respond"
@@ -158,6 +162,8 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_BOUND_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_BOUND_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_BOUND_ANSWER: frozenset({"POST"}),
+    RouteName.CONSOLE_PERSONAL_INBOX: frozenset({"GET"}),
+    RouteName.CONSOLE_PERSONAL_INBOX_ACK: frozenset({"POST"}),
     RouteName.CONSOLE_INBOX: frozenset({"GET"}),
     RouteName.CONSOLE_REVIEW: frozenset({"GET"}),
     RouteName.CONSOLE_ANSWER: frozenset({"POST"}),
@@ -216,6 +222,8 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RUN_ARTIFACTS: frozenset({"GET"}),
     RouteName.ARTIFACT_DETAIL: frozenset({"GET"}),
     RouteName.ARTIFACT_LINEAGE: frozenset({"GET"}),
+    RouteName.PERSONAL_INBOX: frozenset({"GET"}),
+    RouteName.PERSONAL_INBOX_ACK: frozenset({"POST"}),
     RouteName.INBOX: frozenset({"GET"}),
     RouteName.REVIEW: frozenset({"GET"}),
     RouteName.ANSWER: frozenset({"POST"}),
@@ -278,6 +286,8 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_ARTIFACTS,
         RouteName.ARTIFACT_DETAIL,
         RouteName.ARTIFACT_LINEAGE,
+        RouteName.PERSONAL_INBOX,
+        RouteName.PERSONAL_INBOX_ACK,
         RouteName.INBOX,
         RouteName.REVIEW,
         RouteName.ANSWER,

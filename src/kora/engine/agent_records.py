@@ -76,7 +76,12 @@ from kora.engine.run_input_values import RunInputValueRejected, decode_run_input
 from kora.ir.agent_chain import AgentChain, agent_chain
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
-from kora.ir.agent_workspace import MAX_PERSONAL_TURNS, commit_id, pinned_workspace
+from kora.ir.agent_workspace import (
+    MAX_PERSONAL_TURNS,
+    commit_id,
+    pinned_workspace,
+    trusted_command,
+)
 from kora.ir.checked_review import KINDS, checked_review
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.document import GraphDocument
@@ -2058,7 +2063,12 @@ async def _dag_records(
                     topics = _report_topics(_object(sources[ref.node_path].config))
         workspace = pinned_workspace(config)
         patch_sha256 = None
-        if declaration.config.workspace.from_ref == "inputs.change":
+        change_ref = None
+        if (
+            declaration.inputs is not MISSING
+            and "change" in declaration.inputs
+            and declaration.inputs["change"].type == "VcsRef"
+        ):
             change_input = next((ref for ref in refs if ref.name == "change"), None)
             if change_input is None:
                 raise AgentRecordsRefused()
@@ -2066,6 +2076,12 @@ async def _dag_records(
             if change is None or change.version_id != change_input.version_id:
                 raise AgentRecordsRefused()
             patch_sha256 = _digest(change.validation_result.get("patch_sha256"))
+            change_workspace = pinned_workspace(
+                sources[change_input.node_path].config or {}
+            )
+            if change_workspace is None:
+                raise AgentRecordsRefused()
+            change_ref = change_workspace.rev
         resolved = None
         if workspace is not None:
             resolved = await read_revision(
@@ -2084,6 +2100,12 @@ async def _dag_records(
             topics=topics,
             resolved_rev=resolved,
             patch_sha256=patch_sha256,
+            change_ref=change_ref,
+            verification_inputs=tuple(
+                ref.name
+                for ref in refs
+                if trusted_command(sources[ref.node_path].config or {})
+            ),
         )
         sources[name] = source
         if name == active:

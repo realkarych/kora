@@ -2,7 +2,7 @@ import { personalId } from './identifiers'
 import Icon from './Icon'
 import AccessTokens from './AccessTokens'
 import { Fragment, useLayoutEffect, useRef, useState } from 'react'
-import type { SessionResult } from './api/currentSession'
+import { inboxFor, type SessionResult } from './api/currentSession'
 import { localMessages } from './historyFailure'
 import { HistoryTime } from './EventInspector'
 import { boundEnabled } from './api/boundInbox'
@@ -175,7 +175,7 @@ export default function SessionPanel({ access, dialog, team, marker, expire, clo
                     onClick={() => { browse(item.name, 'Graphs') }}><Icon name="graphs" />Graphs</button>
                   <button type="button" className="browse-graphs" aria-describedby={`grant-${String(index)}`}
                     onClick={() => { browse(item.name, 'Runs') }}><Icon name="runs" />Runs</button>
-                  {item.transcripts && item.name === access.inbox && <button type="button" className="browse-graphs"
+                  {inboxFor(access, item.name, item.transcripts) && <button type="button" className="browse-graphs"
                     aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Inbox') }}><Icon name="inbox" />Inbox</button>}
                   {commits && item.transcripts && <button type="button" className="browse-graphs"
                     aria-describedby={`grant-${String(index)}`} onClick={() => { browse(item.name, 'Commit reviews') }}><Icon name="commit" />Commit reviews</button>}

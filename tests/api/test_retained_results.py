@@ -16,7 +16,7 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.evaluations_v1 import EVALUATIONS_REVISION
 from kora.db.migrations import upgrade_database
-from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.tables import artifact_version, run
 from kora.ir.cost import timestamp_wire
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
@@ -229,8 +229,8 @@ async def test_migrated_saved_result_expires_after_restart_without_rewriting_evi
 
     assert (upgrade.from_revision, upgrade.to_revision, upgrade.steps) == (
         EVALUATIONS_REVISION,
-        RUNTIME_FOUNDATIONS_REVISION,
-        6,
+        PERSONAL_PUBLICATION_REVISION,
+        7,
     )
     assert original.status_code == preview.status_code == 200
     assert original.json()["output"] == preview.json()["preview"] == case.result.summary

@@ -11,6 +11,7 @@ from kora.client.run_filters import EXPECTED, invalid_filter
 from kora.client.run_patches import PatchArguments, patch_issue
 from kora.client.transport import (
     IDEMPOTENCY_KEY,
+    AcknowledgedPersonalInbox,
     AdminResult,
     BoundInboxPageResult,
     BoundInboxReceiptResult,
@@ -29,6 +30,7 @@ from kora.client.transport import (
     ListedActions,
     ListedArtifactLineage,
     ListedArtifacts,
+    ListedPersonalInbox,
     ListedRunEvents,
     ListedRuns,
     PrunedWorktrees,
@@ -62,6 +64,7 @@ from kora.models.eval_compare import INVALID_REQUEST, EvalCompareRequest
 from kora.models.evaluations import EvaluationCommand, PlanId
 from kora.models.experiments import ExperimentCommand
 from kora.models.launchable_graphs import GraphName, VersionId
+from kora.models.personal_inbox import ItemId, PersonalInboxQuery
 from kora.models.run_cancellation import (
     CancellationCursor,
     CancellationReason,
@@ -179,6 +182,12 @@ RESULT_HINT = 'Read events with kora_runs using mode="events", namespace and run
 TRIGGER_OPTIONS = frozenset(
     {"graph_version", "idempotency_key", "allow_unenforced_secrets", "params"}
 )
+
+
+class PersonalInboxArguments(PersonalInboxQuery):
+    namespace: StrictStr
+    mode: Literal["list", "ack"] = "list"
+    item: ItemId | None = None
 
 
 class InboxArguments(WireRecord):
@@ -564,6 +573,12 @@ class OperatingTools:
                     input_schema=WebhookCommand.model_json_schema(),
                 ),
                 types.Tool(
+                    name="kora_personal_inbox",
+                    description="List Personal publication notifications. "
+                    "Use mode=ack and item to mark one read.",
+                    input_schema=PersonalInboxArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name="kora_inbox",
                     description="List questions. Pass item to inspect evidence and "
                     "revision, or cursor for the next page. "
@@ -648,6 +663,7 @@ class OperatingTools:
             SESSION_TOOL: self._session,
             SCHEDULE_TOOL: self._schedule,
             WEBHOOK_TOOL: self._webhook,
+            "kora_personal_inbox": self._personal_inbox,
             BOUND_INBOX_TOOL: self._bound_inbox,
             BOUND_RESPOND_TOOL: self._bound_respond,
             EXPERIMENT_ACTION_TOOL: self._experiment_action,
@@ -773,6 +789,31 @@ class OperatingTools:
                 self.client.inbox(reply.namespace, reply.item, answer=answer),
             )
         raise ValueError("Unknown inbox tool.")
+
+    async def _personal_inbox(
+        self, arguments: dict[str, object]
+    ) -> types.CallToolResult:
+        try:
+            page = PersonalInboxArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Pass namespace and list filters or mode=ack with item.")
+        if page.mode == "ack":
+            if page.item is None or page.model_fields_set.intersection(
+                {"status", "cursor", "limit"}
+            ):
+                return usage_error("Pass item without list filters to acknowledge.")
+            return await self.invoke(
+                "kora_personal_inbox",
+                self.client.ack_personal_inbox(page.namespace, page.item),
+            )
+        if page.item is not None:
+            return usage_error("Use mode=ack to acknowledge one item.")
+        return await self.invoke(
+            "kora_personal_inbox",
+            self.client.list_personal_inbox(
+                page.namespace, status=page.status, limit=page.limit, cursor=page.cursor
+            ),
+        )
 
     async def _bound_inbox(self, arguments: dict[str, object]) -> types.CallToolResult:
         try:
@@ -1241,6 +1282,8 @@ class OperatingTools:
             | ReviewResult
             | ComparedEvals
             | InboxResult
+            | ListedPersonalInbox
+            | AcknowledgedPersonalInbox
             | BoundInboxPageResult
             | BoundInboxReviewResult
             | BoundInboxReceiptResult

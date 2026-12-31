@@ -470,6 +470,7 @@ async def test_one_checked_publication(
         assert stand.writes() == (0, 0, 1, 0)
         assert stand.remote.pages[0].marker == stand.intent.digest()
     else:
+        assert isinstance(target, TelegramTarget)
         assert stand.writes() == (0, 0, 0, 1)
         assert stand.remote.messages == [(target.chat_id, CONTENT)]
 

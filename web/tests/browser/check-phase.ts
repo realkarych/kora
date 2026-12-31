@@ -6,7 +6,7 @@ type Phase = 'build' | 'production-smoke' | 'development-smoke' | 'run-result' |
 const sources = new Set([
   'artifacts', 'attempt-trace', 'auth-mode', 'bound-inbox', 'build', 'candidates', 'checked-review',
   'evaluations', 'experiments', 'failure', 'graph-launch', 'inbox-focus', 'limits',
-  'live-run', 'navigation-response', 'negative', 'network', 'ownership', 'ownership-checks', 'page', 'proxy',
+  'live-run', 'navigation-response', 'negative', 'network', 'ownership', 'ownership-checks', 'page', 'personal-inbox', 'proxy',
   'resources', 'run', 'run-artifacts', 'run-cost', 'run-events-api', 'run-history',
   'run-inspection', 'run-list', 'run-patches', 'run-result', 'run-steps', 'run-topology', 'runner-checks',
   'runner-mode', 'server', 'session-run', 'smoke', 'team-bound-inbox', 'team-experiments',
