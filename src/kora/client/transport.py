@@ -499,6 +499,8 @@ class GraphListing:
 
 @dataclass(frozen=True, slots=True)
 class GraphState:
+    """Durable graph rotation or state snapshot."""
+
     document: JsonObject
 
 
@@ -1586,6 +1588,7 @@ class KoraClient:
     async def get_rotation(
         self, namespace: NamespaceName, graph: GraphName
     ) -> GraphState:
+        """Read a graph's current rotation cursor and next scheduled target."""
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 
@@ -1604,6 +1607,7 @@ class KoraClient:
     async def get_graph_state(
         self, namespace: NamespaceName, graph: GraphName
     ) -> GraphState:
+        """Read a graph's durable state entries across accepted runs."""
         if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
 

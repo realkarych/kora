@@ -335,6 +335,8 @@ async def test_worker_route_principal_separation(
         "/api/v1/namespaces/{ns}/launchable-graphs",
         "/api/v1/namespaces/{ns}/launchable-graphs/{graph}",
         "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/rotation",
+        "/api/v1/namespaces/{ns}/graphs/{graph}/state",
         "/api/v1/workers",
     }
 

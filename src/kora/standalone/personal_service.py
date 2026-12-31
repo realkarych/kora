@@ -219,6 +219,7 @@ class PersonalService:
             projects=self.repositories.projects,
         )
         self.stop_requested = asyncio.Event()
+        self._claim_wake = asyncio.Event()
         self.publishers = environment.get("KORA_PERSONAL_PUBLISHERS")
         self.bindings: dict[str, Binding] = {}
         self.publications = PersonalPublications(
@@ -266,6 +267,7 @@ class PersonalService:
             read_output=self.records.read_branch_output,
             closure_limits=(profile.limits.history, profile.limits.worker_bytes),
         )
+        self.scheduler.on_change = self._claim_wake.set
 
     def _check_capabilities(self, document: GraphDocument) -> DiagnosticCollection:
         findings = DiagnosticCollector()
@@ -408,6 +410,7 @@ class PersonalService:
 
     def stop(self) -> None:
         self.stop_requested.set()
+        self._claim_wake.set()
         self.scheduler.stop()
 
     async def recover(self) -> None:
@@ -511,7 +514,9 @@ class PersonalService:
                 personal_exit=self.recovery.observe,
             )
             await poll.recover_expiry(diagnostics)
-            dispatch = WorkerDispatch(registration, ids, self.stop_requested)
+            dispatch = WorkerDispatch(
+                registration, ids, self.stop_requested, wake=self._claim_wake
+            )
             await self.publications.recover()
             outbox_task = (
                 asyncio.create_task(self.publications.outbox.run(self.stop_requested))
@@ -524,6 +529,7 @@ class PersonalService:
                 )
             finally:
                 self.stop_requested.set()
+                self._claim_wake.set()
                 self.publications.outbox.wake.set()
                 if outbox_task is not None:
                     await outbox_task
@@ -559,6 +565,7 @@ class PersonalService:
                 credential.principal,
                 clock,
                 log,
+                on_complete=self.scheduler.wake,
             )
             private = create_application(
                 StaticTokenAuthenticator({}, database),

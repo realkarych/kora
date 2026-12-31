@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Literal
@@ -125,6 +126,8 @@ class PersonalClaims(WorkerClaimsRoute):
         principal: Principal,
         clock: Clock,
         log: ComponentLogger,
+        *,
+        on_complete: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(poll)
         if (
@@ -141,6 +144,7 @@ class PersonalClaims(WorkerClaimsRoute):
         self.principal = principal
         self.clock = clock
         self.log = log
+        self._on_complete = on_complete
 
     def refuse(self) -> Response:
         return error_response(
@@ -439,6 +443,8 @@ class PersonalClaims(WorkerClaimsRoute):
                 if self.execution.team is None and issue is not None:
                     log_artifact_issue(claim, issue)
                 self.channel.retire(claim)
+                if self._on_complete is not None:
+                    self._on_complete()
         except (
             AgentArtifactError,
             AgentExecutionRefused,

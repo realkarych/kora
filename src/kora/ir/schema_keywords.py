@@ -198,14 +198,17 @@ def keyword_value(
     return MISSING
 
 
+_META_VALIDATOR: Validator = Draft202012Validator(
+    Draft202012Validator.META_SCHEMA,
+    registry=Registry(),
+    format_checker=FormatChecker(formats=("regex",)),
+)
+
+
 class KeywordValidation:
     def __init__(self, fault: Fault) -> None:
         self.fault = fault
-        self.validator: Validator = Draft202012Validator(
-            Draft202012Validator.META_SCHEMA,
-            registry=Registry(),
-            format_checker=FormatChecker(formats=("regex",)),
-        )
+        self.validator: Validator = _META_VALIDATOR
 
     def check(self, schema: JsonObject, location: Location) -> None:
         for keyword, value in schema.items():

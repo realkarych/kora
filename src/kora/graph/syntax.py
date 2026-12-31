@@ -738,7 +738,8 @@ def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
                 "Use safe relative local files and enable MCP for required servers.",
                 next(iter(fields.values())).lineno,
             )
-        return {"workspace": {"repo": "local"}, **options}
+        present = {key: value for key, value in options.items() if value}
+        return {"workspace": {"repo": "local"}, **present}
     options["workspace"] = {
         "repo": options.pop("repo", None),
         "rev": options.pop("rev", None),

@@ -24,14 +24,14 @@ from kora.ir.json import JsonObject, JsonValue
 from kora.ir.transforms import InvalidTransform, transform
 from kora.models.graphs import OpaqueObject
 from kora.models.run_cancellation import CancelRunRequest
-from kora.models.runs import AcceptedRun, TriggerRequest
+from kora.models.runs import TriggerRequest
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_directory
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_mcp import tool, tools
 from tests.api.personal_wave2_support import Workflow
 from tests.api.test_infra_graphs_e2e import start_run
-from tests.api.test_personal_extensions import LocalService, until, worker
+from tests.api.test_personal_extensions import LocalService, worker
 from tests.api.test_personal_publication import submission
 from tests.cli.process import kora
 from tests.client.support import running_app
@@ -111,7 +111,7 @@ async def test_state_and_rotation(
         database, storage_dir / "unused", clock, api_capture.diagnostics
     )
     request = submission(storage_dir / "graph.py", CODE, "batch")
-    trigger = TriggerRequest(params=OpaqueObject({"items": [{"id": "a"}, {"id": "b"}]}))
+    params: JsonObject = {"items": [{"id": "a"}, {"id": "b"}]}
 
     async with (
         running_app(service.application(preparer)) as url,
@@ -119,10 +119,8 @@ async def test_state_and_rotation(
         KoraClient(url, issued.cli_credential) as client,
     ):
         await client.deploy("default", request)
-        start = (await client.trigger("default", "batch", trigger, "first")).response
-        assert isinstance(start, AcceptedRun)
-        await until(client, start.run_id, "run.succeeded")
-        output = (await client.get_run_result("default", start.run_id)).response.output
+        first = await start_run(client, "batch", "first", params)
+        output = (await client.get_run_result("default", first)).response.output
         rotation = await client.get_rotation("default", "batch")
         state = await client.get_graph_state("default", "batch")
         environment = {
@@ -140,12 +138,8 @@ async def test_state_and_rotation(
                 )
                 assert cli.code == 0
                 assert json.loads(cli.stdout) == mcp == expected.document
-        second = (await client.trigger("default", "batch", trigger, "next")).response
-        assert isinstance(second, AcceptedRun)
-        await until(client, second.run_id, "run.succeeded")
-        repeated = (
-            await client.get_run_result("default", second.run_id)
-        ).response.output
+        second = await start_run(client, "batch", "next", params)
+        repeated = (await client.get_run_result("default", second)).response.output
     async with database.read_snapshot() as reader:
         rows = (await reader.execute(select(fan_out_item.c.status))).all()
 

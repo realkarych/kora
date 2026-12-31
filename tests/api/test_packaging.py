@@ -1859,6 +1859,8 @@ async def test_installed_sqlite_api_deploys_and_replays_manual_trigger(
         RouteName.LAUNCHABLE_GRAPHS.value,
         RouteName.LAUNCHABLE_GRAPH.value,
         RouteName.GRAPH_TOPOLOGY.value,
+        RouteName.GRAPH_ROTATION.value,
+        RouteName.GRAPH_STATE.value,
         RouteName.RUN_EVENTS.value,
         RouteName.CURRENT_SESSION.value,
         RouteName.RUN_LIST.value,

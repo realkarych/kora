@@ -30,7 +30,7 @@ from kora.db.connection import (
     require_snapshot_time,
 )
 from kora.db.dependency_reads import BodyIteration
-from kora.db.graph_resource_owner_reads import MAX_OWNER_ROWS
+from kora.db.graph_resource_owner_reads import MAX_OWNER_ROWS, NativeOwnerRow
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import transport_limit
 from kora.db.identifiers import is_identifier
@@ -42,8 +42,10 @@ from kora.db.run_input_reads import (
 )
 from kora.db.tables import node_instance, wait
 from kora.db.types import DIGEST_LENGTH, IDENTIFIER_LENGTH, NAME_LENGTH, PATH_LENGTH
+from kora.engine.attempt_capacity import PreparedGraphCaps
 from kora.engine.dependency_rules import UNFINISHED
 from kora.engine.graph_execution_contract import (
+    CheckedExecutionContract,
     ExecutionContractReadLimits,
     execution_contract_read_reservation,
 )
@@ -84,10 +86,91 @@ class AdmissionCandidateUnavailable(AdmissionSnapshotRejected):
     pass
 
 
+_PreparedGraphKey = tuple[
+    str,
+    str,
+    str,
+    str,
+    tuple[bytes, bytes],
+    tuple[bytes, bytes, bytes],
+    bytes,
+    str,
+    str,
+    tuple[NativeOwnerRow, ...],
+    ExecutionContractReadLimits,
+    bool,
+    BodyIteration | None,
+]
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedGraphCacheEntry:
+    checked: CheckedExecutionContract
+    readiness: PreparedReadiness
+    caps: PreparedGraphCaps
+
+
+def _prepared_graph_key(
+    acquired: AcquiredGraphSnapshot,
+    limits: ExecutionContractReadLimits,
+    subgraphs: bool,
+    body: BodyIteration | None,
+) -> _PreparedGraphKey:
+    graph = acquired.graph
+    return (
+        graph.namespace_id,
+        graph.graph_id,
+        graph.id,
+        graph.encoding,
+        graph.payloads,
+        graph.digests,
+        acquired.physical.payload,
+        acquired.physical.encoding,
+        acquired.owners.version_id,
+        acquired.owners.rows,
+        limits,
+        subgraphs,
+        body,
+    )
+
+
+_MAX_CACHED_GRAPHS = 16
+
+
+class PreparedGraphCache:
+    __slots__ = ("_entries",)
+
+    def __init__(self) -> None:
+        self._entries: dict[_PreparedGraphKey, PreparedGraphCacheEntry] = {}
+
+    def get(
+        self,
+        acquired: AcquiredGraphSnapshot,
+        limits: ExecutionContractReadLimits,
+        subgraphs: bool,
+        body: BodyIteration | None,
+    ) -> PreparedGraphCacheEntry | None:
+        return self._entries.get(_prepared_graph_key(acquired, limits, subgraphs, body))
+
+    def put(
+        self,
+        acquired: AcquiredGraphSnapshot,
+        limits: ExecutionContractReadLimits,
+        subgraphs: bool,
+        body: BodyIteration | None,
+        entry: PreparedGraphCacheEntry,
+    ) -> None:
+        key = _prepared_graph_key(acquired, limits, subgraphs, body)
+        if key not in self._entries and len(self._entries) >= _MAX_CACHED_GRAPHS:
+            self._entries.pop(next(iter(self._entries)))
+        self._entries[key] = entry
+
+
 class AdmissionDependencies:
     def __init__(self) -> None:
         self._run: RunInputBinding | None = None
         self._predecessors: dict[str, tuple[str, ...]] = {}
+        self._graphs: PreparedGraphCache = PreparedGraphCache()
 
     def record(self, run: RunInputBinding, readiness: PreparedReadiness) -> None:
         self._run = run
@@ -96,6 +179,10 @@ class AdmissionDependencies:
             if len(readiness.nodes) <= MAX_EXPANDED_NODES
             else {}
         )
+
+    @property
+    def graph_cache(self) -> PreparedGraphCache:
+        return self._graphs
 
     async def blocked(
         self, connection: AsyncConnection, candidate: AdmissionCandidateBinding

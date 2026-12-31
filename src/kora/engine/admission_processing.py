@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 
 from kora.db.claim_sources import ClaimSourceBinding, ClaimSourceReadLimits
@@ -22,7 +22,7 @@ from kora.engine.admission_preparation import (
     PreparedAdmissionSnapshot,
     prepare_admission_snapshot,
 )
-from kora.engine.admission_snapshot import AdmissionDependencies
+from kora.engine.admission_snapshot import AdmissionDependencies, PreparedGraphCache
 from kora.engine.attempt_admission import (
     AttemptAdmissionFailed,
     AttemptAdmissionStale,
@@ -89,6 +89,9 @@ class AdmissionProcessor:
     runtime_limit: int | None
     interval: timedelta
     initial_root_only: bool = False
+    _personal_graphs: PreparedGraphCache = field(
+        default_factory=PreparedGraphCache, init=False, compare=False, repr=False
+    )
 
     @property
     def installed(self) -> bool:
@@ -212,6 +215,11 @@ class AdmissionProcessor:
                 body=body,
                 agent_only=self.initial_root_only and not self.installation.personal,
                 dependencies=dependencies,
+                graph_cache=(
+                    self._personal_graphs
+                    if self.installed and self.installation.personal
+                    else None
+                ),
             )
             published = await self._published_inputs(source, deadline)
             binding = ClaimSourceBinding(

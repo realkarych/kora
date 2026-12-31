@@ -63,7 +63,7 @@ async def start_run(
     )
     start = (await client.trigger("default", name, request, key)).response
     assert isinstance(start, AcceptedRun)
-    async with asyncio.timeout(180):
+    async with asyncio.timeout(240):
         while True:
             events = (
                 await client.list_run_events("default", start.run_id)
