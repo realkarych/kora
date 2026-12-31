@@ -259,14 +259,25 @@ async function checkHistoryCancellation() {
       const target = earlier ? latest + '&cursor=older' : latest
       const first = earlier ? { ...events(run, false), next_cursor: 'older' } : history
       const release = new AbortController()
-      await page.route(latest, route => route.fulfill({ json: first }), { times: 1 })
+      await page.route(latest, route => route.fulfill({ json: first }))
       await page.route(path + '/result', route => route.fulfill({ json: saved }))
       await page.route(endpoint, async route => {
         if (!release.signal.aborted) await once(release.signal, 'abort')
         await route.fulfill({ json: envelope })
       })
-      const [listing] = await Promise.all([page.waitForRequest(endpoint), page.goto(url)])
-      if (!earlier) await page.getByRole('table', { name: 'Feedback report' }).waitFor()
+      await page.clock.install({ time: 1000 })
+      await page.clock.pauseAt(5000)
+      const requested = page.waitForRequest(endpoint)
+      await page.goto(url)
+      await page.clock.runFor(10)
+      const listing = await requested
+      if (earlier) {
+        await Promise.all([page.waitForEvent('requestfinished', request => request.url() === latest),
+          page.clock.runFor(2500)])
+        await page.getByText('Refreshing…').waitFor({ state: 'hidden' })
+      } else {
+        await page.getByRole('table', { name: 'Feedback report' }).waitFor()
+      }
       await page.route(target, route => route.abort('connectionfailed'))
 
       try {

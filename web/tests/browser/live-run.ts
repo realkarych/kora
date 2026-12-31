@@ -173,7 +173,12 @@ export async function liveRunChecks() {
     const latest = events(saved.run_id, false)
     await page.route(path + '?limit=20', route => route.fulfill({ json: { ...latest, next_cursor: 'older' } }))
     await page.route(path + '?limit=20&cursor=older', route => route.abort('connectionfailed'))
-    await Promise.all([listed(), page.goto(origin + '/console/runs/default/' + saved.run_id)])
+    await page.clock.install({ time: 1000 })
+    await page.clock.pauseAt(5000)
+    const initial = listed()
+    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    await page.clock.runFor(10)
+    await initial
 
     await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
     await page.getByRole('button', { name: 'Retry page' }).waitFor()
