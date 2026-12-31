@@ -1,10 +1,12 @@
 import asyncio
+import sqlite3
 import threading
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from itertools import count
 from pathlib import Path
-from types import FrameType
+from types import CodeType, FrameType
 
 import pytest
 
@@ -21,6 +23,7 @@ from kora.conformance.storage_support import (
     single_part,
     stage_release,
     stage_spec,
+    write_single_part,
 )
 from kora.plugins.storage.files import RootAnchor
 from kora.plugins.storage.local import LocalStorageConfiguration
@@ -434,6 +437,33 @@ async def test_failed_observation_barrier_never_delivers_receipts(
     retry.assert_closed()
 
 
+@contextmanager
+def receipt_widths(method: CodeType) -> Generator[list[tuple[int, ...]]]:
+    widths: list[tuple[int, ...]] = []
+
+    def octets(value: object) -> int:
+        if isinstance(value, str):
+            return len(value.encode())
+        return len(value) if isinstance(value, bytes) else 0
+
+    def observe(frame: FrameType, event: str, value: object) -> None:
+        if (
+            event == "return"
+            and frame.f_code is Cursor.fetchone.__code__
+            and within(frame.f_back, (method,))
+        ):
+            row = row_values(value)
+            if row is not None:
+                widths.append(tuple(octets(field) for field in row))
+
+    previous = threading.getprofile()
+    threading.setprofile(observe)
+    try:
+        yield widths
+    finally:
+        threading.setprofile(previous)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change",
@@ -502,28 +532,10 @@ async def test_release_bounds_receipts_before_materializing_corrupt_metadata(
     finally:
         await initial.aclose()
     provider = InspectedStorage(config)
-    widths: list[tuple[int, ...]] = []
-
-    def octets(value: object) -> int:
-        if isinstance(value, str):
-            return len(value.encode())
-        return len(value) if isinstance(value, bytes) else 0
-
-    def observe(frame: FrameType, event: str, value: object) -> None:
-        if (
-            event == "return"
-            and frame.f_code is Cursor.fetchone.__code__
-            and within(frame.f_back, (LocalState.mutation_set.__code__,))
-        ):
-            row = row_values(value)
-            if row is not None:
-                widths.append(tuple(octets(field) for field in row))
-
-    previous = threading.getprofile()
-    threading.setprofile(observe)
     try:
-        with pytest.raises(KoraProtocolError, match="storage_integrity"):
-            await provider.release_stage(item.release, ctx)
+        with receipt_widths(LocalState.mutation_set.__code__) as widths:
+            with pytest.raises(KoraProtocolError, match="storage_integrity"):
+                await provider.release_stage(item.release, ctx)
         after = provider.resource_counts()
 
         assert len(widths) == min(before["receipts"], 23)
@@ -534,9 +546,178 @@ async def test_release_bounds_receipts_before_materializing_corrupt_metadata(
         assert after == before
         assert provider.epoch() == 0
     finally:
-        threading.setprofile(previous)
         await provider.aclose()
     initial.assert_closed()
+    provider.assert_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retained", "change"),
+    [
+        (False, "UPDATE receipts SET semantic=printf('%0257d', 0)"),
+        (False, "UPDATE receipts SET semantic=''"),
+        (False, "UPDATE receipts SET semantic=CAST(semantic AS BLOB)"),
+        (False, "UPDATE receipts SET semantic=CAST(x'ff' AS TEXT)"),
+        (False, "UPDATE receipts SET operation=printf('%016385d', 0)"),
+        (False, "UPDATE receipts SET operation=CAST(operation AS BLOB)"),
+        (False, "UPDATE receipts SET operation=CAST(x'ff' AS TEXT)"),
+        (False, "UPDATE receipts SET operation='{'"),
+        (False, "UPDATE receipts SET result=printf('%016385d', 0)"),
+        (False, "UPDATE receipts SET result=CAST(result AS BLOB)"),
+        (False, "UPDATE receipts SET result=CAST(x'ff' AS TEXT)"),
+        (False, "UPDATE receipts SET result=''"),
+        (False, "UPDATE receipts SET result='{'"),
+        (False, "UPDATE receipts SET details=printf('%016385d', 0)"),
+        (False, "UPDATE receipts SET details=CAST(details AS BLOB)"),
+        (False, "UPDATE receipts SET details=CAST(x'ff' AS TEXT)"),
+        (False, "UPDATE receipts SET details=''"),
+        (False, "UPDATE receipts SET details='{'"),
+        (True, "UPDATE receipts SET semantic='part-' || hex(zeroblob(32768))"),
+        (True, "UPDATE receipts SET semantic=''"),
+        (True, "UPDATE receipts SET semantic=CAST(semantic AS BLOB)"),
+        (True, "UPDATE receipts SET semantic=CAST(x'706172742dff' AS TEXT)"),
+        (True, "UPDATE receipts SET arguments=printf('%016385d', 0)"),
+        (True, "UPDATE receipts SET arguments=CAST(arguments AS BLOB)"),
+        (True, "UPDATE receipts SET arguments=CAST(x'ff' AS TEXT)"),
+        (True, "UPDATE receipts SET arguments=''"),
+        (True, "UPDATE receipts SET arguments='{'"),
+        (False, 23),
+        (False, 24),
+        (True, 23),
+        (True, 24),
+    ],
+)
+async def test_stage_reads_bound_receipts_before_cleanup_or_accounting(
+    tmp_path: Path, kora_capture: Capture, retained: bool, change: str | int
+) -> None:
+    root = tmp_path / "store"
+    config = local_configuration(root)
+    ctx = context_for(kora_capture)
+    initial = InspectedStorage(config)
+    try:
+        stage, _, _ = await write_single_part(
+            initial, "stage", b"data", ctx, begin_id="begin", part_id="part"
+        )
+        close = operation(initial.identity(), "retire", "retire_stage", stage)
+        count = 2 if retained else 3
+        with initial.control_state().transaction(write=True) as connection:
+            if isinstance(change, int):
+                connection.executemany(
+                    "INSERT INTO receipts (operation_id, owner_kind, owner_key, "
+                    "semantic, operation, arguments, result) "
+                    "SELECT ?1, owner_kind, owner_key, ?1, operation, arguments, "
+                    "result FROM receipts WHERE semantic='part-0'",
+                    ((f"part-{index + 1}",) for index in range(change - count)),
+                )
+                count = change
+            else:
+                connection.execute(change + " WHERE semantic='part-0'")
+    finally:
+        await initial.aclose()
+    provider = InspectedStorage(config)
+    state = provider.control_state()
+    method = (
+        LocalState.retained_stage_bytes if retained else LocalState.stage_observations
+    )
+
+    def account() -> int:
+        with state.transaction(synchronize=False) as connection:
+            return state.retained_stage_bytes(connection, stage)
+
+    try:
+        attempt = (
+            provider.io(account, control=True)
+            if retained
+            else provider.retire_stage(close, stage, ctx)
+        )
+        with receipt_widths(method.__code__) as widths:
+            with pytest.raises(KoraProtocolError, match="storage_integrity"):
+                await attempt
+        after = provider.resource_counts()
+
+        assert len(widths) == min(count, 23)
+        assert all(
+            key <= 256 and max(fields) <= MAX_STORAGE_METADATA
+            for key, *fields in widths
+        )
+        assert after["receipts"] == count
+        assert after["reserved_bytes"] == 8
+        assert (root / "stages" / "0" / "part-0").read_bytes() == b"data"
+        assert provider.epoch() == 0
+    finally:
+        await provider.aclose()
+    initial.assert_closed()
+    provider.assert_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read", [LocalState.stage_observations, LocalState.retained_stage_bytes]
+)
+async def test_stage_read_preserves_a_stricter_connection_limit(
+    tmp_path: Path,
+    kora_capture: Capture,
+    read: Callable[[LocalState, Connection, StageRef], object],
+) -> None:
+    provider = InspectedStorage(local_configuration(tmp_path / "store"))
+    ctx = context_for(kora_capture)
+    try:
+        stage, _, _ = await write_single_part(
+            provider, "stage", b"data", ctx, begin_id="begin", part_id="part"
+        )
+        state = provider.control_state()
+        with state.transaction(synchronize=False) as connection:
+            connection.set_length_limit(4096)
+
+            read(state, connection, stage)
+            permitted = connection.execute("SELECT length(zeroblob(4096))").fetchone()
+
+            assert permitted == (4096,)
+            with pytest.raises(sqlite3.DataError):
+                connection.execute("SELECT zeroblob(4097)")
+    finally:
+        await provider.aclose()
+    provider.assert_closed()
+
+
+@pytest.mark.asyncio
+async def test_pending_stage_read_preserves_nulls_and_allows_large_reservation_row(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    provider = InspectedStorage(local_configuration(tmp_path / "store"))
+    ctx = context_for(kora_capture)
+    try:
+        spec = stage_spec(provider.identity(), "stage", b"data")
+        begin = operation(provider.identity(), "begin", "begin_stage", spec)
+        stage = await provider.begin_stage(begin, spec, ctx)
+        arguments = StageWrite(version=1, stage=stage, spec=single_part(b"data"))
+        write = operation(provider.identity(), "write", "write_part", arguments)
+        state = provider.control_state()
+        with state.transaction(write=True) as connection:
+            state.register(
+                connection, write, arguments, "stage", stage.stage_id, "part-0"
+            )
+            connection.execute(
+                "UPDATE stages SET spec=printf('%-*s', ?, spec)",
+                (MAX_STORAGE_METADATA,),
+            )
+
+        with state.transaction(write=True) as connection:
+            _, pending = state.stage_observations(connection, stage)
+            retained = state.retained_stage_bytes(connection, stage)
+            state.reserve_stage(connection, stage, 2 * retained)
+        request = await acknowledge_stage(provider, stage, (begin, write), ctx)
+        released = await provider.release_stage(request, ctx)
+
+        assert pending[0] == "part-0"
+        assert pending[1].operation == write
+        assert pending[1].state == "pending"
+        assert pending[1].result is pending[2] is None
+        assert retained == 4
+        assert released.state == "released"
+    finally:
+        await provider.aclose()
     provider.assert_closed()
 
 
@@ -666,7 +847,8 @@ async def test_retire_observe_and_release_all_22_receipts_at_metadata_limits(
     ctx = context_for(kora_capture)
     try:
         stage, issued = await prepare_full_stage(provider, ctx)
-        with provider.control_state().transaction(write=True) as connection:
+        state = provider.control_state()
+        with state.transaction(write=True) as connection:
             sizes = connection.execute(
                 "UPDATE receipts SET operation=printf('%-*s', ?, operation), "
                 "result=printf('%-*s', ?, result) WHERE semantic='begin' "
@@ -674,14 +856,23 @@ async def test_retire_observe_and_release_all_22_receipts_at_metadata_limits(
                 "octet_length(result)",
                 (MAX_STORAGE_METADATA, MAX_STORAGE_METADATA),
             ).fetchone()
+            connection.execute(
+                "UPDATE receipts SET arguments=printf('%-*s', ?, arguments), "
+                "details=printf('%-*s', ?, details) WHERE semantic='part-0'",
+                (MAX_STORAGE_METADATA, MAX_STORAGE_METADATA),
+            )
 
         request = await acknowledge_stage(provider, stage, issued, ctx)
+        with state.transaction(synchronize=False) as connection:
+            retained = state.retained_stage_bytes(connection, stage)
         before = provider.resource_counts()
         released = await provider.release_stage(request, ctx)
         after = provider.resource_counts()
 
         assert sizes == (256, MAX_STORAGE_METADATA, MAX_STORAGE_METADATA)
         assert before["receipts"] == 22
+        assert retained == 18
+        assert not (tmp_path / "store" / "stages" / "0").exists()
         assert released.state == "released"
         assert after["receipts"] == after["stage_rows"] == 0
         assert provider.epoch() == 1

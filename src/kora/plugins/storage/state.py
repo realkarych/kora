@@ -90,6 +90,41 @@ def rows(cursor: sqlite3.Cursor) -> Iterator[tuple[object, ...]]:
         yield row
 
 
+def _receipt_bytes(value: object) -> bytes:
+    if not isinstance(value, bytes):
+        refuse("storage_integrity")
+    return value
+
+
+def _stage_receipts(
+    connection: sqlite3.Connection,
+    stage: StageRef,
+    key: Literal["semantic", "operation_id"],
+    *fields: Literal["operation", "arguments", "result", "details"],
+) -> tuple[tuple[object, ...], ...]:
+    columns: list[str] = []
+    for field in (key, *fields):
+        limit = "256" if field == key else "?1"
+        columns.append(
+            f"CASE WHEN typeof({field})='text' "
+            f"AND octet_length({field}) BETWEEN 1 AND {limit} "
+            f"THEN CAST({field} AS BLOB) WHEN {field} IS NULL THEN NULL ELSE 0 END"
+        )
+    query = " ".join(
+        (
+            "SELECT",
+            ", ".join(columns),
+            "FROM receipts WHERE owner_kind='stage' AND owner_key=?2",
+            f"ORDER BY {key} LIMIT ?3",
+        )
+    )
+    parameters = MAX_STORAGE_METADATA, stage.stage_id, MAX_STAGE_RECEIPTS + 1
+    records = tuple(rows(connection.execute(query, parameters)))
+    if len(records) > MAX_STAGE_RECEIPTS:
+        refuse("storage_integrity")
+    return records
+
+
 def free_slot(connection: sqlite3.Connection, query: str, count: int) -> int | None:
     occupied = {integer(row[0]) for row in rows(connection.execute(query))}
     return next((index for index in range(count) if index not in occupied), None)
@@ -567,45 +602,34 @@ class LocalState:
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> StageObservations:
         records: list[tuple[str, MutationObservation, PrivateFile | None]] = []
-        for row in rows(
-            connection.execute(
-                "SELECT semantic, operation, result, details FROM receipts WHERE "
-                "owner_kind='stage' AND owner_key=? ORDER BY semantic",
-                (stage.stage_id,),
-            )
+        for key, stored, result, details in _stage_receipts(
+            connection, stage, "semantic", "operation", "result", "details"
         ):
-            operation = StorageOperationRef.model_validate_json(text(row[1]))
+            operation = StorageOperationRef.model_validate_json(_receipt_bytes(stored))
             observation = (
                 unsettled_observation(operation, "pending")
-                if row[2] is None
-                else MutationObservation.model_validate_json(text(row[2]))
+                if result is None
+                else MutationObservation.model_validate_json(_receipt_bytes(result))
             )
-            records.append(
-                (
-                    text(row[0]),
-                    observation,
-                    None
-                    if row[3] is None
-                    else PrivateFile.model_validate_json(text(row[3])),
-                )
+            identity = (
+                None
+                if details is None
+                else PrivateFile.model_validate_json(_receipt_bytes(details))
             )
+            records.append((_receipt_bytes(key).decode(), observation, identity))
         return tuple(records)
 
     def retained_stage_bytes(
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> int:
         retained = 0
-        for row in rows(
-            connection.execute(
-                "SELECT semantic, arguments FROM receipts WHERE owner_kind='stage' "
-                "AND owner_key=? AND (semantic LIKE 'part-%' OR semantic='prefix')",
-                (stage.stage_id,),
-            )
-        ):
-            if text(row[0]) == "prefix":
-                retained += PrefixCapture.model_validate_json(text(row[1])).count
-            else:
-                retained += StageWrite.model_validate_json(text(row[1])).spec.size
+        for key, stored in _stage_receipts(connection, stage, "semantic", "arguments"):
+            semantic = _receipt_bytes(key).decode()
+            arguments = _receipt_bytes(stored).decode()
+            if semantic == "prefix":
+                retained += PrefixCapture.model_validate_json(arguments).count
+            elif semantic.lower().startswith("part-"):
+                retained += StageWrite.model_validate_json(arguments).spec.size
         return retained
 
     def reserve_stage(
@@ -678,30 +702,13 @@ class LocalState:
     ) -> StorageMutationSet:
         connection.set_length_limit(MAX_STORAGE_METADATA)
         receipts: list[MutationReceipt] = []
-        for key, stored, result in rows(
-            connection.execute(
-                "SELECT CASE WHEN typeof(operation_id)='text' "
-                "AND octet_length(operation_id) BETWEEN 1 AND 256 "
-                "THEN CAST(operation_id AS BLOB) END, "
-                "CASE WHEN typeof(operation)='text' "
-                "AND octet_length(operation) BETWEEN 1 AND ?1 "
-                "THEN CAST(operation AS BLOB) END, "
-                "CASE WHEN typeof(result)='text' "
-                "AND octet_length(result) BETWEEN 1 AND ?1 "
-                "THEN CAST(result AS BLOB) END FROM receipts "
-                "WHERE owner_kind='stage' AND owner_key=?2 "
-                "ORDER BY operation_id LIMIT ?3",
-                (MAX_STORAGE_METADATA, stage.stage_id, MAX_STAGE_RECEIPTS + 1),
-            )
+        for key, stored, result in _stage_receipts(
+            connection, stage, "operation_id", "operation", "result"
         ):
-            if (
-                len(receipts) == MAX_STAGE_RECEIPTS
-                or not isinstance(stored, bytes)
-                or not isinstance(result, bytes)
-            ):
-                refuse("storage_integrity")
-            operation = StorageOperationRef.model_validate_json(stored)
-            observation = MutationObservation.model_validate_json(result)
+            operation = StorageOperationRef.model_validate_json(_receipt_bytes(stored))
+            observation = MutationObservation.model_validate_json(
+                _receipt_bytes(result)
+            )
             if (
                 key != operation.operation_id.encode()
                 or operation.storage_identity != stage.storage_identity
