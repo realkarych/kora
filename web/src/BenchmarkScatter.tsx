@@ -24,6 +24,13 @@ function latency(ms: number) {
   return formatElapsed(ms < 1000 ? Number(ms.toPrecision(4)) : ms)
 }
 
+function MeanLatency({ ms }: { ms: number }) {
+  const short = latency(ms)
+  const exact = String(ms) + ' ms'
+  return <>Mean latency <span className="benchmark-time">{short}</span>
+    {short !== exact && <> <span className="benchmark-time">({exact})</span></>}</>
+}
+
 function delta(a: string | null, b: string | null) {
   if (a === null || b === null) return 'Cost difference unknown'
   function units(amount: string) {
@@ -71,9 +78,12 @@ function points(scores: Score[], axis: Axis, width: number) {
   return { dots, maximum, left, right, split, band }
 }
 
-type Props = { report: Matrix; axis?: Axis; setAxis: (axis: Axis) => void }
+type Props = { report: Matrix; axis?: Axis; setAxis?: (axis: Axis) => void }
 
-export default function BenchmarkScatter({ report, axis = defaultAxis(report.scores), setAxis }: Props) {
+export default function BenchmarkScatter({ report, axis: controlledAxis, setAxis }: Props) {
+  const [localAxis, setLocalAxis] = useState<Axis>()
+  const axis = controlledAxis ?? localAxis ?? defaultAxis(report.scores)
+  const chooseAxis = setAxis ?? setLocalAxis
   const label = (score: Score) => score.id === 'code' ? plainLabel(report.checker) : score.id
   const plot = useRef<HTMLDivElement>(null)
   const [width, resize] = useState(670)
@@ -101,7 +111,7 @@ export default function BenchmarkScatter({ report, axis = defaultAxis(report.sco
       <h2>Quality vs Cost</h2>
       <label>Horizontal axis<select value={axis} onChange={event => {
         const next = event.target.value
-        if (next === 'tokens' || next === 'latency' || next === 'cost') setAxis(next)
+        if (next === 'tokens' || next === 'latency' || next === 'cost') chooseAxis(next)
       }}>{Object.entries(axes).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
     </div>
     <p className="workflow-context">{report.mode === 'live' ? 'Live inference' : 'Recorded outputs · Model unverified · No live calls'} · {report.state} · {report.completed} of {report.trials} trials</p>
@@ -148,7 +158,7 @@ export default function BenchmarkScatter({ report, axis = defaultAxis(report.sco
       {report.mode === 'live' && score.version && <span>{score.profile ? 'Configured profile · ' + score.profile : 'Profile unknown'}</span>}
       <span>Human minutes · {score.minutes ?? (score.id === 'code' ? 'Not collected for this baseline' : 'Unknown')}</span>
       <span>{price(score)} · {score.tokens ?? 'Unknown'} tokens · {score.latency === null ? 'Unknown latency'
-        : <span title={String(score.latency) + ' ms'}>{latency(score.latency)}</span>}</span>
+        : <span className="benchmark-time" title={String(score.latency) + ' ms'}>{latency(score.latency)}</span>}</span>
       {onFrontier && <span className="benchmark-frontier">Pareto frontier · USD</span>}
       {score.masked && <span className="workflow-blocked">Masked defect</span>}
       {score.incomplete > 0 && <span className="workflow-gap">Incomplete evidence · {score.incomplete}</span>}
@@ -158,7 +168,7 @@ export default function BenchmarkScatter({ report, axis = defaultAxis(report.sco
       {active !== baseline && <p>{percent(baseline.quality)} → {percent(active.quality)} passed · {changes.filter(row => row.change === 'regressed').length} regressed · {changes.filter(row => row.change === 'fixed').length} fixed
         {changes.some(row => row.change === 'unpaired') && <> · {changes.filter(row => row.change === 'unpaired').length} unpaired</>}</p>}
       <p className="workflow-context">{active.version ?? label(active)} · First round {percent(active.first)} · Every round {percent(active.stable)}
-        {active.latency !== null && <> · Mean latency {active.latency} ms</>}</p>
+        {active.latency !== null && <> · <MeanLatency ms={active.latency} /></>}</p>
     </div>
     {active === baseline ? <p>Select another variant to see changes against the baseline.</p> : <table className="workflow-matrix" aria-label="Case changes against baseline">
       <thead><tr><th scope="col">Case</th><th scope="col">{label(baseline)}</th><th scope="col">{label(active)}</th></tr></thead>

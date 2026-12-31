@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Standalone benchmark</title></head>
+  <body>
+    <main class="run-timeline"></main>
+    <script type="module">
+      import { createElement } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { BenchmarkScatter } from '/src/ProcessReview.tsx'
+      import '/src/index.css'
+
+      const scores = ['original', 'candidate'].map(id => ({
+        id, version: 'gv_example', profile: null, quality: 1, first: 1, stable: 1, incomplete: 0, masked: false,
+        pareto: false, cost: null, known: null, minutes: null, tokens: 300, latency: 17,
+      }))
+      const report = { key: 'sample', checker: 'checkout.v1', baseline: 'original', mode: 'recorded',
+        state: 'finished', completed: 2, trials: 2, scores, rows: [] }
+      createRoot(document.querySelector('main')).render(createElement(BenchmarkScatter, { report }))
+    </script>
+  </body>
+</html>

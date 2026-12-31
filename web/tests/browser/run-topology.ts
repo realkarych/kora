@@ -632,6 +632,16 @@ async function checkBindings(output: string) {
 
     assert.deepEqual(await relations.allTextContents(), ['left: compare', 'right: compare'])
     await checkSpacing(2)
+
+    await page.goto(site + '/tests/browser/benchmark-scatter.html')
+    const axis = page.getByLabel('Horizontal axis')
+    await page.getByRole('group', { name: 'Pass rate by Tokens' }).waitFor()
+
+    await axis.selectOption('latency')
+
+    assert.equal(await axis.inputValue(), 'latency')
+    assert(await page.getByRole('group', { name: 'Pass rate by Latency (ms)' }).isVisible())
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 17 ms$/u)
     diagnostics.check()
     await context.close()
   } finally {
@@ -1673,7 +1683,7 @@ export async function checkBenchmarkScatter(output: string) {
     await points.last().press('Space')
 
     assert.equal(await cards.last().getAttribute('aria-pressed'), 'true')
-    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /546116\.743 ms/u)
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 9\.1 min \(546116\.743 ms\)/u)
     assert.equal(await plot.getByRole('button', { name: /Unknown tokens/iu }).count(), 2)
     await checkPlot(320)
     await checkPlot(390)
@@ -1702,7 +1712,7 @@ export async function checkBenchmarkScatter(output: string) {
     assert.equal(await page.getByText(/Pareto frontier/u).count(), 0)
     assert.equal(await plot.locator('polyline').count(), 0)
     assert.equal(await cards.first().getAttribute('aria-pressed'), 'true')
-    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /0\.01 ms/u)
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 10 µs \(0\.01 ms\)/u)
     diagnostics.check()
   }, false, true)
 }

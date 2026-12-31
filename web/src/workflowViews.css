@@ -182,6 +182,7 @@
 .benchmark-key button { display: grid; align-content: start; gap: 4px; min-width: 0; text-align: left; background: var(--canvas); color: var(--text); overflow-wrap: anywhere; }
 .benchmark-key button[aria-pressed="true"] { border-color: var(--accent); background: var(--surface); }
 .benchmark-frontier { color: var(--positive); }
+.benchmark-time { display: inline-block; }
 .benchmark-builder fieldset { display: flex; flex-wrap: wrap; align-items: end; width: 100%; min-width: 0; gap: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .benchmark-builder label { flex: 1 1 12rem; }
 .benchmark-builder label:has([type="checkbox"]) { display: flex; align-items: center; }
