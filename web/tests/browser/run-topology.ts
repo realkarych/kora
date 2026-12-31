@@ -1742,6 +1742,11 @@ export async function checkInterruptedComparisons() {
       { ...entry, action: 'benchmark', key: 'pair', comparison },
       { ...entry, action: 'matrix_run', key: 'matrix-failure', matrix: { ...matrix, state: 'failed' } },
       { ...entry, action: 'matrix_run', key: 'matrix-stop', matrix: { ...matrix, state: 'cancelled' } },
+      { ...entry, action: 'matrix_run', key: 'matrix-timeout', matrix: { ...matrix, state: 'timeout' } },
+    ]
+    const pending = [
+      { ...entry, action: 'benchmark', key: 'pair', comparison: { ...comparison, state: 'running', reason: 'partial' } },
+      { ...entry, action: 'matrix_run', key: 'matrix-timeout', matrix: { ...matrix, state: 'running' } },
     ]
     let refreshed = false
     await page.route(pagePath, route => route.fulfill({ json: history }))
@@ -1750,34 +1755,44 @@ export async function checkInterruptedComparisons() {
       run_id: run, version_id: pin.graph_version_id, graph: pin.graph, sample: [run], can_review: true, outcomes: ['accept'],
       elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
       known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], causes: [],
-      entries: refreshed ? entries : [{ ...entry, action: 'benchmark', key: 'pair',
-        comparison: { ...comparison, state: 'running', reason: 'partial' } }],
+      entries: refreshed ? entries : pending,
     } }))
+    const receipts = page.locator('.process-review .workflow-view').filter({ hasText: checker })
+    const checkUnscored = async (count: number) => {
+      await page.evaluate(async () => { await document.fonts.ready })
+      assert.equal(await receipts.count(), count)
+      assert.equal(await receipts.getByText(/Pass rates are unknown/u).count(), count)
+      assert.equal(await receipts.locator('table, .benchmark-plot').count(), 0)
+      assert.doesNotMatch((await receipts.allInnerTexts()).join(' '), /0%/u)
+      assert(await receipts.evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth
+        && element.getBoundingClientRect().left >= 0 && element.getBoundingClientRect().right <= innerWidth)))
+    }
     await page.setViewportSize({ width: 320, height: 844 })
     await page.goto(url)
     await button('More').press('Enter')
+
     await button('Task waits and process review').press('Enter')
     await button('Stop comparison pair').waitFor()
+
+    assert(await button('Stop comparison matrix-timeout').isEnabled())
+    assert.equal(await receipts.getByText('Running', { exact: true }).count(), 2)
+    await checkUnscored(2)
+
     refreshed = true
 
     await button('Refresh review').press('Enter')
     await page.getByText('matrix-failure', { exact: true }).waitFor()
-    await page.evaluate(async () => { await document.fonts.ready })
-    const receipts = page.locator('.process-review .workflow-view').filter({ hasText: checker })
 
-    assert.equal(await receipts.count(), 3)
+    await checkUnscored(4)
     const pair = page.getByRole('region', { name: 'Paired comparison' })
     assert(await pair.getByText('pair', { exact: true }).isVisible())
     assert.match(await pair.innerText(), /Cancelled[\s\S]*0 of 3 checks[\s\S]*result unavailable/iu)
-    for (const [key, state] of [['matrix-failure', 'Failed'], ['matrix-stop', 'Cancelled']] as const) {
+    for (const [key, state] of [['matrix-failure', 'Failed'], ['matrix-stop', 'Cancelled'], ['matrix-timeout', 'Timed out']] as const) {
       const receipt = receipts.filter({ hasText: key })
       assert(await receipt.getByText(state, { exact: true }).isVisible())
       assert.match(await receipt.innerText(), /0 of 2 trials/u)
     }
     assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
-    assert.equal(await receipts.locator('table, .benchmark-plot').count(), 0)
-    assert(await receipts.evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth
-      && element.getBoundingClientRect().left >= 0 && element.getBoundingClientRect().right <= innerWidth)))
     diagnostics.check()
   }, false, true)
 }

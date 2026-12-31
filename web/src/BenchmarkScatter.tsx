@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { plainLabel, type Matrix } from './api/benchmark'
+import type { Review } from './api/runReview'
+import RunState from './RunState'
 import { formatElapsed } from './stepEvidence'
 
 const axes = { cost: 'Cost USD', tokens: 'Tokens', latency: 'Latency (ms)' }
@@ -94,7 +96,29 @@ function points(scores: Score[], axis: Axis, width: number) {
 
 type Props = { report: Matrix; axis?: Axis; setAxis?: (axis: Axis) => void }
 
-export default function BenchmarkScatter({ report, axis: controlledAxis, setAxis }: Props) {
+export function UnscoredComparison({ report }: { report: Review['unscored'][number] | Matrix }) {
+  const paired = 'reason' in report
+  const title = paired ? 'Paired comparison' : 'Quality vs Cost'
+  return <section className="workflow-view" aria-label={title}>
+    <div className="workflow-heading">
+      <h2>{title}</h2>
+      <RunState state={report.state} />
+    </div>
+    <p>{paired || report.mode === 'recorded' ? 'Recorded outputs · Model unverified · No live calls' : 'Live inference'}
+      {' · '}0 of {report.trials} {paired ? 'checks' : 'trials'} completed</p>
+    <p className="workflow-gap">{report.state === 'running' ? 'Refresh review to check progress.'
+      : !paired ? 'No trial results to compare.'
+      : report.reason === 'result_unavailable' ? 'Saved result unavailable. Check the recordings before comparing again.'
+      : 'Stopped before the first pair was complete.'} Pass rates are unknown.</p>
+    <p className="workflow-context">Benchmark <code><bdi>{report.key}</bdi></code> · Checker <code><bdi>{report.checker}</bdi></code></p>
+  </section>
+}
+
+export default function BenchmarkScatter(props: Props) {
+  return props.report.completed === 0 ? <UnscoredComparison report={props.report} /> : <ScoredBenchmark {...props} />
+}
+
+function ScoredBenchmark({ report, axis: controlledAxis, setAxis }: Props) {
   const [localAxis, setLocalAxis] = useState<Axis>()
   const axis = controlledAxis ?? localAxis ?? defaultAxis(report.scores)
   const chooseAxis = setAxis ?? setLocalAxis

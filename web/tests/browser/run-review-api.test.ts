@@ -157,8 +157,9 @@ await test('a paired benchmark cancelled before scoring keeps one receipt and no
   const view = parseReview(scope, snapshot)
 
   assert.deepEqual(view.unscored, [
-    { key: 'pair', checker: 'ci_decision.v1', trials: 3, reason: 'result_unavailable' },
-    { key: 'interrupted', checker: 'ci_decision.v1', trials: 3, reason: 'stopped' },
+    { key: 'pair', checker: 'ci_decision.v1', trials: 3, state: 'cancelled', reason: 'result_unavailable' },
+    { key: 'interrupted', checker: 'ci_decision.v1', trials: 3, state: 'cancelled', reason: 'stopped' },
+    { key: 'pending', checker: 'ci_decision.v1', trials: 3, state: 'running', reason: null },
   ])
   assert.deepEqual(view.comparisons, [])
   assert.deepEqual(view.running, ['pending'])

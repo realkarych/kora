@@ -24,6 +24,22 @@ const report: Matrix = {
   ],
 }
 
+await test('zero completed trials have unknown pass rates until there is an observation', () => {
+  const states = ['timeout', 'running', 'failed', 'cancelled']
+  const scores = report.scores.slice(0, 2).map(score => ({ ...score, quality: 0, first: 0, stable: 0, incomplete: 4 }))
+  const empty = { ...report, scores, completed: 0, rows: [] }
+
+  const receipts = states.map(state => renderToStaticMarkup(createElement(Scatter, { report: { ...empty, state } })))
+  const partial = renderToStaticMarkup(createElement(Scatter, { report: { ...empty, state: 'timeout', completed: 1 } }))
+
+  for (const html of receipts) {
+    assert.match(html, /0 of 8 trials completed.*Pass rates are unknown/u)
+    assert.doesNotMatch(html, /0%|benchmark-plot|Horizontal axis|Unknown state/u)
+  }
+  assert.match(receipts.join(''), /Timed out.*Running.*Refresh review.*Failed.*Cancelled/u)
+  assert.match(partial, /timeout · 1 of 8 trials.*benchmark-plot.*0%/u)
+})
+
 await test('graph prices take priority, then coverage, with ties going to tokens', () => {
   const code = { ...base, id: 'code', cost: '0', version: null, profile: null, tokens: 0 }
   const subscription = { ...base, cost: null, known: '0' }

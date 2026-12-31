@@ -8,31 +8,12 @@ import { isRecord } from './api/runEvents'
 import { judgeSettings } from './api/judgeSettings'
 import AssessmentForm from './AssessmentForm'
 import BenchmarkBuilder from './BenchmarkBuilder'
-import type { Axis } from './BenchmarkScatter'
-import { BenchmarkScatter, DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
-import RunState from './RunState'
+import BenchmarkScatter, { UnscoredComparison, type Axis } from './BenchmarkScatter'
+import { DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
 
 type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offset: number) => boolean }
 type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null }
-
-function UnscoredComparison({ report }: { report: Review['unscored'][number] | Review['matrices'][number] }) {
-  const paired = 'reason' in report
-  const title = paired ? 'Paired comparison' : 'Quality vs Cost'
-  return <section className="workflow-view" aria-label={title}>
-    <div className="workflow-heading">
-      <h2>{title}</h2>
-      <RunState state={paired ? 'cancelled' : report.state} />
-    </div>
-    <p>{paired || report.mode === 'recorded' ? 'Recorded outputs · Model unverified · No live calls' : 'Live inference'}
-      {' · '}0 of {report.trials} {paired ? 'checks' : 'trials'} completed</p>
-    <p className="workflow-gap">{paired
-      ? report.reason === 'result_unavailable' ? 'Saved result unavailable. Check the recordings before comparing again.'
-        : 'Stopped before the first pair was complete.'
-      : 'No trial results to compare. Pass rates are unknown.'}</p>
-    <p className="workflow-context">Benchmark <code><bdi>{report.key}</bdi></code> · Checker <code><bdi>{report.checker}</bdi></code></p>
-  </section>
-}
 
 export default function RunReview(scope: Props) {
   const [view, show] = useState<Review | null>(null)
@@ -158,10 +139,8 @@ export default function RunReview(scope: Props) {
       <p className="workflow-context"><bdi>{view.graph}</bdi> · <code>{scope.version}</code> · {view.unavailable
         ?? (view.outcomes ? 'Expected outcomes supplied by this version.' : 'Built-in review check.')}</p>
       {view.operator && <BenchmarkBuilder scope={scope} sample={view.sample} profiles={view.profiles} refresh={() => { void load() }} />}
-      {view.matrices.map(report => report.completed === 0 && (report.state === 'failed' || report.state === 'cancelled')
-        ? <UnscoredComparison key={report.key} report={report} />
-        : <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
-          setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />)}
+      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
+        setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />)}
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>
