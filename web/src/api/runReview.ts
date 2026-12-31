@@ -17,6 +17,7 @@ export type Review = {
   steps: string[]
   assessments: (AssessmentView & { task: string; step: string })[]
   comparisons: (ComparisonView & { plain: string; effort: Record<'code' | 'graph' | 'candidate', string | null> })[]
+  unscored: { key: string; checker: string; trials: number; state: 'running' | 'cancelled'; reason: 'result_unavailable' | 'stopped' | null }[]
   matrices: Matrix[]
   profiles: Profile[]
   causes: (RecurringCauseView & { id: string; examples: string[]; handoff: boolean })[]
@@ -166,6 +167,7 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
   if (!sample.includes(scope.run)) throw new Error()
   const assessments: Review['assessments'] = []
   const comparisons: Review['comparisons'] = []
+  const unscored: Review['unscored'] = []
   const changes: string[] = []
   const matrices: Matrix[] = []
   const running: string[] = []
@@ -189,11 +191,18 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
     if (entry.assessment) assessments.push(assessment(scope.run, entry.assessment))
     if (isRecord(entry.comparison) && entry.action === 'benchmark') {
-      if (entry.comparison.state === 'running') running.push(text(entry.key))
-      if (!rows(entry.comparison.scores).length) continue
+      const state = entry.comparison.state
+      if (state === 'running') running.push(text(entry.key))
+      if (!rows(entry.comparison.scores).length) {
+        if (state === 'running' || state === 'cancelled') unscored.push({
+          key: text(entry.key), checker: text(entry.comparison.checker), trials: count(entry.comparison.trials), state,
+          reason: state === 'running' ? null : member(entry.comparison.reason, ['result_unavailable', 'stopped'] as const),
+        })
+        continue
+      }
       const result = comparison(entry.comparison, text(entry.key))
       comparisons.push(result)
-      if (entry.comparison.state === 'finished') {
+      if (state === 'finished') {
         const gap = Object.values(result.effort).includes(null) ? 'Graph review needs human minutes for every recording and plain check.'
           : Object.values(result.variants).some(arm => arm.price.totalUsd === null) ? 'Graph review needs complete prices.'
           : result.cases.some(row => row.change === 'unpaired' || row.code === 'incomplete') ? 'Graph review needs complete case results.'
@@ -203,7 +212,7 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
   }
   return {
-    ...reviewAccess(value), changes,
+    ...reviewAccess(value), changes, unscored,
     profiles: rows(value.matrix_profiles ?? []).map(profile), matrices, assessments, comparisons, running, finished, handoffs, sample, expires,
     spend: value.usd_estimate === null ? 'Total unknown · Known USD ' + (nullable(value.known_usd) ?? 'unknown')
       : 'Estimated USD ' + text(value.usd_estimate),

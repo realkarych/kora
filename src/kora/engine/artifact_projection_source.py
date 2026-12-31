@@ -12,13 +12,13 @@ from kora.cel_eval.artifact_projection_view import (
     ProjectionView,
     prepare_projection_view,
 )
-from kora.db.graph_value_json import ObjectReader
 from kora.engine.graph_execution_contract import (
     CheckedExecutionContract,
     structured_output_preparation_reservation,
 )
 from kora.engine.graph_output_sources import output_path
 from kora.engine.graph_schema_preparation import select_records
+from kora.engine.graph_types import decode_admitted_object
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.standard_output_preparation import StandardOutputInput
 from kora.ir.standard_schema_policy import SchemaDomain
@@ -115,7 +115,7 @@ def projection_source(
     output_path(list(path))
     admission = ProjectionAdmission(limits.variable_bytes, limits.entries, limits.work)
     admission.reserve(*source_reservation(source_bytes, validating=validating))
-    saved = ObjectReader(checked.canonical_contract).object()
+    saved = decode_admitted_object(checked.canonical_contract)
     output = selected_entry(saved["outputs"], path)
     contract = cast(JsonObject, output["contract"])
     schema = output_schema(contract)

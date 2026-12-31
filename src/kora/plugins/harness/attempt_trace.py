@@ -242,7 +242,7 @@ class HarnessTrace:
                     "declined",
                 ) or tool.exit_code not in (None, 0)
                 self._result(tool.item_id, failed, at, name=tool.kind)
-        elif kind in ("mcpToolCall", "dynamicToolCall"):
+        elif kind in ("mcpToolCall", "pluginToolCall", "dynamicToolCall"):
             key = item.get("callId", item.get("id"))
             if started:
                 self._call(key, item.get("tool"), at)

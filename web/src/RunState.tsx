@@ -1,4 +1,5 @@
 import Icon from './Icon'
+import type { AdmissionWaitReason } from './api/generated/run-events'
 import type { ReactNode } from 'react'
 
 type Shape = 'inactive' | 'cancelled' | 'active' | 'person' | 'success' | 'failure' | 'unknown'
@@ -24,6 +25,7 @@ const states = new Map<string, [Shape, string]>([
   ['finishing', ['active', 'Finishing']],
   ['succeeded', ['success', 'Succeeded']],
   ['failed', ['failure', 'Failed']],
+  ['timeout', ['failure', 'Timed out']],
   ['upstream_failed', ['failure', 'Upstream step failed']],
   ['lost', ['failure', 'Lost']],
 ])
@@ -38,19 +40,26 @@ const observations = new Map<string, [Shape, string]>([
   ['attempt.lost', ['failure', 'Attempt lost']],
 ])
 
+const waitLabels = {
+  concurrency_limit: 'Waiting · limit at start',
+  execution_recovery: 'Waiting · recovery at start',
+} satisfies Record<AdmissionWaitReason, string>
+
 type Props = {
   state: string
   observation?: string
   run?: boolean
   review?: boolean
+  waitReason?: AdmissionWaitReason
   attempt?: string
   children?: ReactNode
 }
 
-export default function RunState({ state, observation, run, review, attempt, children }: Props) {
+export default function RunState({ state, observation, run, review, waitReason, attempt, children }: Props) {
   const known = observation ? observations.get(observation) : states.get(state)
   const [shape, word] = review && state === 'waiting'
     ? ['person', 'Waiting for review'] as const
+    : waitReason && state === 'waiting' ? ['active', waitLabels[waitReason]] as const
     : known ?? ['unknown', 'Unknown state']
   return <strong className="run-state" data-state={known ? observation ?? state : 'unknown'} data-shape={shape}>
     <Icon name={shape === 'active' && state === 'queued' ? 'queue' : symbols[shape]} />

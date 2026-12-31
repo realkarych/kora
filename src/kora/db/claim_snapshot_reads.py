@@ -41,6 +41,10 @@ def _row_fits(owner: Table, maximum: int) -> ColumnElement[bool]:
     )
 
 
+_SQLITE_PRICE_FITS = _row_fits(price_table, PRICE_ROW_BYTES)
+_SQLITE_POLICY_FITS = _row_fits(namespace, POLICY_ROW_BYTES)
+
+
 def _raw(
     connection: AsyncConnection, value: ColumnElement[object], maximum: int
 ) -> ColumnElement[bytes]:
@@ -64,7 +68,7 @@ async def acquire_claim_price(
         fields.namespace_id.is_(None) | (fields.namespace_id == namespace_id),
     )
     if connection.dialect.name == SQLITE:
-        valid = case((_row_fits(price_table, PRICE_ROW_BYTES), valid), else_=False)
+        valid = case((_SQLITE_PRICE_FITS, valid), else_=False)
     statement = select(
         case((valid, literal(True))),
         case((valid, fields.namespace_id)),
@@ -89,7 +93,7 @@ async def acquire_claim_policy(
     fields = namespace.c
     valid = fields.policy_revision.between(1, 2**31 - 1)
     if connection.dialect.name == SQLITE:
-        valid = case((_row_fits(namespace, POLICY_ROW_BYTES), valid), else_=False)
+        valid = case((_SQLITE_POLICY_FITS, valid), else_=False)
     row = (
         await connection.execute(
             select(

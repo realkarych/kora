@@ -74,6 +74,13 @@ export async function runnerChecks(): Promise<void> {
   assert.equal(parseRunnerMode(['--smoke']), 'smoke')
   for (const arguments_ of invalid) assert.throws(() => parseRunnerMode(arguments_), { message: 'invalid-browser-mode' })
 
+  const waitReasons = spawnSync(process.execPath, ['--test', fileURLToPath(new URL('./run-wait-reasons.test.ts', import.meta.url))], {
+    cwd: fileURLToPath(new URL('../..', import.meta.url)),
+    env: childEnvironment(), encoding: 'utf8', timeout: 30000, maxBuffer: 262144,
+  })
+  assert.equal(waitReasons.error, undefined)
+  assert.equal(waitReasons.status, 0, waitReasons.stderr || waitReasons.stdout)
+
   const root = mkdtempSync(join(tmpdir(), 'kora-browser-checks-'))
   try {
     for (const arguments_ of spawned) {

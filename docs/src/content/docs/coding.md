@@ -99,9 +99,9 @@ Report the commands, any failures and what changed.""",
 
 Leave out `trust_repo_config` for this step, even when using Claude Code. The shared `node.agent` signature also covers graphs that declare a `VcsRef` output. Only those agents require `trust_repo_config=False`.
 
-The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Allow retries only if repeating the commands and network requests is safe.
+The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. To include edits from an earlier step, pass its change explicitly. Allow retries only if repeating the commands and network requests is safe.
 
-In Personal, Git steps keep the prepared request separate from the agent's conversation. Check `kora trace run_ID --attempt att_ID`. If `prompt` is present, add `--view prompt` to read what Kora prepared. Personal skips conversation capture in worktrees, so `turns` and `raw_output` are unavailable even after a successful edit. On Team, the local HTTPS worker can capture those sections. Check the [trace outline](./runs.md) for each attempt.
+Personal automatically records attempt traces for Git agents, both at a pinned revision and when a step receives an earlier change through `workspace=step.change`. The local Team HTTPS worker also supports Git traces. For a successful or failed attempt, run `kora trace run_ID --attempt att_ID` and check the [trace outline](./runs.md). Add `--view prompt` for the prepared request, `--view turns` for recorded messages and tool activity, or `--view raw_output` for the answer before validation. These views can contain project text. Keep them private.
 
 ## Add screenshots, skills and MCP tools
 
@@ -211,4 +211,4 @@ unset KORA_REPOSITORIES KORA_STATE_DIR
 
 Omit `repo` and `rev` for a private scratch directory. Declare `skills=["video-understanding/SKILL.md"]`, `mcp=True` and `required_mcp=["video-understanding"]` when the task needs that local capability. Install skills under `KORA_SKILLS_ROOT` (default `~/.codex/skills`). Scratch images and media use relative paths under `KORA_MEDIA_ROOT`. For example, `media=["inputs.item.file"]` stages the file named by a structured input. Missing, unsafe or malformed files fail the attempt. Keep media outside Git and treat its contents as untrusted.
 
-Personal Codex has no default disabled features. To disable a feature, pass a literal list such as `Codex(disabled_features=["plugins"])`. Team and evaluation profiles remain fixed. Preflight checks local configuration without contacting servers. Check tool availability in the actual session before relying on it.
+Personal Codex has no default disabled features other than setting `features.apps=false` on threads with MCP off so built-in apps stay inactive. To disable another feature, pass a literal list such as `Codex(disabled_features=["plugins"])`. Team and evaluation profiles remain fixed. Preflight checks local configuration without contacting servers. Check tool availability in the actual session before relying on it.

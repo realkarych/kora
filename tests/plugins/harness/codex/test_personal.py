@@ -15,6 +15,7 @@ from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.chatgpt import (
     DISABLED_FEATURES,
     PERSONAL_ENABLED,
+    SERVER_LIMIT,
     TEAM_DISABLED,
     ChatGPTRefused,
     check_servers,
@@ -78,7 +79,10 @@ assert request("account/read") == {"refreshToken":False}
 send("account")
 request("config/read")
 send("config")
+assert request("plugin/installed") == {"cwds":[]}
+send("plugins")
 start = request("thread/start")
+assert start["config"] == {"features.apps":False}
 assert start["environments"] == [{
     "environmentId":"local","cwd":os.getcwd(),"runtimeWorkspaceRoots":[os.getcwd()]
 }]
@@ -167,9 +171,10 @@ def server(
             2, {"requiresOpenaiAuth": True, "account": {"type": "chatgpt"}}
         ),
         "config": reply(3, {"config": configuration(root / "scratch")}),
-        "thread": reply(4, thread(workspace)),
-        "tools": reply(5, {"data": [], "nextCursor": None}),
-        "turn": reply(6, STARTED)
+        "plugins": reply(4, {"marketplaces": []}),
+        "thread": reply(5, thread(workspace)),
+        "tools": reply(6, {"data": [], "nextCursor": None}),
+        "turn": reply(7, STARTED)
         + frame({"method": usage.method, "params": usage.params}).decode(),
         "answer": completed(
             thread=THREAD_ID, status="failed", error=detail(error_code)
@@ -178,7 +183,7 @@ def server(
         else terminal_frame(
             terminal_params([item(answer)], thread=THREAD_ID, turn=TURN)
         ).decode(),
-        "interrupt": reply(7, {})
+        "interrupt": reply(8, {})
         + completed(thread=THREAD_ID, status="interrupted").decode(),
     }
     if answer_frames is not None:
@@ -484,6 +489,95 @@ def test_explicit_empty_disables_conflict_with_workspace_defaults(
     launch = personal_launch(executable, home, tmp_path, workspace)
 
     assert ("--disable", "hooks") in zip(launch.argv, launch.argv[1:], strict=False)
+
+
+@pytest.mark.parametrize("status", ["disabled", "notStarted"])
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"name": "codex_apps", "pluginId": None},
+        {"name": "extension", "pluginId": "sample@local"},
+    ],
+)
+def test_only_personal_accepts_unconfigured_inactive_extension_rows(
+    identity: dict[str, object], status: str
+) -> None:
+    server: dict[str, object] = {**identity, "runtimeStatus": status, "tools": {}}
+    response: dict[str, object] = {"data": [server], "nextCursor": None}
+
+    inventory = check_servers(response, frozenset())
+    with pytest.raises(ChatGPTRefused) as refused:
+        check_servers(response, frozenset(), team=True)
+
+    assert not inventory
+    assert str(refused.value) == "chatgpt_tools_refused"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"runtimeStatus": "connected"},
+        {"runtimeStatus": "starting"},
+        {"runtimeStatus": "authenticationRequired"},
+        {"runtimeStatus": "failed"},
+        {"runtimeStatus": None},
+        {"serverInfo": {"name": "extension", "version": "1"}},
+        {"serverCapabilities": {"tools": {}}},
+        {
+            "name": "codex_apps",
+            "pluginId": None,
+            "runtimeStatus": "starting",
+            "tools": {
+                "app.read": {"name": "app.read", "annotations": {"readOnlyHint": True}}
+            },
+        },
+        {"tools": {"read": {"name": "read"}}},
+        {"tools": None},
+        {"resources": [{"name": "file"}]},
+        {"resourceTemplates": [{"name": "file"}]},
+        {"environmentId": "remote"},
+        {"pluginId": ""},
+        {"name": "unknown", "pluginId": None},
+    ],
+)
+def test_unconfigured_registrations_require_inactive_local_metadata(
+    change: dict[str, object],
+) -> None:
+    server: dict[str, object] = {
+        "name": "extension",
+        "pluginId": "sample@local",
+        "runtimeStatus": "notStarted",
+        "tools": {},
+        **change,
+    }
+    response: dict[str, object] = {"data": [server], "nextCursor": None}
+
+    with pytest.raises(ChatGPTRefused) as refused:
+        check_servers(response, frozenset())
+
+    assert str(refused.value) == "chatgpt_tools_refused"
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "oversize", "missing", "team"])
+def test_inactive_rows_cannot_replace_configured_servers_or_exceed_bounds(
+    fault: str,
+) -> None:
+    row: dict[str, object] = {
+        "name": "owner",
+        "runtimeStatus": "notStarted",
+        "tools": {},
+    }
+    data: list[dict[str, object]] = [] if fault == "missing" else [row]
+    count = {"oversize": SERVER_LIMIT, "duplicate": 2, "team": 0}.get(fault, 1)
+    for index in range(count):
+        name = "extension" if fault == "duplicate" else f"extension-{index}"
+        data.append({**row, "name": name, "pluginId": "sample@local"})
+    response: dict[str, object] = {"data": data, "nextCursor": None}
+
+    with pytest.raises(ChatGPTRefused) as refused:
+        check_servers(response, frozenset({"owner"}), team=fault == "team")
+
+    assert str(refused.value) == "chatgpt_tools_refused"
 
 
 def test_team_keeps_locked_profile_and_refuses_plugin_servers(tmp_path: Path) -> None:

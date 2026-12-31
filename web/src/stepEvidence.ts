@@ -29,7 +29,11 @@ export function elapsed(start: RunEvent, end: RunEvent) {
   if (start.id >= end.id || start.at > end.at) return
   const ms = Date.parse(end.at) - Date.parse(start.at)
   if (!Number.isFinite(ms) || ms < 0) return
-  if (ms < 1000) return ms ? String(ms) + ' ms' : '<1 ms'
+  return ms ? formatElapsed(ms) : '<1 ms'
+}
+
+export function formatElapsed(ms: number) {
+  if (ms < 1000) return String(ms) + ' ms'
   const seconds = Math.round(ms / 100) / 10
   if (seconds < 60) return seconds.toFixed(1) + ' s'
   const minutes = Math.round(ms / 6000) / 10

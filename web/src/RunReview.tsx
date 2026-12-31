@@ -3,12 +3,13 @@ import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { exchangeReview, parseReview, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
-import { plainLabel } from './api/benchmark'
+import { plainLabel, recordingLimit } from './api/benchmark'
 import { isRecord } from './api/runEvents'
 import { judgeSettings } from './api/judgeSettings'
 import AssessmentForm from './AssessmentForm'
 import BenchmarkBuilder from './BenchmarkBuilder'
-import { BenchmarkScatter, DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
+import BenchmarkScatter, { UnscoredComparison, type Axis } from './BenchmarkScatter'
+import { DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
 
 type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offset: number) => boolean }
@@ -16,6 +17,7 @@ type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: b
 
 export default function RunReview(scope: Props) {
   const [view, show] = useState<Review | null>(null)
+  const [axes, setAxes] = useState(new Map<string, Axis>())
   const [message, inform] = useState('')
   const [judgeSaved, setJudgeSaved] = useState(false)
   const [draft, setDraft] = useState('')
@@ -137,7 +139,8 @@ export default function RunReview(scope: Props) {
       <p className="workflow-context"><bdi>{view.graph}</bdi> · <code>{scope.version}</code> · {view.unavailable
         ?? (view.outcomes ? 'Expected outcomes supplied by this version.' : 'Built-in review check.')}</p>
       {view.operator && <BenchmarkBuilder scope={scope} sample={view.sample} profiles={view.profiles} refresh={() => { void load() }} />}
-      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} />)}
+      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
+        setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />)}
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>
@@ -168,6 +171,7 @@ export default function RunReview(scope: Props) {
       {view.assessments.map((row, index) => <DualAssessment key={index} {...row} />)}
       {view.operator && <details>
         <summary>Compare recorded variants</summary>
+        <p>Each recording can contain up to {recordingLimit()}.</p>
         <p>For graph review, include a target and independent controls. Supply human_minutes in plain, baseline, candidate order for each pair.</p>
         <form onSubmit={event => {
           event.preventDefault()
@@ -191,6 +195,7 @@ export default function RunReview(scope: Props) {
           {plan.warning ? 'Accept cost warning and compare' : 'Compare recordings'}</button></>}
       {view.operator && view.running.map(id => <button type="button" key={id} disabled={busy}
         onClick={() => { void load({ action: 'stop', benchmark_key: id }) }}>Stop comparison {id}</button>)}
+      {view.unscored.map(report => <UnscoredComparison key={report.key} report={report} />)}
       {view.comparisons.map((row, index) => <VariantComparison key={index} {...row} />)}
       {view.changes.map((change, index) => <p key={index}>{change}</p>)}
       {view.handoffs.map((summary, index) => <p key={index}>Prepared for separate graph review · {summary}</p>)}

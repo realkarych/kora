@@ -13,6 +13,7 @@ from kora.observability import (
     Level,
     current_diagnostics,
 )
+from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure
 from kora.plugins.harness.codex.personal import TurnStage
 
 COMPONENT = CATALOG.register_component("standalone")
@@ -50,6 +51,15 @@ HARNESS_FAILED = CATALOG.register(
         Level.WARNING,
         "personal agent turn failed",
         {"stage": FieldKind.STRING},
+    )
+)
+CODEX_REFUSED = CATALOG.register(
+    EventSpec(
+        "standalone.personal_codex_refused",
+        COMPONENT,
+        Level.WARNING,
+        "personal Codex adapter refused the session",
+        {"reason": FieldKind.STRING},
     )
 )
 ARTIFACT_INVALID = CATALOG.register(
@@ -131,10 +141,14 @@ def _claim_logger(claim: WorkerClaim) -> ComponentLogger | None:
     )
 
 
-def log_harness_failure(claim: WorkerClaim, stage: TurnStage) -> None:
+def log_harness_failure(
+    claim: WorkerClaim, stage: TurnStage, codex_refusal: ChatGPTFailure | None = None
+) -> None:
     logger = _claim_logger(claim)
     if logger is not None and type(stage) is TurnStage:
         logger.emit(HARNESS_FAILED, stage=stage.value)
+        if stage is TurnStage.TURN_FAILED and type(codex_refusal) is ChatGPTFailure:
+            logger.emit(CODEX_REFUSED, reason=codex_refusal.value)
 
 
 def log_artifact_issue(claim: WorkerClaim, issue: ArtifactIssue) -> None:

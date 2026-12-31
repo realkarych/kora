@@ -1,5 +1,4 @@
 import asyncio
-import re
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -27,6 +26,11 @@ from kora.plugins.harness.codex.launch_configuration import (
     MODEL_PROVIDER,
     PROVIDER_KEY,
     CodexLaunchProfile,
+)
+from kora.plugins.harness.codex.plugin_servers import (
+    SERVER_LIMIT,
+    SERVER_NAME,
+    plugin_servers,
 )
 from kora.plugins.harness.codex.selected_startup import THREAD_ID, fields, single_entry
 from kora.plugins.harness.codex.terminal_result import (
@@ -74,8 +78,7 @@ _NATIVE_ITEMS = (
 )
 
 
-_SERVER = re.compile(r"[A-Za-z0-9_-]{1,128}")
-SERVER_LIMIT = 128
+_APPS_SERVER = "codex_apps"
 
 
 class NativeItemRefused(ChatGPTRefused):
@@ -118,6 +121,8 @@ class StartupCall:
         _before_turn(notice, team=self.team)
         if self.observe is not None:
             self.observe(notice)
+        elif notice.method == "mcpServer/startupStatus/updated":
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
     async def __call__(
         self, method: str, params: dict[str, object]
@@ -208,7 +213,7 @@ def server_names(config: dict[str, object], provider: str = "openai") -> frozens
         config.get("model_provider") != provider
         or not isinstance(raw, dict)
         or len(servers) > SERVER_LIMIT
-        or any(not _SERVER.fullmatch(name) for name in servers)
+        or any(not SERVER_NAME.fullmatch(name) for name in servers)
     ):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
     return frozenset(servers)
@@ -258,12 +263,30 @@ def tool_free_thread(
     return ephemeral_thread(response, cwd, provider)
 
 
-def _allowed_plugin(value: object, *, team: bool) -> bool:
+def _allowed_plugin(value: object, *, enabled: bool) -> bool:
     return value is None or (
-        not team
+        enabled
         and isinstance(value, str)
         and 0 < len(value) <= 256
         and value.isprintable()
+    )
+
+
+@dataclass(frozen=True, repr=False)
+class _McpTools:
+    names: frozenset[str]
+    plugin_id: str | None
+
+
+def _inactive_server(server: dict[str, object], *, team: bool) -> bool:
+    status = server.get("runtimeStatus")
+    return (
+        (status == "disabled" or (not team and status == "notStarted"))
+        and server.get("tools") == {}
+        and server.get("resources", []) == []
+        and server.get("resourceTemplates", []) == []
+        and server.get("serverCapabilities") is None
+        and server.get("serverInfo") is None
     )
 
 
@@ -273,45 +296,58 @@ def check_servers(
     *,
     enabled: frozenset[str] = frozenset(),
     team: bool = False,
-) -> dict[str, frozenset[str]]:
+    plugins: bool = True,
+    named: bool = False,
+) -> dict[str, _McpTools]:
     data = response.get("data")
     if (
         response.get("nextCursor", False) is not None
         or not isinstance(data, list)
-        or len(cast(list[object], data)) != len(names)
+        or len(cast(list[object], data)) > SERVER_LIMIT
     ):
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-    pending = set(names)
-    connected: dict[str, frozenset[str]] = {}
+    seen: set[str] = set()
+    connected: dict[str, _McpTools] = {}
     for entry in cast(list[object], data):
         server = fields(entry)
         name = server.get("name")
+        plugin = server.get("pluginId")
         if (
             not isinstance(name, str)
-            or name not in pending
-            or not _allowed_plugin(server.get("pluginId"), team=team)
+            or not SERVER_NAME.fullmatch(name)
+            or name in seen
+            or not _allowed_plugin(plugin, enabled=plugins and not team)
             or server.get("environmentId") not in (None, "local")
         ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-        if name in enabled:
-            tools = fields(server.get("tools"))
-            status = server.get("runtimeStatus")
-            if not isinstance(server.get("tools"), dict) or any(
-                not key or fields(tool).get("name") != key
-                for key, tool in tools.items()
-            ):
-                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-            if status == "connected":
-                connected[name] = frozenset(tools)
-            elif tools or status not in (
-                "authenticationRequired",
-                "failed",
-                "cancelled",
-            ):
-                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-        elif server.get("runtimeStatus") != "disabled" or server.get("tools") != {}:
+        seen.add(name)
+        if name not in names and (
+            team or named or (name != _APPS_SERVER and plugin is None)
+        ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-        pending.remove(name)
+        status = server.get("runtimeStatus")
+        if (
+            name not in names
+            or name not in enabled
+            or name == _APPS_SERVER
+            or status == "notStarted"
+        ):
+            if not _inactive_server(server, team=team):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            continue
+        tools = fields(server.get("tools"))
+        if not isinstance(server.get("tools"), dict) or any(
+            not key or fields(tool).get("name") != key for key, tool in tools.items()
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        if status == "connected":
+            if server.get("toolsError") is not None:
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            connected[name] = _McpTools(frozenset(tools), cast(str | None, plugin))
+        elif tools or status not in ("authenticationRequired", "failed", "cancelled"):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+    if not names <= seen:
+        raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     return connected
 
 
@@ -377,6 +413,7 @@ def _tool_names(value: object) -> frozenset[str] | None:
 @dataclass(frozen=True, repr=False)
 class _OwnerServer:
     required: bool
+    plugin: bool
     enabled_tools: frozenset[str] | None
     disabled_tools: frozenset[str]
 
@@ -390,7 +427,8 @@ def _owner_servers(
     requested: frozenset[str],
 ) -> dict[str, _OwnerServer]:
     servers = fields(config.get("mcp_servers"))
-    owner: dict[str, str] = {}
+    owner: dict[str, tuple[str, bool]] = {}
+    sources: dict[str, set[str]] = {}
     other: set[str] = set()
     for key, origin in origins.items():
         section, _, path = key.partition(".")
@@ -398,18 +436,34 @@ def _owner_servers(
         if section != "mcp_servers" or name not in names:
             continue
         source = fields(fields(origin).get("name")).get("type")
-        if source != "user" and not (plugins and source == "plugin"):
+        if source == "user" or (plugins and source == "plugin"):
+            sources.setdefault(name, set()).add(cast(str, source))
+            if setting in ("command", "url"):
+                owner[name] = setting, source == "plugin"
+        else:
             other.add(name)
-        elif setting in ("command", "url"):
-            owner[name] = setting
+    apps = fields(servers.get(_APPS_SERVER))
+    if (
+        not requested
+        and _APPS_SERVER in names
+        and _APPS_SERVER not in other
+        and apps.get("enabled") is not False
+        and apps.get("required") is True
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     enabled: dict[str, _OwnerServer] = {}
     for name in owner.keys() - other:
+        if name == _APPS_SERVER:
+            continue
+        setting, plugin = owner[name]
+        if not plugin and sources.get(name) != {"user"}:
+            continue
         if requested and name not in requested:
             continue
         server = fields(servers[name])
         if server.get("enabled") is False:
             continue
-        endpoint = server.get(owner[name])
+        endpoint = server.get(setting)
         required = server.get("required", False)
         if (
             server.get("enabled") is not True
@@ -421,6 +475,7 @@ def _owner_servers(
             raise ChatGPTRefused(ChatGPTFailure.CONFIG)
         enabled[name] = _OwnerServer(
             required or name in requested,
+            plugin,
             _tool_names(server.get("enabled_tools")),
             _tool_names(server.get("disabled_tools")) or frozenset(),
         )
@@ -435,6 +490,7 @@ class _McpStartup:
         self.servers = servers
         self.pending = set(servers)
         self.ready: set[str] = set()
+        self.plugin_ids: dict[str, str] = {}
         self.thread_id: str | None = None
 
     def observe(self, notice: Notification) -> None:
@@ -443,14 +499,20 @@ class _McpStartup:
         params = fields(notice.params)
         name, status = params.get("name"), params.get("status")
         source = params.get("threadId")
+        plugin = params.get("pluginId")
         if (
             not isinstance(name, str)
             or name not in self.pending
-            or not _allowed_plugin(params.get("pluginId"), team=not self.plugins)
+            or not _allowed_plugin(plugin, enabled=self.servers[name].plugin)
             or params.get("environmentId") not in (None, "local")
             or not isinstance(source, str)
             or self.thread_id not in (None, source)
             or status not in ("starting", "ready", "failed", "cancelled")
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        if (
+            isinstance(plugin, str)
+            and self.plugin_ids.setdefault(name, plugin) != plugin
         ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         self.thread_id = source
@@ -464,7 +526,7 @@ class _McpStartup:
 
     async def inventory(
         self, call: StartupCall, thread_id: str, names: frozenset[str]
-    ) -> dict[str, frozenset[str]]:
+    ) -> dict[str, _McpTools]:
         if self.thread_id not in (None, thread_id):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         self.thread_id = thread_id
@@ -473,16 +535,9 @@ class _McpStartup:
             await call.wait_until(lambda: not self.pending)
             listing["detail"] = "toolsAndAuthOnly"
         enabled = frozenset(self.servers)
-        inventory: dict[str, frozenset[str]]
-        if self.servers.keys() == self.ready:
-            inventory = check_servers(
-                await call("mcpServerStatus/list", listing),
-                names,
-                enabled=enabled,
-                team=not self.plugins,
-            )
-        else:
-            inventory = {}
+        inventory: dict[str, _McpTools] = {}
+        named = self.servers.keys() != self.ready
+        if named:
             for name in sorted(names):
                 result = await call(
                     "mcpServerStatus/list", {**listing, "serverName": name}
@@ -492,13 +547,32 @@ class _McpStartup:
                         result,
                         frozenset({name}),
                         enabled=enabled,
-                        team=not self.plugins,
+                        team=call.team,
+                        plugins=self.plugins,
+                        named=True,
                     )
                 )
+        if not named or not call.team:
+            complete = check_servers(
+                await call("mcpServerStatus/list", listing),
+                names,
+                enabled=enabled,
+                team=call.team,
+                plugins=self.plugins,
+            )
+            if named and inventory != complete:
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            inventory = complete
         if inventory.keys() != self.ready:
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-        for name, tools in inventory.items():
+        for name, registration in inventory.items():
             server = self.servers[name]
+            if server.plugin != (registration.plugin_id is not None) or (
+                name in self.plugin_ids
+                and self.plugin_ids[name] != registration.plugin_id
+            ):
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            tools = registration.names
             if tools & server.disabled_tools or (
                 server.enabled_tools is not None and not tools <= server.enabled_tools
             ):
@@ -528,7 +602,7 @@ async def _skills(
             and isinstance(name, str)
             and name
             and skill.get("enabled") is True
-            and _allowed_plugin(skill.get("pluginId"), team=not plugins)
+            and _allowed_plugin(skill.get("pluginId"), enabled=plugins)
         ):
             available[path] = name
     if any(str(path) not in available for path in paths):
@@ -536,11 +610,13 @@ async def _skills(
     return tuple((available[str(path)], path) for path in paths)
 
 
-async def _start_thread(
+async def start_chatgpt_thread(
     call: StartupCall,
     workspace: AgentWorkspace,
     scratch: Path,
     profile: CodexLaunchProfile | None,
+    *,
+    home: Path,
 ) -> ChatGPTThread:
     cwd = str(workspace.root)
     response = await call("config/read", {"cwd": cwd, "includeLayers": False})
@@ -576,18 +652,35 @@ async def _start_thread(
         if workspace.mcp is True
         else {}
     )
+    mcp = _McpStartup(servers, plugins=plugins)
+    overrides = {
+        f"mcp_servers.{name}.enabled": False for name in sorted(names - servers.keys())
+    }
+    if not call.team and not workspace.mcp:
+        overrides["features.apps"] = False
+    if plugins:
+        registrations = await plugin_servers(call, config.get("plugins", {}), home)
+        if len(names | registrations.servers.keys()) > SERVER_LIMIT:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        for identity in sorted(registrations.unavailable):
+            overrides[f"plugins.{identity}.enabled"] = False
+        for name, identity in registrations.servers.items():
+            if name in servers and servers[name].plugin:
+                mcp.plugin_ids[name] = identity
+            else:
+                overrides[f"plugins.{identity}.mcp_servers.{name}.enabled"] = False
+    if any(
+        server.plugin and name not in mcp.plugin_ids for name, server in servers.items()
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     del config, response, origins
     skills = await _skills(call, cwd, workspace.skills, plugins=plugins)
-    mcp = _McpStartup(servers, plugins=plugins)
     call.observe = mcp.observe
     environment = {"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}
     started = await call(
         "thread/start",
         {
-            "config": {
-                f"mcp_servers.{name}.enabled": False
-                for name in sorted(names - servers.keys())
-            },
+            "config": overrides,
             "cwd": cwd,
             "ephemeral": True,
             "modelProvider": provider,
@@ -627,13 +720,13 @@ async def _start_thread(
         kind = item.get("type")
         if (
             item.get("scriptPath") is not None
-            or not _allowed_plugin(item.get("pluginId"), team=not plugins)
+            or not _allowed_plugin(item.get("pluginId"), enabled=plugins)
             or item.get("environmentId") not in (None, "local")
         ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         if kind in _NATIVE_ITEMS:
             return
-        if kind in ("plugin", "pluginToolCall") and item.get("pluginId") is not None:
+        if kind == "plugin" and item.get("pluginId") is not None:
             return
         if kind == "sleep" and profile is None:
             identity = item.get("id")
@@ -646,15 +739,17 @@ async def _start_thread(
             ):
                 raise NativeItemRefused()
             return
-        if profile is None and kind != "mcpToolCall":
+        if profile is None and kind not in ("mcpToolCall", "pluginToolCall"):
             raise NativeItemRefused()
         server, tool = item.get("server"), item.get("tool")
         if (
-            kind != "mcpToolCall"
+            kind not in ("mcpToolCall", "pluginToolCall")
+            or (kind == "pluginToolCall" and item.get("pluginId") is None)
             or not isinstance(server, str)
             or not isinstance(tool, str)
             or server not in inventory
-            or tool not in inventory[server]
+            or tool not in inventory[server].names
+            or item.get("pluginId") != inventory[server].plugin_id
         ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
@@ -720,7 +815,7 @@ async def run_chatgpt_turn(
     ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     del account
-    thread = await _start_thread(call, workspace, scratch, profile)
+    thread = await start_chatgpt_thread(call, workspace, scratch, profile, home=home)
     thread_id, model = thread.thread_id, thread.model
 
     def observe(notice: Notification) -> None:

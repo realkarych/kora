@@ -44,6 +44,12 @@ def sqlite_storage_width(field: ColumnElement[object]) -> ColumnElement[int]:
     )
 
 
+SQLITE_RUN_WIDTH = sum(
+    (sqlite_storage_width(column(field.name)) for field in run.c),
+    literal(SQLITE_RECORD_HEADER_MAX),
+)
+
+
 def _sqlite_markers() -> ColumnElement[bool]:
     valid = and_(
         *(func.typeof(value) == "text" for value in SQLITE_INLINE_VALUES),
@@ -61,13 +67,12 @@ def _sqlite_markers() -> ColumnElement[bool]:
     return case((valid, match), else_=false())
 
 
+_SQLITE_INPUT_MARKERS = _sqlite_markers()
+
+
 def _sqlite_parent_match(
     namespace_id: str, graph_id: str, version_id: str, max_parent_bytes: int
 ) -> ColumnElement[bool]:
-    width = sum(
-        (sqlite_storage_width(column(field.name)) for field in run.c),
-        literal(SQLITE_RECORD_HEADER_MAX),
-    )
     tag = column("input_encoding_version", Integer())
     match = and_(
         column("namespace_id").collate("BINARY") == namespace_id,
@@ -75,9 +80,9 @@ def _sqlite_parent_match(
         column("graph_version_id").collate("BINARY") == version_id,
         func.typeof(tag) == "integer",
         tag == 1,
-        _sqlite_markers(),
+        _SQLITE_INPUT_MARKERS,
     )
-    return case((width <= max_parent_bytes, match), else_=false())
+    return case((SQLITE_RUN_WIDTH <= max_parent_bytes, match), else_=false())
 
 
 def _postgres_parent_match(

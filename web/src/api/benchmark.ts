@@ -51,12 +51,20 @@ export function effort(values: FormDataEntryValue[], slots: number) {
   }) }
 }
 
-function issueHint(issue: string) {
+export function matrixLimits(live: boolean, parallel: number) {
+  return { max_trials: 36, max_events: 400, max_attempts: live ? 4 : 64, timeout_seconds: 10, max_parallel: parallel }
+}
+
+export function recordingLimit(limits = matrixLimits(false, 1)) {
+  return `${String(limits.max_attempts)} attempts and ${String(limits.max_events)} events`
+}
+
+function issueHint(issue: string, limits: ReturnType<typeof matrixLimits>) {
   switch (issue) {
     case 'unsupported_graph': return 'Check the version and review rule. Live trials need one isolated structured agent with all parameters. Try recordings for other graphs.'
     case 'profile_unavailable': return 'Refresh review and select an available profile.'
     case 'input_mismatch': return 'Check the graph input schema against the reviewed parameters.'
-    case 'recording_limit': return 'Choose a recording within four attempts and 400 events.'
+    case 'recording_limit': return `Choose a recording with at most ${recordingLimit(limits)}.`
     case 'recording_mismatch': return 'Choose a recording with matching inputs, rule and version.'
     default: return 'Check the reviewed case and version.'
   }
@@ -65,7 +73,7 @@ function issueHint(issue: string) {
 type PreviewRequest = {
   mode: string; repeats: number; plain: boolean; soft_usd: FormDataEntryValue | null
   variants: { variant_id: FormDataEntryValue | null }[]
-  limits: Record<string, number>
+  limits: ReturnType<typeof matrixLimits>
 }
 
 export function previewMatrix(value: unknown, request: PreviewRequest, caseIds: string[]) {
@@ -92,7 +100,7 @@ export function previewMatrix(value: unknown, request: PreviewRequest, caseIds: 
     if (cell.issue !== null) {
       const issue = text(cell.issue)
       issues.add(text(cell.case_id) + ' · Round ' + String(cell.repeat) + ' · ' + text(cell.variant_id) + ' · ' + issue.replaceAll('_', ' '))
-      hints.add(issueHint(issue))
+      hints.add(issueHint(issue, request.limits))
     }
   })
   return {

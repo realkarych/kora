@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { runnerImport } from 'vite'
 import type * as Api from '../../src/api/benchmark.ts'
 
-const { module: { effort, previewMatrix } } = await runnerImport<typeof Api>('./src/api/benchmark.ts')
+const { module: { effort, matrixLimits, previewMatrix, recordingLimit } } = await runnerImport<typeof Api>('./src/api/benchmark.ts')
 
 await test('effort is optional per graph variant and follows case and repeat order', () => {
   const variants = [[], ['0', '2', '1', '10080']]
@@ -27,6 +27,20 @@ const cell = { case_id: 'claim', repeat: 1, variant_id: 'routing', issue: null }
 const preview = { ...request, baseline: 'routing', checker: 'f'.repeat(64), state: 'preview', plan_digest: 'a'.repeat(64),
   publication: false, external_writes: false, production_triggers: false, inbox_waits: 0, trials: 2, with_model: 1,
   without_model: 1, usd_estimate: null, known_usd: '0', budget: 'unknown', preflight: [{ ...cell, variant_id: 'code' }, cell] }
+
+await test('recorded previews and hints use the recording limits and keep live inference unchanged', () => {
+  const recorded = { ...request, mode: 'recorded', limits: matrixLimits(false, 2) }
+  const response = { ...preview, ...recorded, preflight: [preview.preflight[0], { ...cell, issue: 'recording_limit' }] }
+
+  const blocked = previewMatrix(response, recorded, ['claim'])
+  const changed = () => previewMatrix({ ...response, limits: matrixLimits(true, 2) }, recorded, ['claim'])
+
+  assert.deepEqual(matrixLimits(true, 1), request.limits)
+  assert.deepEqual(recorded.limits, { ...request.limits, max_attempts: 64, max_parallel: 2 })
+  assert.equal(recordingLimit(), '64 attempts and 400 events')
+  assert.match(blocked.hints[0] ?? '', /64 attempts and 400 events/u)
+  assert.throws(changed)
+})
 
 await test('eligibility comes from preflight for the selected rule, version and profile', () => {
   const issues = ['unsupported_graph', 'profile_unavailable', 'input_mismatch', 'recording_limit', 'recording_mismatch']

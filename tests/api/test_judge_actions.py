@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -299,12 +300,12 @@ async def test_configured_judge_replays_after_restart(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("peer", "policy", "reason"),
+    ("make_peer", "policy", "reason"),
     [
-        (Peer(), JudgePolicy(), "provider denied"),
-        (Peer(harnesses=("codex",)), POLICY, "harness"),
+        (Peer, JudgePolicy(), "provider denied"),
+        (lambda: Peer(harnesses=("codex",)), POLICY, "harness"),
         (
-            Peer(
+            lambda: Peer(
                 REVIEWER.model_copy(
                     update={"target": SPEC.target.model_copy(update={"model": "other"})}
                 )
@@ -312,19 +313,24 @@ async def test_configured_judge_replays_after_restart(
             POLICY,
             "model",
         ),
-        (Peer(REVIEWER.model_copy(update={"skills": ()})), POLICY, "skill"),
-        (Peer(drift=True), POLICY, "manifest"),
-        (Peer(REVIEWER.model_copy(update={"max_subagents": 0})), POLICY, "subagent"),
+        (lambda: Peer(REVIEWER.model_copy(update={"skills": ()})), POLICY, "skill"),
+        (lambda: Peer(drift=True), POLICY, "manifest"),
+        (
+            lambda: Peer(REVIEWER.model_copy(update={"max_subagents": 0})),
+            POLICY,
+            "subagent",
+        ),
     ],
 )
 async def test_refused_before_invocation(
     database: Database,
     api_capture: Capture,
-    peer: Peer,
+    make_peer: Callable[[], Peer],
     policy: JudgePolicy,
     reason: str,
 ) -> None:
     saved = await recorded(database)
+    peer = make_peer()
     app = application(saved, api_capture, AuthorityClock(), peer, policy)
     path = PATH.format(run=saved.request.cases[0].baseline_run_id)
 
@@ -529,18 +535,22 @@ async def test_judge_http_cli_mcp_parity(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("peer", "status"),
+    ("make_peer", "status"),
     [
-        (Peer(interrupted=True), "unavailable"),
-        (Peer(wrong_target=True), "error"),
-        (Peer(skill=b"drift"), "error"),
+        (lambda: Peer(interrupted=True), "unavailable"),
+        (lambda: Peer(wrong_target=True), "error"),
+        (lambda: Peer(skill=b"drift"), "error"),
     ],
 )
 async def test_uncertain_delivery_is_reserved(
-    database: Database, api_capture: Capture, peer: Peer, status: str
+    database: Database,
+    api_capture: Capture,
+    make_peer: Callable[[], Peer],
+    status: str,
 ) -> None:
     saved = await recorded(database)
     path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    peer = make_peer()
     app = application(saved, api_capture, AuthorityClock(), peer)
 
     async with client_for(app) as client:

@@ -19,10 +19,11 @@ from kora.engine.graph_version_identity import (
     prepare_graph_version_identity,
     read_graph_version_identity,
 )
-from kora.ir.graph_json import render_deployment_ir
+from kora.ir.graph_json import render_deployment_ir, render_object
 from kora.ir.json import JsonObject
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import DIGEST, START, Seeder
+from tests.support.call_observation import ObservedCalls, observing_calls
 
 LIMITS = GraphVersionIdentityLimits(100_000, 200_029)
 VECTOR = GraphVersionDigests(
@@ -385,3 +386,68 @@ def test_graph_version_identity_discards_private_failure_and_serialization() -> 
             if name in private_by_entry:
                 assert private_by_entry[name].isdisjoint(traceback.tb_frame.f_locals)
             traceback = traceback.tb_next
+
+
+def test_identity_verifies_compact_values_without_iterative_rendering() -> None:
+    raw = {
+        "z": [{"m": "a\n\u007f😀", "a": None}, {"v": [1, 1.0, -0.0, 1e-300]}],
+        "a": [{"x": "k" * 2048}] * 8,
+    }
+    prepared = prepare_graph_version_identity(raw, {"copy": raw}, limits=LIMITS)
+    row = detached_row(prepared)
+    pin = pin_for(row)
+    changed = replace(row, ir=prepared.values.ir.replace("kk", "kb", 1))
+    calls = ObservedCalls()
+
+    with observing_calls(calls, read_graph_version_identity.__code__):
+        checked = read_graph_version_identity(row, pin, limits=LIMITS)
+    with pytest.raises(GraphValueRejected) as refused:
+        read_graph_version_identity(changed, pin, limits=LIMITS)
+
+    assert checked.values.ir == raw
+    assert checked.values.execution_contract == {"copy": raw}
+    assert checked.values.ir is not checked.values.execution_contract["copy"]
+    assert refused.value.reason is GraphValueFailure.INVALID
+    assert render_object.__code__ not in calls.functions
+
+
+@pytest.mark.parametrize("deep", [True, False])
+def test_identity_keeps_iterative_depth_and_large_integer_support(
+    deep: bool,
+) -> None:
+    raw: JsonObject = {"value": 0 if deep else 10**5000 - 1}
+    if deep:
+        for _ in range(1500):
+            raw = {"nested": raw}
+    prepared = prepare_graph_version_identity(raw, {"n": 1}, limits=LIMITS)
+    row = detached_row(prepared)
+
+    checked = read_graph_version_identity(row, pin_for(row), limits=LIMITS)
+
+    assert checked.canonical_ir == prepared.values.ir
+    assert checked.ir_digest == prepared.digests.ir_digest
+
+
+@pytest.mark.parametrize(
+    ("contract", "reason"),
+    [
+        ('{"a":1,"\\u0061":2}', GraphValueFailure.INVALID),
+        ('{"a":1e999}', GraphValueFailure.INVALID),
+        ('{"a":NaN}', GraphValueFailure.INVALID),
+        ('{"a": 1}', GraphValueFailure.INVALID),
+        ('{"a":1e2}', GraphValueFailure.BUDGET),
+        ('{"a":"\x7f"}', GraphValueFailure.BUDGET),
+    ],
+)
+def test_identity_refuses_noncanonical_contract_with_matching_digests(
+    contract: str, reason: GraphValueFailure
+) -> None:
+    pair = EncodedGraphValues('{"n":0}', contract)
+    digests = expected_digests(pair, historical=True)
+    row = detached_row(PreparedGraphVersionIdentity(pair, digests))
+    limits = replace(LIMITS, max_encoded_bytes=len(pair.ir) + len(contract))
+
+    with pytest.raises(GraphValueRejected) as refused:
+        read_graph_version_identity(row, pin_for(row), limits=limits)
+
+    assert refused.value.reason is reason

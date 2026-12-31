@@ -5,13 +5,17 @@ from typing import cast
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
-    ObjectReader,
     TextBudget,
     render_object,
 )
 from kora.db.types import DIGEST_LENGTH
+from kora.engine.graph_output_sources import output_path
 from kora.engine.graph_type_references import array_text
-from kora.engine.graph_types import read_document, read_graph_type_contracts
+from kora.engine.graph_types import (
+    decode_admitted_object,
+    read_document,
+    read_graph_type_contracts,
+)
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.output_schemas import validate_output_schemas
 
@@ -46,11 +50,30 @@ def read_output_text(value: object, digest: str, budget: TextBudget) -> str:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class DecodedOutputInputs:
+    raw: JsonObject
+    records: list[JsonObject]
+    path: list[str]
+    remaining: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class OutputInputs:
     ir_text: str
     types_text: str
     path_text: str
     remaining: int
+
+    def decode(
+        self, checked: "CheckedInventorySources | None" = None
+    ) -> DecodedOutputInputs:
+        records = read_output_source_records(
+            self.ir_text, self.types_text, checked=checked
+        )
+        path = output_path(saved_array(self.path_text))
+        return DecodedOutputInputs(
+            decode_admitted_object(self.ir_text), records, path, self.remaining
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False, init=False)
@@ -117,7 +140,7 @@ def admit_output_inputs(
 
 
 def saved_array(text: str) -> list[JsonValue]:
-    value = ObjectReader('{"v":' + text + "}").object()["v"]
+    value = decode_admitted_object('{"v":' + text + "}")["v"]
     if not isinstance(value, list):
         raise GraphValueRejected(GraphValueFailure.INVALID)
     return value

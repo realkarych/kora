@@ -1,4 +1,4 @@
-import { attemptUpdate, outstanding, reviewRequested, runEvent, terminal, waitTimedOut } from './runStates'
+import { attemptUpdate, outstanding, reviewRequested, runEvent, terminal, waitReason, waitTimedOut } from './runStates'
 import { restoreFocus } from './runNavigation'
 import Usage from './Usage'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -118,7 +118,8 @@ function Steps({ mapped, events, result, inspectStep, inspecting }: StepProps & 
       return <li key={node}>
         <div className="step-context" id={stepId + '-context'}>
           <div className="step-status">
-            <RunState state={state} observation={update?.observation} review={reviewRequested(events, event)}>
+            <RunState state={state} observation={update?.observation} review={reviewRequested(events, event)}
+              waitReason={waitReason(evidence)}>
               <EventKind event={evidence} />
             </RunState>
             {update?.note && <span className="step-claim">{update.note}</span>}

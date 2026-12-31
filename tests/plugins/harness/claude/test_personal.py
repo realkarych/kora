@@ -395,6 +395,10 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
         ("api_error", "claude_api_error"),
         ("login", "claude_authentication_failed"),
         ("login_result", "claude_authentication_failed"),
+        ("login_result_no_terminal_reason", "claude_authentication_failed"),
+        ("invalid_api_key", "claude_authentication_failed"),
+        ("oauth_expired", "claude_authentication_failed"),
+        ("embedded_login", "claude_authentication_failed"),
         ("unauthorized", "claude_authentication_failed"),
         ("auth_code", "claude_authentication_failed"),
         ("team_login", "claude_api_error"),
@@ -455,6 +459,18 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
         message["content"] = [
             {"type": "text", "text": "Not logged in · Please run /login"}
         ]
+    elif change == "invalid_api_key":
+        message["content"] = [
+            {"type": "text", "text": "Invalid API key · Fix external API key"}
+        ]
+    elif change == "oauth_expired":
+        message["content"] = [
+            {"type": "text", "text": "OAuth token has expired. Refresh required."}
+        ]
+    elif change == "embedded_login":
+        message["content"] = [
+            {"type": "text", "text": "API Error: 401 · Please run /login"}
+        ]
     elif change == "unauthorized":
         result["api_error_status"] = 401
     elif change == "team_version":
@@ -486,9 +502,11 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
     ]
     if change == "auth_code":
         events[2]["error"] = "authentication_failed"
-    elif change == "login_result":
+    elif change in ("login_result", "login_result_no_terminal_reason"):
         del events[2]
         result["result"] = "Not logged in · Please run /login"
+        if change == "login_result_no_terminal_reason":
+            del result["terminal_reason"]
     if change == "trailing":
         events.append(result)
     elif change == "repeated":
@@ -524,3 +542,151 @@ async def test_plain_sign_in_refusal_before_init_is_private(
     expected = "claude_invalid_stream" if team else "claude_authentication_failed"
     assert failure.value.args == (expected,)
     assert not sink.ledger.rows()
+
+
+@pytest.mark.asyncio
+async def test_structured_output_retry_with_login_phrase_keeps_usage_and_result_error(
+    tmp_path: Path,
+) -> None:
+    workspace = AgentWorkspace.scratch(tmp_path / "scratch", "/bin")
+    sink = ClaudeUsageSink()
+    events: list[JsonObject] = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "session",
+            "claude_code_version": CLAUDE_VERSION,
+            "model": MODEL,
+            "apiKeySource": "none",
+            "permissionMode": "dontAsk",
+            "cwd": str(workspace.root),
+            "tools": ["StructuredOutput"],
+            "mcp_servers": [],
+        },
+        {
+            "type": "assistant",
+            "session_id": "session",
+            "message": {
+                "id": "msg_1",
+                "role": "assistant",
+                "model": MODEL,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "The prompt mentioned: Please run /login",
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 5,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                },
+            },
+        },
+        {
+            "type": "result",
+            "session_id": "session",
+            "subtype": "error_max_structured_output_retries",
+            "terminal_reason": "max_turns",
+            "is_error": True,
+            "num_turns": 2,
+            "result": "Failed structured output; answer quoted Please run /login",
+            "modelUsage": {
+                MODEL: {
+                    "inputTokens": 11,
+                    "outputTokens": 7,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                }
+            },
+            "permission_denials": [],
+        },
+    ]
+    reader = asyncio.StreamReader(limit=FRAME_BYTES)
+    for event in events:
+        reader.feed_data(json.dumps(event).encode() + b"\n")
+    reader.feed_eof()
+
+    with pytest.raises(PersonalResultError):
+        await read_claude_turn(
+            reader, sink, SCHEMA, workspace, read_only=True, team=False
+        )
+
+    rows = sink.ledger.rows()
+    assert len(rows) == 1
+    assert rows[0].model == MODEL
+    assert rows[0].input_tokens == 11
+    assert rows[0].output_tokens == 7
+    coverage = sink.ledger.coverage(result_seen=True)
+    assert not coverage.attribution_gap
+    assert not coverage.observation_gap
+
+
+@pytest.mark.asyncio
+async def test_pre_init_json_with_login_phrase_parses_normally(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "Please run " / "login"
+    root.parent.mkdir()
+    workspace = AgentWorkspace.scratch(root, "/bin")
+    sink = ClaudeUsageSink()
+    events: list[JsonObject] = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "session",
+            "claude_code_version": CLAUDE_VERSION,
+            "model": MODEL,
+            "apiKeySource": "none",
+            "permissionMode": "dontAsk",
+            "cwd": str(workspace.root),
+            "tools": ["StructuredOutput"],
+            "mcp_servers": [],
+        },
+        {
+            "type": "assistant",
+            "session_id": "session",
+            "message": {
+                "id": "msg_1",
+                "role": "assistant",
+                "model": MODEL,
+                "content": [{"type": "text", "text": "done"}],
+                "usage": {
+                    "input_tokens": 5,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                },
+            },
+        },
+        {
+            "type": "result",
+            "session_id": "session",
+            "subtype": "success",
+            "terminal_reason": "completed",
+            "is_error": False,
+            "num_turns": 1,
+            "structured_output": {"summary": "ok"},
+            "modelUsage": {
+                MODEL: {
+                    "inputTokens": 5,
+                    "outputTokens": 3,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                }
+            },
+            "permission_denials": [],
+        },
+    ]
+    reader = asyncio.StreamReader(limit=FRAME_BYTES)
+    for event in events:
+        reader.feed_data(json.dumps(event).encode() + b"\n")
+    reader.feed_eof()
+
+    result = await read_claude_turn(
+        reader, sink, SCHEMA, workspace, read_only=True, team=False
+    )
+
+    assert result.output is not None
+    assert result.output.value == {"summary": "ok"}

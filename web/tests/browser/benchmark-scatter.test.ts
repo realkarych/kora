@@ -24,6 +24,68 @@ const report: Matrix = {
   ],
 }
 
+await test('zero completed trials have unknown pass rates until there is an observation', () => {
+  const states = ['timeout', 'running', 'failed', 'cancelled']
+  const scores = report.scores.slice(0, 2).map(score => ({ ...score, quality: 0, first: 0, stable: 0, incomplete: 4 }))
+  const empty = { ...report, scores, completed: 0, rows: [] }
+
+  const receipts = states.map(state => renderToStaticMarkup(createElement(Scatter, { report: { ...empty, state } })))
+  const partial = renderToStaticMarkup(createElement(Scatter, { report: { ...empty, state: 'timeout', completed: 1 } }))
+
+  for (const html of receipts) {
+    assert.match(html, /0 of 8 trials completed.*Pass rates are unknown/u)
+    assert.doesNotMatch(html, /0%|benchmark-plot|Horizontal axis|Unknown state/u)
+  }
+  assert.match(receipts.join(''), /Timed out.*Running.*Refresh review.*Failed.*Cancelled/u)
+  assert.match(partial, /timeout · 1 of 8 trials.*benchmark-plot.*0%/u)
+})
+
+await test('graph prices take priority, then coverage, with ties going to tokens', () => {
+  const code = { ...base, id: 'code', cost: '0', version: null, profile: null, tokens: 0 }
+  const subscription = { ...base, cost: null, known: '0' }
+  const other = { ...subscription, id: 'other' }
+  const cases = [
+    [code, subscription, other],
+    [code, subscription, { ...other, tokens: null }],
+    [code, { ...subscription, tokens: null, latency: null }],
+    [code, { ...base, cost: '0' }, other],
+    [code, subscription, { ...other, cost: '0.1' }],
+    [base, { ...base, id: 'other' }],
+  ]
+
+  const charts = cases.map(scores => renderToStaticMarkup(createElement(Scatter, { report: { ...report, scores } })))
+
+  assert.deepEqual(charts.map(html => /aria-label="Pass rate by ([^"]+)"/u.exec(html)?.[1]),
+    ['Tokens', 'Latency (ms)', 'Cost USD', 'Cost USD', 'Cost USD', 'Cost USD'])
+})
+
+await test('mean latency trims floating-point tails while keeping nonzero sub-nanosecond values distinct from zero', () => {
+  const values: [number | null, string | null][] = [
+    [0, '0 ms'],
+    [0.0000004, '&lt;0.000001 ms'],
+    [0.009925000000000002, '0.009925 ms'],
+    [12.3456789, '12.346 ms'],
+    [30930.788, '30930.788 ms'],
+    [257586.66899999997, '257586.669 ms'],
+    [5400000, '5400000 ms'],
+    [null, null],
+  ]
+  const scores = values.map(([latency], i) =>
+    ({ ...base, id: i ? 'variant-' + String(i) : base.id, cost: null, tokens: null, latency }))
+
+  const html = renderToStaticMarkup(createElement(Scatter, { report: { ...report, scores } }))
+
+  assert.match(html, /0 ms.*&lt;0\.001 µs.*9\.925 µs.*12\.35 ms.*30\.9 s.*4\.3 min.*1\.5 h.*Unknown latency/u)
+  assert.doesNotMatch(html, /257586\.66899999997|0\.009925000000000002/u)
+  for (const [, expectedMarkup] of values) {
+    if (expectedMarkup !== null) {
+      assert(html.includes('title="' + expectedMarkup + '"'))
+      assert(html.includes('· ' + expectedMarkup + '</title>'))
+      assert(html.includes('· ' + expectedMarkup + '"'))
+    }
+  }
+})
+
 await test('equal pass rates retain both changes and show exact savings', () => {
   const element = createElement(Scatter, { report })
 

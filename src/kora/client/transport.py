@@ -130,6 +130,7 @@ from kora.models.launchable_graphs import (
     SetDefaultCommand,
     VersionId,
 )
+from kora.models.live_benchmark import MatrixRequest
 from kora.models.personal_inbox import (
     InboxFilter,
     ItemId,
@@ -2307,7 +2308,11 @@ class KoraClient:
                 ns=quote(namespace, safe=""), run=quote(run_id, safe="")
             ),
             decode,
-            body=command.model_dump(mode="json"),
+            body=command.model_dump(
+                mode="json",
+                exclude_unset=isinstance(command.operation, MatrixRequest)
+                and command.operation.mode == "recorded",
+            ),
             response_limit=HISTORY_BYTES,
         )
 

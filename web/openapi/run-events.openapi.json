@@ -1,6 +1,14 @@
 {
   "components": {
     "schemas": {
+      "AdmissionWaitReason": {
+        "enum": [
+          "concurrency_limit",
+          "execution_recovery"
+        ],
+        "title": "AdmissionWaitReason",
+        "type": "string"
+      },
       "ApiError": {
         "additionalProperties": false,
         "properties": {
@@ -767,9 +775,13 @@
                 "$ref": "#/components/schemas/ExecutionFailureReason"
               },
               {
+                "$ref": "#/components/schemas/AdmissionWaitReason"
+              },
+              {
                 "type": "null"
               }
             ],
+            "description": "On node.waiting, concurrency_limit or execution_recovery records why the wait started. The cause may have changed since then. A missing or null reason leaves the cause unknown.",
             "title": "Reason"
           },
           "run_id": {

@@ -19,7 +19,7 @@ from kora.engine.run_analytics import (
 from kora.ir.cost import Completeness, ModelCost, RunCost
 from kora.ir.node import ErrorClass
 from kora.models.run_cost import AttemptCost, NodeCost, RunCostTree, TokenTotals
-from kora.models.run_events import RunEvent, SystemEventActor
+from kora.models.run_events import AdmissionWaitReason, RunEvent, SystemEventActor
 
 BASE = datetime(2026, 12, 27, tzinfo=UTC)
 RUN = "run_" + "0" * 25
@@ -42,7 +42,7 @@ def event(
     attempt: int | None = None,
     *,
     run: int = 1,
-    reason: ErrorClass | None = None,
+    reason: ErrorClass | AdmissionWaitReason | None = None,
     targets: tuple[str, ...] | None = None,
 ) -> RunEvent:
     return RunEvent(
@@ -469,6 +469,25 @@ def test_cost_inventory_survives_missing_event_page_and_keeps_priced_zero() -> N
     assert result.attempts == 1
     assert result.spend == Spend("complete", Decimal(0), Decimal(0))
     assert result.spend.fully_priced
+
+
+@pytest.mark.parametrize("reason", list(AdmissionWaitReason))
+def test_wait_start_reason_does_not_change_review_metrics(
+    reason: AdmissionWaitReason,
+) -> None:
+    base = completed()
+    unknown = replace(
+        base, events=(*base.events[:2], event(3, 1, "node.waiting", "draft"))
+    )
+    recorded = replace(
+        base,
+        events=(*base.events[:2], event(3, 1, "node.waiting", "draft", reason=reason)),
+    )
+
+    result = history(recorded)
+
+    assert result == history(unknown)
+    assert result.runs[base.run_id].steps["draft"].reason is None
 
 
 def test_open_approval_has_no_duration_or_human_effort() -> None:

@@ -3,8 +3,10 @@ from typing import cast
 
 import pytest
 
-from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected
+from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, TextBudget
+from kora.engine.graph_output_values import check_inventory_sources
 from kora.engine.graph_schema_preparation import prepare_graph_schema
+from kora.engine.graph_type_references import array_text
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.structured_schema_evaluation_policy import EvaluationRefused
 from kora.ir.structured_schema_input import (
@@ -297,3 +299,35 @@ def test_graph_schema_preparation_detaches_owned_inputs() -> None:
     )
     assert cast(JsonObject, documents[-1]["schema"])["description"] == "original"
     assert len(documents) == 2
+
+
+def test_checked_schema_requires_the_exact_graph_and_type_bytes() -> None:
+    ir, records = saved_types({})
+    candidate = schema_candidate({"type": "string"})
+    text = array_text(records, TextBudget(100_000))
+    checked, _ = check_inventory_sources(ir, text)
+    size = input_size(ir, records, candidate)
+
+    restored = prepare_graph_schema(
+        ir, text, candidate, max_encoded_bytes=size, checked=checked
+    )
+    with pytest.raises(GraphValueRejected) as short:
+        prepare_graph_schema(
+            ir, text, candidate, max_encoded_bytes=size - 1, checked=checked
+        )
+    with pytest.raises(GraphValueRejected) as unchecked:
+        prepare_graph_schema(ir, text, candidate, max_encoded_bytes=size)
+    with pytest.raises(GraphValueRejected) as changed_graph:
+        prepare_graph_schema(
+            ir + " ", text, candidate, max_encoded_bytes=size + 1, checked=checked
+        )
+    with pytest.raises(GraphValueRejected) as changed_types:
+        prepare_graph_schema(
+            ir, "[]", candidate, max_encoded_bytes=size, checked=checked
+        )
+
+    assert isinstance(restored, PreparedStructuredSchemaInput)
+    assert short.value.reason is GraphValueFailure.BUDGET
+    assert unchecked.value.reason is GraphValueFailure.INVALID
+    assert changed_graph.value.reason is GraphValueFailure.INVALID
+    assert changed_types.value.reason is GraphValueFailure.INVALID

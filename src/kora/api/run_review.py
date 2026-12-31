@@ -9,6 +9,7 @@ import httpx
 from fastapi import FastAPI
 from pydantic import MISSING
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -24,6 +25,7 @@ from kora.api.improvement_routes import (
     assessed_targets,
     graph_draft,
     guard_review,
+    proposal_request,
     propose,
 )
 from kora.api.judge_actions import JudgeReview
@@ -43,6 +45,7 @@ from kora.api.review_contract import contract, review_source
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
 from kora.api.review_matrix import (
+    LEGACY_RECORDED_ATTEMPTS,
     Prepared,
     RunId,
     prepare,
@@ -64,7 +67,11 @@ from kora.api.run_result_route import (
     RunResultUnavailable,
 )
 from kora.db import run_reviews as store
-from kora.db.connection import DatabaseSnapshotRejected, DatabaseWriterRejected
+from kora.db.connection import (
+    WRITER_ENTRY_NATIVE_ERRORS,
+    DatabaseSnapshotRejected,
+    DatabaseWriterRejected,
+)
 from kora.db.maintenance import NativeReadUnavailable
 from kora.db.retention import RetentionSnapshotError
 from kora.db.run_event_reads import run_event_scope
@@ -152,11 +159,49 @@ def _encode(entry: ReviewEntry) -> str:
     return document
 
 
+def _cancel_comparison(report: BenchmarkReport, reason: str) -> BenchmarkReport:
+    return BenchmarkReport.model_validate(
+        {
+            **report.model_dump(),
+            "state": "cancelled",
+            "recommendation": None,
+            "reason": reason,
+        }
+    )
+
+
 def _command_digest(actor: str, command: ReviewCommand) -> str:
     body = command.model_dump_json().encode()
     if isinstance(command.operation, Assess) and command.operation.judge is False:
         body = b"assess.opt-out.v1\0" + body
     return sha256(actor.encode() + body).hexdigest()
+
+
+def _legacy_command_digest(actor: str, command: ReviewCommand) -> str | None:
+    operation = command.operation
+    if (
+        isinstance(operation, Assess)
+        and operation.judge is not True
+        and operation.judge_revision is MISSING
+    ):
+        previous = Assess.model_validate({**operation.model_dump(), "judge": False})
+    elif (
+        isinstance(operation, MatrixRequest)
+        and operation.action == "matrix_run"
+        and operation.mode == "recorded"
+        and "max_attempts" not in operation.limits.model_fields_set
+    ):
+        limits = {
+            **operation.limits.model_dump(),
+            "max_attempts": LEGACY_RECORDED_ATTEMPTS,
+        }
+        previous = MatrixRequest.model_validate(
+            {**operation.model_dump(), "limits": limits}
+        )
+    else:
+        return None
+    body = ReviewCommand(key=command.key, operation=previous).model_dump_json()
+    return sha256(actor.encode() + body.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -284,6 +329,26 @@ class Action:
             ):
                 raise Refused()
 
+    async def store_failure(self, entry: ReviewEntry, *, previous: ReviewEntry) -> None:
+        now = asyncio.get_running_loop().time()
+        deadline = min(now + 0.5, self.access.deadline - 0.25)
+        if deadline <= now:
+            return
+        recovery = replace(self, access=replace(self.access, deadline=deadline))
+        try:
+            async with asyncio.timeout_at(deadline):
+                await recovery.store_entry(entry, previous=previous)
+        except Refused as error:
+            if error.code != Code.CONFLICT:
+                raise
+        except (
+            TimeoutError,
+            DatabaseSnapshotRejected,
+            DatabaseWriterRejected,
+            *WRITER_ENTRY_NATIVE_ERRORS,
+        ):
+            return
+
     async def assess(self, operation: Assess) -> ReviewEntry:
         access = self.access
         selected = access.selected
@@ -393,6 +458,49 @@ class Action:
         await self.store_entry(final, previous=initial)
         return final
 
+    async def _legacy_benchmark(
+        self, reader: AsyncConnection, operation: Matrix, prepared: Prepared
+    ) -> Prepared:
+        legacy = prepared.legacy_approval(operation.soft_usd)
+        if legacy is None or legacy.preview.plan_digest != operation.plan_digest:
+            raise Refused()
+        access = self.access
+        for saved in await store.entries(reader, access.selected.id, access.now):
+            entry = unpack(saved, access.selected)
+            proposal = entry.proposal
+            if (
+                entry.action != "propose"
+                or not proposal
+                or proposal.plan_digest != operation.plan_digest
+                or entry.actor_digest != self.entry.actor_digest
+                or entry.at > self.entry.at
+                or entry.cause_id != proposal.cause_id
+            ):
+                continue
+            request = proposal_request(proposal, operation)
+            command = ReviewCommand(key=entry.key, operation=request)
+            if saved.digest != _command_digest(self.entry.actor_digest, command):
+                raise Refused()
+            _, groups = await history(
+                reader,
+                access.namespace,
+                access.selected,
+                access.now,
+                transcripts=access.transcripts,
+                operator=access.operator,
+                judge_enabled=False,
+            )
+            group = groups.get(proposal.cause_id)
+            if not group or group.review.status != "confirmed":
+                raise Refused()
+            if set(entry.sources) != set(group.sources).union(legacy.inputs):
+                raise Refused()
+            current, _ = await propose(reader, access.namespace, group, legacy, request)
+            if current != proposal:
+                raise Refused()
+            return legacy
+        raise Refused()
+
     async def benchmark(
         self,
         operation: Matrix | Handoff | GraphDraft,
@@ -433,8 +541,19 @@ class Action:
                 before = prepared.inputs[recording.baseline_run_id]
                 after = prepared.inputs[recording.candidate_run_id]
                 expected = pair.example.expected
-                baseline = await access.read_result(before.source, before.sample)
-                candidate = await access.read_result(after.source, after.sample)
+                try:
+                    baseline = await access.read_result(before.source, before.sample)
+                    candidate = await access.read_result(after.source, after.sample)
+                except RunResultUnavailable:
+                    if isinstance(operation, Matrix) and current.comparison:
+                        comparison = _cancel_comparison(
+                            current.comparison, "result_unavailable"
+                        )
+                        failed = ReviewEntry.model_validate(
+                            {**current.model_dump(), "comparison": comparison}
+                        )
+                        await self.store_failure(failed, previous=current)
+                    raise
                 if verification and pair == operation.cases[0]:
                     verification.observe(recording.baseline_run_id, baseline)
                     verification.observe(recording.candidate_run_id, candidate)
@@ -546,9 +665,12 @@ class Action:
                         or benchmark.action != "benchmark"
                         or not benchmark.comparison
                         or benchmark.comparison.state != "finished"
-                        or benchmark.comparison.plan_digest
-                        != prepared.preview.plan_digest
                     ):
+                        raise Refused()
+                    digest = benchmark.comparison.plan_digest
+                    if digest != prepared.preview.plan_digest:
+                        prepared = prepared.legacy_approval(operation.soft_usd)
+                    if prepared is None or digest != prepared.preview.plan_digest:
                         raise Refused()
                     draft = None
                     if isinstance(operation, GraphDraft):
@@ -633,9 +755,10 @@ class Action:
                 access.deadline - 0.5,
                 asyncio.get_running_loop().time() + request.limits.timeout_seconds,
             )
+            settled: list[Observation | BaseException] = []
             try:
-                async with asyncio.timeout_at(deadline):
-                    for offset in range(0, len(prepared.cells), width):
+                for offset in range(0, len(prepared.cells), width):
+                    async with asyncio.timeout_at(deadline):
                         await access.current()
                         if current.expires_at and current.expires_at <= access.now:
                             raise Refused(Code.NOT_FOUND)
@@ -658,9 +781,10 @@ class Action:
                             )
                             for cell in prepared.cells[offset : offset + width]
                         ]
-                        identity = (access.selected.id, current.key)
-                        routes.inflight[identity] = tasks
-                        try:
+                    identity = (access.selected.id, current.key)
+                    routes.inflight[identity] = tasks
+                    try:
+                        async with asyncio.timeout_at(deadline):
                             for done in asyncio.as_completed(tasks):
                                 observations.append(await done)
                                 updated = checkpoint(
@@ -670,20 +794,52 @@ class Action:
                                 )
                                 await self.store_entry(updated, previous=current)
                                 current = updated
-                        except asyncio.CancelledError:
-                            if identity not in routes.inflight:
-                                raise Refused() from None
-                            raise
-                        finally:
-                            routes.inflight.pop(identity, None)
-                            for task in tasks:
-                                task.cancel()
-                            await asyncio.gather(*tasks, return_exceptions=True)
+                    except asyncio.CancelledError:
+                        if identity not in routes.inflight:
+                            raise Refused() from None
+                        raise
+                    finally:
+                        routes.inflight.pop(identity, None)
+                        for task in tasks:
+                            task.cancel()
+                        settled = await asyncio.gather(*tasks, return_exceptions=True)
                 return current
-            except TimeoutError:
-                final = checkpoint("timeout")
-            except (ValueError, OSError, httpx.HTTPError):
-                final = checkpoint("failed")
+            except (
+                Refused,
+                RunResultUnavailable,
+                ResultIdentityMismatch,
+                ResultTooLarge,
+                DatabaseSnapshotRejected,
+                DatabaseWriterRejected,
+                NativeReadUnavailable,
+                RetentionSnapshotError,
+                ApprovalCostOverflow,
+                ValueError,
+                OSError,
+                httpx.HTTPError,
+                *WRITER_ENTRY_NATIVE_ERRORS,
+            ) as error:
+                if isinstance(error, Refused) and error.code != Code.CONFLICT:
+                    raise
+                unavailable = error if isinstance(error, RunResultUnavailable) else None
+                for result in settled:
+                    if isinstance(result, SessionRefused) or (
+                        isinstance(result, Refused) and result.code != Code.CONFLICT
+                    ):
+                        raise result from None
+                    if isinstance(result, RunResultUnavailable):
+                        unavailable = result
+                    elif isinstance(result, Observation) and result not in observations:
+                        observations.append(result)
+                if unavailable is not None:
+                    await self.store_failure(checkpoint("failed"), previous=current)
+                    raise unavailable from None
+                if isinstance(error, TimeoutError):
+                    final = checkpoint("timeout")
+                elif isinstance(error, ValueError | OSError | httpx.HTTPError):
+                    final = checkpoint("failed")
+                else:
+                    raise
             await self.store_entry(final, previous=current)
             return final
 
@@ -710,14 +866,7 @@ class Action:
                 and comparison
                 and comparison.state == "running"
             ):
-                comparison = BenchmarkReport.model_validate(
-                    {
-                        **comparison.model_dump(),
-                        "state": "cancelled",
-                        "recommendation": None,
-                        "reason": "stopped",
-                    }
-                )
+                comparison = _cancel_comparison(comparison, "stopped")
             else:
                 raise Refused()
             cancelled = ReviewEntry.model_validate(
@@ -777,27 +926,11 @@ class Action:
                 reader, selected.id, access.now, key=self.command.key
             )
             if saved:
-                if saved[0].digest != self.digest:
-                    if (
-                        not isinstance(operation, Assess)
-                        or operation.judge is True
-                        or operation.judge_revision is not MISSING
-                    ):
-                        raise Refused(Code.IDEMPOTENCY_MISMATCH)
-                    previous = ReviewCommand(
-                        key=self.command.key,
-                        operation=Assess.model_validate(
-                            {**operation.model_dump(), "judge": False}
-                        ),
-                    )
-                    if (
-                        saved[0].digest
-                        != sha256(
-                            self.entry.actor_digest.encode()
-                            + previous.model_dump_json().encode()
-                        ).hexdigest()
-                    ):
-                        raise Refused(Code.IDEMPOTENCY_MISMATCH)
+                digest = saved[0].digest
+                if digest != self.digest and digest != _legacy_command_digest(
+                    self.entry.actor_digest, self.command
+                ):
+                    raise Refused(Code.IDEMPOTENCY_MISMATCH)
                 return ReviewReceipt(
                     run_id=self.entry.run_id,
                     key=self.entry.key,
@@ -850,6 +983,11 @@ class Action:
                     operation.soft_usd,
                     access.now,
                 )
+                if (
+                    operation.action == "benchmark"
+                    and operation.plan_digest != prepared.preview.plan_digest
+                ):
+                    prepared = await self._legacy_benchmark(reader, operation, prepared)
         if isinstance(operation, Remark):
             if remark is None:
                 raise Refused()

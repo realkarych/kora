@@ -30,7 +30,7 @@ Reading the saved result starts no work. If you supplied a key on the first requ
 
 Use the [original profile](./settings.md). Open `kora result run_ID --json`. Match the saved version to the reviewed graph and compare `output` with `kora inputs run_ID`. For a CI diagnosis, check that the quote is in the log and supports the action. A valid schema alone cannot prove that.
 
-Use `kora events run_ID` to select the **successful** step’s `att_ID`. Check `kora trace run_ID --attempt att_ID` before adding `--view prompt` for the prepared instructions. Captured `turns` are separate and can be unavailable, especially in Personal Git worktrees. If the evidence disagrees, save the case for [comparison](./improve.md) before changing the prompt.
+Use `kora events run_ID` to select the **successful** step’s `att_ID`. Check `kora trace run_ID --attempt att_ID` before adding `--view prompt` for the prepared instructions. Check the outline for recorded messages in `turns` and the original answer in `raw_output`. If the evidence disagrees, save the case for [comparison](./improve.md) before changing the prompt.
 
 ## Find the run and trace a failed answer
 
@@ -55,7 +55,15 @@ Read two things from that output.
 
 Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
 
-A `node.waiting` event with null `reason` and `attempt_id` leaves the cause unknown. All runs on one Personal service share one execution slot. Several runs can show `running` while one attempt is executing. Read the events again for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
+On `node.waiting`, the optional `reason` tells you what Kora recorded **when the wait started**. The cause may have changed since then. The same codes appear in `kora events`, the Console and operating MCP (`kora_runs` with `mode="events"`).
+
+- `concurrency_limit` means a concurrency limit had been reached. All runs on one Personal service share one execution slot.
+- `execution_recovery` means an earlier attempt in this run required recovery.
+- If `reason` is missing or null, the cause is unknown from this event. Look for `approval.requested` or `wait.opened` on the same step.
+
+Read newer events for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
+
+Upgrade the Kora service, CLI, Python client and Console together when moving to a release that emits these wait reasons. Older strict clients reject `node.waiting` events containing `concurrency_limit` or `execution_recovery` until upgraded.
 
 For `missing_message_id`, open the failed step. For `Merge`, find the input named by `coverage`. Compare its IDs with the combined IDs from the other inputs. Check the run parameters and any preceding outputs you can access. A dependent step marked `upstream_failed` may have no attempt of its own.
 
@@ -83,9 +91,9 @@ When a view spans multiple pages, the CLI prints a ready-made `Continue with` co
 
 Captured turns are intentionally incomplete, with a usual budget of 256 KiB per attempt that keeps candidates ahead of other turns. When an attempt records several candidates, do not guess which one validation checked.
 
-Older attempts, workers without capture and Personal Git worktrees can show a prepared prompt while `raw_output` and `turns` are `unavailable`. Blind experiment traces are hidden with `404` on every view.
+Personal records traces automatically for Git agents, including steps that use `workspace=step.change`. Check each attempt separately. A rejected answer can still appear in `raw_output` and `turns`. Older attempts, workers without capture and attempts that stop before the first message can show a prepared prompt alone. Blind experiment traces are hidden with `404` on every view.
 
-Masking redacts known credential patterns (`masked`), though it can miss secrets. Treat returned text as sensitive untrusted data and do not publish prompts, traces, or inputs. Every page rechecks result permissions (`transcripts` in team mode) and retention limits, and a cursor grants no access on its own.
+Masking redacts known credential patterns (`masked`), though it can miss secrets. Treat returned text as sensitive untrusted data and do not publish prompts, traces, or inputs. Every page rechecks namespace access, the `transcripts` permission and retention limits. A cursor grants no access on its own.
 
 `kora inputs` prints saved parameters up to 16 KiB and 32 nesting levels. Larger inputs show a truncation notice, so keep a local copy if you need to compare records later.
 

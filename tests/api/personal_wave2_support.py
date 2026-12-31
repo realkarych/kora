@@ -1,7 +1,7 @@
 import asyncio
 import json
 import sys
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,8 +23,10 @@ from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import LoggingSettings
+from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
+from kora.standalone.personal_repositories import PersonalRepositories
 from tests.api.personal_mcp import running_worker
 from tests.api.support import lifespan
 from tests.api.test_report_scenario import RecordedPair, recorded_service
@@ -233,6 +235,8 @@ class Workflow:
         until_swept: bool = False,
         pair: RecordedPair | None = None,
         frames: bytes | None = None,
+        projects: PersonalRepositories | None = None,
+        edit: Callable[[AgentWorkspace], None] | None = None,
     ) -> AsyncGenerator[tuple[KoraClient, Database], None]:
         if not source:
             restarted = await asyncio.to_thread(
@@ -288,6 +292,8 @@ class Workflow:
             pair=pair,
             codex_frames=frames if self.harness == "codex" else None,
             pi_frames=frames if self.harness == "pi" else None,
+            projects=projects,
+            edit=edit,
         )
         app = service.application(self.preparer)
         self.application = app

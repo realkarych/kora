@@ -22,7 +22,7 @@ from kora.engine.graph_version_identity import (
 from kora.engine.improvement_proposals import check_graph_edit, improvement_id
 from kora.models.improvement import GraphDraft, GraphPullRequest, Proposal, Propose
 from kora.models.run_result import RunResult
-from kora.models.run_review import Assessment, ReviewEntry, ReviewInputError
+from kora.models.run_review import Assessment, Matrix, ReviewEntry, ReviewInputError
 
 LIMITS = GraphVersionIdentityLimits(262144, graph_version_read_hash_bytes(262144))
 
@@ -104,6 +104,19 @@ async def propose(
     return proposal, evidence
 
 
+def proposal_request(previous: Proposal, request: Matrix | GraphDraft) -> Propose:
+    return Propose(
+        action="propose",
+        cause_id=previous.cause_id,
+        cases=request.cases,
+        soft_usd=request.soft_usd,
+        kind=previous.edit.kind,
+        plan_digest=previous.plan_digest,
+        min_tasks=previous.min_tasks,
+        severe_reason=previous.severe_reason,
+    )
+
+
 async def graph_draft(
     reader: AsyncConnection,
     ns: str,
@@ -121,6 +134,7 @@ async def graph_draft(
         not entry
         or entry.action != "propose"
         or not entry.proposal
+        or entry.proposal.cause_id != request.cause_id
         or entry.at > verified_at
     ):
         raise ValueError("missing graph proposal")
@@ -128,20 +142,7 @@ async def graph_draft(
     if reviewer in (entry.actor_digest, previous.confirmed_by):
         raise ValueError("independent review required")
     current, proof = await propose(
-        reader,
-        ns,
-        group,
-        prepared,
-        Propose(
-            action="propose",
-            cause_id=request.cause_id,
-            cases=request.cases,
-            soft_usd=request.soft_usd,
-            kind=previous.edit.kind,
-            plan_digest=previous.plan_digest,
-            min_tasks=previous.min_tasks,
-            severe_reason=previous.severe_reason,
-        ),
+        reader, ns, group, prepared, proposal_request(previous, request)
     )
     if current != previous:
         raise ValueError("proposal evidence changed")

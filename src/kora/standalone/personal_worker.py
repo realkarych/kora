@@ -34,6 +34,7 @@ from kora.models.workers import WorkerRegistration
 from kora.plugins.harness.claude.personal import run_claude_turn
 from kora.plugins.harness.claude.personal_stream import ClaudeUsageSink
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
+from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
@@ -341,6 +342,7 @@ class PersonalWorker:
         reason = None
         diagnosis = None
         stage = None
+        codex_refusal = None
         if isinstance(self.channel.draft, UnavailableDraft):
             await complete(asyncio.to_thread(self._unstarted, closure))
             outcome = ErrorClass.HARNESS_ERROR
@@ -480,12 +482,11 @@ class PersonalWorker:
                 )
         elif request is not None:
             descriptor = self.channel.descriptor
-            if request.repository is None:
-                capture = capture_for(
-                    descriptor.attempt_trace_version if descriptor else None,
-                    self.channel.harness,
-                    team=False,
-                )
+            capture = capture_for(
+                descriptor.attempt_trace_version if descriptor else None,
+                self.channel.harness,
+                team=False,
+            )
             harness = self.channel.harness
             sink = {
                 "pi": PiUsageSink,
@@ -574,6 +575,8 @@ class PersonalWorker:
                     ("turn_stop_before_start",),
                 ):
                     stage = failure.stage
+                    if harness == "codex":
+                        codex_refusal = failure.codex_refusal
             except PersonalResultError as failure:
                 outcome = failure.error_class
                 diagnosis = failure.diagnosis
@@ -587,7 +590,9 @@ class PersonalWorker:
             diagnosis,
             capture.finish() if capture else None,
         )
-        await self._finish(client, claim, payload, closure, delivery, sink, stage)
+        await self._finish(
+            client, claim, payload, closure, delivery, sink, stage, codex_refusal
+        )
 
     async def _close_unstarted(
         self,
@@ -631,6 +636,7 @@ class PersonalWorker:
         delivery: TurnDelivery,
         sink: PersonalUsageSink | None,
         stage: TurnStage | None = None,
+        codex_refusal: ChatGPTFailure | None = None,
     ) -> None:
         attempt = claim.attempt_id
         grant = claim.current_grant
@@ -667,6 +673,6 @@ class PersonalWorker:
             self.channel.retire(claim)
         else:
             if stage is not None:
-                log_harness_failure(claim, stage)
+                log_harness_failure(claim, stage, codex_refusal)
         finally:
             self.channel.delivery = None

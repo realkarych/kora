@@ -62,6 +62,7 @@ from kora.models.errors import (
 from kora.models.run_events import (
     PAGE_BYTES,
     ULID_PATTERN,
+    AdmissionWaitReason,
     EventNodePath,
     EventReason,
     EventTargets,
@@ -116,6 +117,7 @@ def _public_identity(value: object, prefix: str) -> object:
 
 
 REASON = TypeAdapter(EventReason)
+WAIT_REASON = TypeAdapter(AdmissionWaitReason)
 TARGETS = TypeAdapter(EventTargets)
 NODE_PATH = TypeAdapter(EventNodePath)
 DEBUG_KINDS = frozenset(
@@ -150,6 +152,13 @@ def event_debug_fields(event: RunEvent, fields: EventDetails | None) -> RunEvent
             return event
         try:
             selected = TARGETS.validate_json(fields.targets)
+        except ValidationError:
+            return event
+    elif event.kind == "node.waiting":
+        if not event.can_report_wait_reason or not isinstance(fields.reason, str):
+            return event
+        try:
+            reason = WAIT_REASON.validate_json(fields.reason)
         except ValidationError:
             return event
     else:
@@ -472,7 +481,7 @@ class RunEventRoute:
                     tuple(
                         item.id.removeprefix("event_")
                         for item in items[: query.limit]
-                        if item.kind in DEBUG_KINDS
+                        if item.kind in DEBUG_KINDS or item.can_report_wait_reason
                     ),
                 )
             continuation = None

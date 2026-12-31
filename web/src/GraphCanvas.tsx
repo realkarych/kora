@@ -5,6 +5,7 @@ import { edgeKey, labelLength, nodeHeight, nodeWidth, portOffset, portSize, type
 import { kinds, type Evidence } from './stepEvidence'
 import Icon from './Icon'
 import RunState from './RunState'
+import { waitReason } from './runStates'
 import { EventKind } from './EventInspector'
 
 export type Overlay = (id: string) => Evidence | null | undefined
@@ -26,7 +27,8 @@ export function NodeKind({ kind }: { kind: TopologyNode['kind'] }) {
 
 export function NodeStatus({ data }: { data: ReturnType<Overlay> }) {
   const latest = data?.observation ?? data?.update
-  return data?.state ? <RunState state={data.state} review={data.review} observation={data.observation?.kind}>
+  return data?.state ? <RunState state={data.state} review={data.review} waitReason={waitReason(latest)}
+    observation={data.observation?.kind}>
     {latest && <EventKind event={latest} />}
   </RunState> : <span className="state-unknown"><Icon name="unknown" size={15} />
     {data === null ? 'Multiple instances' : data ? 'Event only' : 'No event'}</span>

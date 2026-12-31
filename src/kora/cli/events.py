@@ -3,8 +3,8 @@ from collections.abc import Mapping
 from kora.cli.app import CLI_COMPONENT
 from kora.cli.filters import check_namespace, check_path_id
 from kora.cli.graphs import report
-from kora.cli.output import human_json, invalid_argument
-from kora.cli.wait import result_hints, wait_for_result, wait_seconds
+from kora.cli.output import human_json, invalid_argument, namespace_option
+from kora.cli.wait import result_hints, state_option, wait_for_result, wait_seconds
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     read_client_settings,
@@ -179,7 +179,11 @@ def result_command(
 
 
 def _summary(
-    result: ListedRunEvents, run_id: str, namespace: str | None, limit: str | None
+    result: ListedRunEvents,
+    run_id: str,
+    namespace: str | None,
+    limit: str | None,
+    state: str = "",
 ) -> str:
     lines: list[str] = []
     for event in result.response.items:
@@ -195,14 +199,20 @@ def _summary(
             fields.append(f"node={event.node_path}")
         if event.selected_targets is not None:
             fields.append("targets=" + (", ".join(event.selected_targets) or "[]"))
-        if event.reason is not None:
+        if event.kind == "node.waiting":
+            fields.append(
+                f"reason={event.reason} (recorded when the wait started)"
+                if event.reason is not None
+                else "reason=unknown"
+            )
+        elif event.reason is not None:
             fields.append(f"reason={event.reason}")
         lines.append(" ".join(fields))
     if result.response.next_cursor is not None:
         if limit is None:
             lines.append(f"Next cursor {result.response.next_cursor}")
         else:
-            scope = f" --namespace {namespace}" if namespace is not None else ""
+            scope = namespace_option(namespace) + state
             lines.append(
                 f"Continue with kora events {run_id}{scope} --limit {limit} "
                 f"--cursor {result.response.next_cursor}"
@@ -234,9 +244,12 @@ def events_command(
         )
 
     check_namespace(namespace, as_json)
+    state = ""
 
     async def call() -> ListedRunEvents:
+        nonlocal state
         settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        state = state_option(settings.state_dir)
         resolved_namespace = read_namespace(environment, namespace)
         async with settings.client(diagnostics) as client:
             return await client.list_run_events(
@@ -251,6 +264,6 @@ def events_command(
         EVENTS_FINISHED,
         call,
         as_json,
-        lambda result: _summary(result, run_id, namespace, limit),
+        lambda result: _summary(result, run_id, namespace, limit, state),
         lambda result: result.document,
     )

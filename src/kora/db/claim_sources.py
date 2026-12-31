@@ -135,11 +135,13 @@ def _located(
     raise ClaimSourcesRejected()
 
 
-def _width(owner: Table) -> ColumnElement[int]:
-    return sum(
+_SQLITE_WIDTHS = {
+    owner: sum(
         (sqlite_storage_width(column(field.name, field.type)) for field in owner.c),
         literal(9 * (len(owner.c) + 1)),
     )
+    for owner in LOCATED_SOURCES
+}
 
 
 def _row_statement(
@@ -157,7 +159,7 @@ def _row_statement(
         )
     )
     if dialect == SQLITE:
-        match = case((_width(owner) <= row_bytes, match), else_=false())
+        match = case((_SQLITE_WIDTHS[owner] <= row_bytes, match), else_=false())
     return select(match).select_from(source).where(predicate)
 
 
@@ -244,7 +246,7 @@ def claim_source_admission_statement(
         typed = and_(*(func.typeof(value) == "integer" for value in fields))
         valid = case((typed, valid), else_=false())
         fixed_width = 9 * (len(owner.c) + 1) + 52 + 8 * len(fields) + 128
-        valid = case((_width(owner) <= fixed_width, valid), else_=false())
+        valid = case((_SQLITE_WIDTHS[owner] <= fixed_width, valid), else_=false())
     return (
         select(*(case((valid, value)) for value in fields[1:]))
         .select_from(source)

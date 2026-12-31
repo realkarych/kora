@@ -4,7 +4,6 @@ from typing import cast
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
-    ObjectReader,
     TextBudget,
 )
 from kora.db.types import DIGEST_LENGTH
@@ -18,11 +17,11 @@ from kora.engine.graph_output_policy import (
     OutputPublicationBinding,
     read_output_policy,
 )
-from kora.engine.graph_output_sources import object_at
+from kora.engine.graph_output_sources import object_at, output_path
 from kora.engine.graph_output_values import (
     CheckedInventorySources,
+    DecodedOutputInputs,
     GraphOutputContract,
-    OutputInputs,
     check_inventory_sources,
     read_output_source_records,
     saved_array,
@@ -33,7 +32,7 @@ from kora.engine.graph_outputs import (
     prepared_output,
 )
 from kora.engine.graph_type_references import array_text
-from kora.engine.graph_types import read_document
+from kora.engine.graph_types import decode_admitted_object, read_document
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.personal_dag import supported_dag
 
@@ -102,17 +101,19 @@ def _saved_contract(
 
 
 def _restore_output(
-    inputs: OutputInputs,
+    ir_text: str,
+    types_text: str,
+    inputs: DecodedOutputInputs,
     contract: JsonObject,
     checked: CheckedInventorySources | None,
     limit: int,
 ) -> GraphOutputContract | GraphOutputRefusal:
     if contract["declared_type"] in _NATIVE_OUTPUT_TYPES:
-        text = derive_native_output(inputs, checked=checked)
+        text = derive_native_output(inputs)
         return GraphOutputContract.from_text(text)
     policy = read_output_policy(contract.get("schema_validation"))
-    text, records = derive_output(inputs, policy, checked=checked)
-    return prepared_output(inputs.ir_text, records, text, limit, checked=checked)
+    text = derive_output(inputs, policy)
+    return prepared_output(ir_text, types_text, text, limit, checked=checked)
 
 
 def derive_inventory(
@@ -128,7 +129,7 @@ def derive_inventory(
         checked = None
         records = read_output_source_records(ir_text, types_text)
     source_size = len(ir_text) + len(types_text)
-    raw = ObjectReader(ir_text).object()
+    raw = decode_admitted_object(ir_text)
     by_name = {cast(str, record["name"]): record for record in records}
     paths = sorted(array_text(path, budget) for path in inventory_paths(raw))
     personal_exports = False
@@ -138,7 +139,7 @@ def derive_inventory(
         budget.reserve(_ENTRY_OVERHEAD + len(path_text) + int(index > 0))
         input_size = source_size + len(path_text)
         budget.reserve(input_size)
-        selected = cast(list[str], saved_array(path_text))
+        selected = output_path(saved_array(path_text))
         if len(selected) == 5 and selected[1] == "subgraphs" and not personal_exports:
             if not supported_dag(
                 read_document(ir_text, TextBudget(len(ir_text))).graph
@@ -158,8 +159,10 @@ def derive_inventory(
         if name not in _NATIVE_OUTPUT_TYPES and not structured_ancestry(name, by_name):
             raise GraphValueRejected(GraphValueFailure.VERSION)
         if isinstance(source, dict):
-            inputs = OutputInputs(ir_text, types_text, path_text, remaining)
-            result = _restore_output(inputs, source, checked, limit)
+            inputs = DecodedOutputInputs(raw, records, selected, remaining)
+            result = _restore_output(
+                ir_text, types_text, inputs, source, checked, limit
+            )
         elif name in _NATIVE_OUTPUT_TYPES:
             result = build_graph_native_output_contract(
                 ir_text, records, selected, max_encoded_bytes=limit

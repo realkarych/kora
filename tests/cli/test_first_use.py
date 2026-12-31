@@ -543,6 +543,43 @@ sys.exit(1)
 
 
 @pytest.mark.asyncio
+async def test_missing_claude_profile_logs_login_required_without_crashing(
+    storage_dir: Path,
+) -> None:
+    wrapper = storage_dir / "claude"
+    wrapper.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(1)\n")
+    wrapper.chmod(0o700)
+    state = storage_dir / ".local/share/kora/personal"
+    env = {
+        "HOME": str(storage_dir),
+        "PATH": str(storage_dir),
+        "KORA_STATE_DIR": str(state),
+    }
+
+    try:
+        demo = await kora(["demo", "--run", "--claude", "--json"], env)
+        details = json.loads(demo.stdout)["error"]["details"]
+        run_id = details["run_id"]
+        result = await kora(["result", run_id], env)
+        trace = await kora(["trace", run_id, "--json"], env)
+    finally:
+        stopped = await kora(["down"], env)
+
+    assert demo.code == result.code == 1
+    assert trace.code == stopped.code == 0
+    assert details["failure_reason"] == "harness_error"
+    assert (
+        b"The agent client could not start, failed, or refused the turn."
+        in result.stderr
+    )
+    outline = json.loads(trace.stdout)
+    assert outline["error_class"] == "harness_error"
+    assert outline["request_state"] == "prepared"
+    log = (state / "service.log").read_bytes()
+    assert b"standalone.claude_login_required" in log
+
+
+@pytest.mark.asyncio
 async def test_unconfirmed_claude_worktree_failure_suggests_a_local_login_check(
     storage_dir: Path,
 ) -> None:

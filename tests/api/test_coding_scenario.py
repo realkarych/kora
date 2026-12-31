@@ -19,6 +19,7 @@ from kora.db.tables import attempt_dispatcher
 from kora.db.tables import run as runs
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
+from kora.models.attempt_trace import AttemptTraceOutlineResponse
 from kora.models.console import LOGIN_LINK_PATH
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.run_cancellation import CancelRunRequest
@@ -223,6 +224,13 @@ async def test_workspace_launch_paths_bind_the_release_and_close_bad_inputs(
                     started.run_id,
                 }
             by_run = {"run_" + item.run_id: item for item in claims}
+            trace = (
+                await operator.attempt_trace(
+                    "default",
+                    started.run_id,
+                    "att_" + by_run[started.run_id].attempt_id,
+                )
+            ).response
             results = [
                 (await operator.get_run_result("default", run_id)).response
                 for run_id in expected
@@ -238,6 +246,10 @@ async def test_workspace_launch_paths_bind_the_release_and_close_bad_inputs(
     assert by_run.keys() == expected | {failed.run_id}
     assert replayed.run_id == started.run_id
     assert len(turns) == len(edits) == 6
+    assert isinstance(trace, AttemptTraceOutlineResponse)
+    assert trace.sections["prompt"].availability == "present"
+    assert trace.sections["turns"].availability == "present"
+    assert trace.sections["raw_output"].availability == "present"
     assert {workspace.root.name for workspace in edits} == {
         "kora-" + by_run[run_id].attempt_id for run_id in expected
     }

@@ -103,6 +103,19 @@ def dead_code() -> None:
     check = node.command(
         "verify", profile="suite", workspace=edit.change, timeout_seconds=300
     )
+    no_change = node.transform(
+        "no_change",
+        inputs=[Input("edit", edit.summary)],
+        op=Project([Copy("reason", "edit.evidence")]),
+        output_schema=Note,
+    )
+    branch(
+        "edited",
+        inputs=[Input("edit", edit.summary)],
+        when="inputs.edit.approved",
+        then=check,
+        otherwise=no_change,
+    )
     review = node.agent(
         "review",
         harness=Codex(),

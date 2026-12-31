@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -27,6 +27,7 @@ from kora.engine.eval_benchmark import (
 )
 from kora.engine.eval_costs import Effort
 from kora.ir.cost import RunCost
+from kora.models.live_benchmark import RECORDED_ATTEMPTS
 from kora.models.run_events import RunIdentity
 from kora.models.run_review import (
     BenchmarkReport,
@@ -37,8 +38,13 @@ from kora.models.run_review import (
     Score,
 )
 
+LEGACY_RECORDED_ATTEMPTS = 4
 LIMITS = TrialLimits(
-    max_trials=36, max_attempts=4, max_events=400, timeout_seconds=5, max_parallel=1
+    max_trials=36,
+    max_attempts=RECORDED_ATTEMPTS,
+    max_events=400,
+    timeout_seconds=5,
+    max_parallel=1,
 )
 ISOLATION = Isolation(
     isolated=True, publication=False, production_triggers=False, external_writes=False
@@ -61,6 +67,31 @@ class Prepared:
     inputs: dict[str, RecordedRun]
     preview: BenchmarkReport
     pairs: tuple[Pair, ...]
+
+    def legacy_approval(self, soft_usd: str | None) -> "Prepared | None":
+        if any(row.attempts > LEGACY_RECORDED_ATTEMPTS for row in self.inputs.values()):
+            return None
+        limits = {
+            **self.plan.limits.model_dump(),
+            "max_attempts": LEGACY_RECORDED_ATTEMPTS,
+        }
+        plan = Benchmark.model_validate({**self.plan.model_dump(), "limits": limits})
+        digest = _plan_digest(plan, self.pairs, soft_usd)
+        preview = BenchmarkReport.model_validate(
+            {**self.preview.model_dump(), "plan_digest": digest}
+        )
+        return replace(self, plan=plan, preview=preview)
+
+
+def _plan_digest(plan: Benchmark, cases: tuple[Pair, ...], soft_usd: str | None) -> str:
+    return sha256(
+        (
+            plan.fingerprint
+            + "|".join(pair.model_dump_json() for pair in cases)
+            + "|"
+            + str(soft_usd)
+        ).encode()
+    ).hexdigest()
 
 
 def _variant(name: str, item: store.ReviewSource) -> GraphVariant:
@@ -172,16 +203,8 @@ async def prepare(
         without_step=None,
         candidates=(_variant("candidate", sources[cases[0].candidate_run_id]),),
     )
-    digest = sha256(
-        (
-            plan.fingerprint
-            + "|".join(pair.model_dump_json() for pair in cases)
-            + "|"
-            + str(soft_usd)
-        ).encode()
-    ).hexdigest()
     preview = BenchmarkReport(
-        plan_digest=digest,
+        plan_digest=_plan_digest(plan, cases, soft_usd),
         checker=first.checker,
         trials=plan.workload.trials,
         repeats=repeats,

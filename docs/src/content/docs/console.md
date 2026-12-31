@@ -43,6 +43,8 @@ The four screenshots below show the real console UI with synthetic data from sep
 
 Open **Runs** next to `default`. Runs appear newest first with status, version, and IDs. Filter by **Graph**, **Status**, or UTC time range, then click **Apply filters**. The list does not auto-refresh, so click **Refresh** to load new runs.
 
+The list includes runs created at **From (UTC)** and excludes those created at **Before (UTC)**. Rows show local creation times. When local time differs from UTC, collapse the filters to see the local date, time, and offset beside each UTC bound.
+
 ![Runs tab with filters showing feedback and weekly_report succeeded and ci_triage running.](../../../public/screens/runs-light.png)
 
 *The **Runs** tab with filters showing `feedback` and `weekly_report` succeeded alongside a running `ci_triage` run.*
@@ -55,9 +57,13 @@ Click a run to open the exact version of the graph that ran. Active runs refresh
 
 *A completed `route_ticket` run with the `choose` panel open, `link` succeeded, and `review` skipped.*
 
-For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A Personal service runs one attempt at a time. On Team, check dependencies and ask the operator to check the worker. The standard local HTTPS worker also handles one attempt at a time. The waiting event alone cannot identify the cause. A confirmed review request shows **Waiting for review**. [Read the run events](./runs.md).
+Select a waiting step to see the reason Kora recorded **when the wait started**. **Waiting · limit at start** means a concurrency limit had been reached (`concurrency_limit`). **Waiting · recovery at start** means an earlier attempt required recovery (`execution_recovery`). Check newer **Events** for progress. The cause may have changed.
+
+For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A confirmed review request shows **Waiting for review**. On Team, check dependencies and ask the operator to check the worker. [Read the run events](./runs.md).
 
 In the step panel, click **Inspect step and attempts** (sometimes shortened to **Inspect**). Pick an attempt and click **Show attempt trace**. If available, **Show validation diagnosis** opens **Validation diagnosis** and **Show prompt & inputs** opens **Rendered Kora prompt** and **Resolved inputs**.
+
+Under **Timing**, **Start** is the offset from the earliest verified span start. If a row has an arrow, expand it to read the exact offset and duration in milliseconds, down to the microsecond.
 
 ## Check saved output, cost, and cancellation
 
@@ -74,6 +80,8 @@ Use the toolbar above the graph or steps. On narrow screens, open **More** to fi
 - To stop an active run, choose **More → Preview cancellation**. Check the run ID and affected steps and attempts before clicking **Confirm run cancellation**.
 
 On `master` after v0.1.3, open **More → Task waits and process review** to [set up the AI judge](./improve.md#set-up-an-ai-judge) for your assessments. To compare a protected classifier against its candidate on a recorded Team installation, use [Team paired evaluations](./compare.md#team-paired-evaluations-and-experiments).
+
+In **Quality vs Cost**, the plot starts on **Cost USD** when any graph variant has a price. Without graph prices, it uses **Tokens** or **Latency (ms)** when available, preferring the measure with more data. Missing values appear separately from zero. Change **Horizontal axis** to compare another measure. Only **Cost USD** shows the Pareto frontier. Select a letter or card for the exact mean latency in milliseconds.
 
 On Team (`master` after v0.1.3), find **Git patches** in the run or inspect one attempt. Expand **SHA-256** to compare the full digest and base commit. **No changes** means a zero-byte patch. **Download patch** saves a verified copy for manual review. For access, expiry and the original worker file, see [Get a Team patch](./coding.md#team-patches).
 

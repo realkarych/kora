@@ -286,11 +286,7 @@ class PersonalClaims(WorkerClaimsRoute):
                     self.principal,
                     descriptor,
                     supports_patches=self.execution.team is None,
-                    trace_version=(
-                        None
-                        if repository_request(claim.resolved_config) is not None
-                        else TRACE_VERSION
-                    ),
+                    trace_version=TRACE_VERSION,
                 )
                 self.channel.descriptor = descriptor
                 if isinstance(self.channel.draft, PersonalDraft | NamedInputs):

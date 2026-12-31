@@ -251,6 +251,95 @@ async def test_component_hardening(
         assert f'"id":"{component}"' in prompt
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("graph_name", ["dead_code", "component_hardening"])
+async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
+    graph_name: str,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    root = storage_dir.resolve()
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    checkout(root)
+    repo = root / "demo"
+    git(root, "branch", "-M", "master", cwd=repo)
+    initial_data = (repo / "data").read_text()
+    suite_profile = {
+        "argv": [
+            sys.executable,
+            "-c",
+            f"assert open('data').read() != {initial_data!r}",
+        ],
+        "max_timeout_seconds": 300,
+    }
+    projects = PersonalRepositories.configured(
+        json.dumps(
+            {
+                "project": {
+                    "path": str(repo),
+                    "refs": ["master"],
+                    "commands": {"suite": suite_profile},
+                }
+            }
+        ),
+        "/usr/bin:/bin",
+        root,
+    )
+    request = definition(graph_name)
+    turns: list[str] = []
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        [
+            '{"evidence":"confirmed candidate","key":"candidate-1","proven":true}',
+            '{"evidence":"looks real","approved":true}',
+            '{"evidence":"leaving tree unchanged","approved":false}',
+        ],
+        turns,
+        asyncio.Queue(),
+        projects=projects,
+        edit=lambda _: None,
+    )
+
+    try:
+        async with (
+            running_app(service.application(preparer)) as url,
+            running_worker(service),
+            KoraClient(url, issued.cli_credential) as client,
+        ):
+            await client.deploy("default", request)
+            run_id = await start_run(
+                client, request.graph, f"no-change-{graph_name}", {}
+            )
+            events = (await client.list_run_events("default", run_id)).response.items
+            result = (await client.get_run_result("default", run_id)).response
+            actions = (await client.list_run_actions("default", run_id)).response.items
+    finally:
+        await database.close_sqlite_serving()
+
+    assert len(turns) == 3
+    assert result.output == {"reason": "leaving tree unchanged"}
+    assert not actions
+    assert any(
+        e.kind == "branch.selected"
+        and e.node_path == "edited"
+        and e.selected_targets == ("no_change",)
+        for e in events
+    )
+    assert not any(
+        e.node_path in ("verify", "review", "publish", "withheld")
+        and e.kind in ("attempt.started", "node.succeeded", "node.failed")
+        for e in events
+    )
+
+
 class LabelTracker(Tracker):
     def get(self, path: str, authorization: str, origin: str) -> Reply:
         if (

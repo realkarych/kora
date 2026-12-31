@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import { effort, plainLabel, previewMatrix, type Profile } from './api/benchmark'
+import { effort, matrixLimits, plainLabel, previewMatrix, recordingLimit, type Profile } from './api/benchmark'
 import { exchangeReview, ReviewRefusal, type ReviewScope } from './api/runReview'
 import { isRecord, prefixedId, validJsonUnicode } from './api/runEvents'
 
@@ -94,7 +94,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
       const operation = {
         action: 'matrix_preview', mode: live ? 'live' : 'recorded', repeats, plain, variants,
         cases: cases.map(item => item.value), soft_usd: form.get('budget') || null,
-        limits: { max_trials: 36, max_events: 400, max_attempts: 4, timeout_seconds: 10, max_parallel: Number(form.get('parallel')) },
+        limits: matrixLimits(live, Number(form.get('parallel'))),
       }
       problem = 'Preview unavailable. Check retention, case pins, matching rules and access to each version.'
       const response = await exchangeReview(scope, request.signal, { key: crypto.randomUUID(), operation })
@@ -191,7 +191,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
             name={'run' + String(i)} defaultValue={!i && !j ? item.run : ''} /></label>))}
         {cases.length > 0 && <Minutes key={String(live) + '/' + String(repeats)} cases={cases} repeats={repeats} index={i} />}
       </fieldset>)}
-      <p>{trials} of 36 trials · 10 seconds · {live ? 'One inference per graph trial' : 'Up to 4 attempts and 400 events per recording'}</p>
+      <p>{trials} of 36 trials · 10 seconds · {live ? 'One inference per graph trial' : `Up to ${recordingLimit()} per recording`}</p>
       <button disabled={busy || !!blocker}>Preview benchmark</button>
       {blocker && !status && <p role="status">{blocker}</p>}
     </form>

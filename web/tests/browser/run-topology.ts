@@ -632,6 +632,16 @@ async function checkBindings(output: string) {
 
     assert.deepEqual(await relations.allTextContents(), ['left: compare', 'right: compare'])
     await checkSpacing(2)
+
+    await page.goto(site + '/tests/browser/benchmark-scatter.html')
+    const axis = page.getByLabel('Horizontal axis')
+    await page.getByRole('group', { name: 'Pass rate by Tokens' }).waitFor()
+
+    await axis.selectOption('latency')
+
+    assert.equal(await axis.inputValue(), 'latency')
+    assert(await page.getByRole('group', { name: 'Pass rate by Latency (ms)' }).isVisible())
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 17 ms$/u)
     diagnostics.check()
     await context.close()
   } finally {
@@ -767,6 +777,30 @@ async function checkLongJoin(output: string) {
 }
 
 export async function runTopologyChecks(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const details = page.locator('.step-overview')
+    const entries = page.getByRole('list', { name: 'Run events' })
+    const root = { nodes: [{ id: 'assemble', kind: 'command', body: null }], edges: [] }
+    await page.route(version, route => route.fulfill({ json: { ...topology, root } }))
+    for (const [reason, explanation] of [
+      ['concurrency_limit', 'A concurrency limit was reached.'],
+      ['execution_recovery', 'An earlier attempt required recovery.'],
+    ] as const) {
+      const items = [{ ...row(3, 'node.waiting', 'assemble', 1), reason }, row(1, 'run.started')]
+      const label = 'Recorded when the wait started · ' + reason
+      await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+
+      await page.goto(url)
+      await details.waitFor()
+
+      assert.equal(await entries.locator('.event-reason').innerText(), label)
+      assert.equal(await details.locator('.event-reason').innerText(), label)
+      assert((await details.innerText()).includes(explanation))
+      assert.doesNotMatch(await details.innerText(), /Another step may be using the worker/u)
+      assert.doesNotMatch(await page.locator('#map-assemble').innerText(), /reason unknown|review/u)
+    }
+    diagnostics.check()
+  }, true, true)
   for (const personal of [true, false]) {
     await journey('disabled', async (page, diagnostics) => {
       const items = [{ ...row(3, 'node.waiting', 'assemble', 1), reason: null },
@@ -827,6 +861,8 @@ export async function runTopologyChecks(output: string) {
     diagnostics.check()
   }, true, true)
   await checkJudgeSettings(output)
+  await checkBenchmarkScatter(output)
+  await checkInterruptedComparisons()
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
@@ -1570,6 +1606,195 @@ export async function checkFirstScreen(output: string) {
     assert.equal(await page.locator('.step-outcome .run-state').innerText(), 'Failed')
     diagnostics.check()
   }, true, true, true)
+}
+
+export async function checkBenchmarkScatter(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const axis = page.getByLabel('Horizontal axis')
+    const plot = page.locator('.benchmark-plot')
+    const points = plot.getByRole('button')
+    const cards = page.locator('.benchmark-key button')
+    const scores = ['code', 'original', 'small', 'medium', 'large'].map((variant_id, index) => ({
+      variant_id, version_id: index ? pin.graph_version_id : null,
+      profile: index ? { name: variant_id, harness: 'local', model: 'test', skills: [], subscription: true } : null,
+      pass_rate: index ? 1 : 0, first_round_pass: index ? 1 : 0, all_round_stability: index ? 1 : 0,
+      incomplete: 0, defect_masked: false, pareto: !index, usd_estimate: index ? null : '0', known_usd: '0',
+      human_minutes: null, tokens: [0, 45212, 36949, null, null][index],
+      latency_ms: [0.01, 257586.66899999997, 489254.116, 223541.921, 546116.743][index],
+    }))
+    const matrix = { mode: 'live', checker: 'a'.repeat(64), baseline: 'original', state: 'finished',
+      completed: 5, trials: 5, scores, rows: [] }
+    const entry = { run_id: run, version_id: pin.graph_version_id, at: recorded, action: 'matrix_run', key: 'sample', matrix }
+    const complete = { ...entry, matrix: { ...matrix, scores: scores.map((score, i) => ({ ...score, tokens: i ? 12000 + i : 0 })) } }
+    let current: typeof entry = complete
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', route => route.fulfill({ json: {
+      run_id: run, version_id: pin.graph_version_id, graph: pin.graph, sample: [run], can_review: false, judge_enabled: false,
+      elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+      known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], entries: [current], causes: [],
+    } }))
+    const checkPlot = async (width: number) => {
+      await page.setViewportSize({ width, height: 844 })
+      await plot.scrollIntoViewIfNeeded()
+      await page.evaluate(async () => { await document.fonts.ready })
+      const prefix = current === complete ? 'complete-' : 'mixed-'
+      await plot.screenshot({ path: join(output, prefix + await axis.inputValue() + '-' + String(width) + '.png') })
+
+      assert.equal(await points.count(), 5)
+      assert.deepEqual(await plot.locator('.benchmark-mark').allTextContents(), ['A', 'B', 'C', 'D', 'E'])
+      assert(await plot.evaluate(element => {
+        const box = element.getBoundingClientRect()
+        const circles = Array.from(element.querySelectorAll('circle'), circle => circle.getBoundingClientRect())
+        return circles.length === 5 && box.right <= innerWidth && box.left >= 0 && element.scrollWidth <= element.clientWidth
+          && Array.from(element.querySelectorAll('circle, text')).every(item => {
+            const rect = item.getBoundingClientRect()
+            return rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom && rect.height >= 12
+          }) && circles.every((rect, i) => circles.slice(0, i).every(other => Math.hypot(rect.x - other.x, rect.y - other.y) >= rect.width))
+      }))
+    }
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.goto(url)
+    await button('More').press('Enter')
+
+    await button('Task waits and process review').press('Enter')
+    await plot.waitFor()
+
+    assert.equal(await axis.inputValue(), 'tokens')
+    assert.equal(await page.getByText(/Pareto frontier/u).count(), 0)
+    assert.equal(await plot.locator('polyline').count(), 0)
+    assert.match(await cards.first().innerText(), /USD 0 · 0 tokens · 10 µs/u)
+    assert.match(await cards.last().innerText(), /Unknown price · Known USD 0 · 12004 tokens · 9\.1 min/u)
+    await checkPlot(320)
+    await checkPlot(390)
+
+    current = entry
+
+    await button('Refresh review').press('Enter')
+    await plot.waitFor()
+
+    assert.equal(await axis.inputValue(), 'latency')
+    assert.match(await cards.last().innerText(), /Unknown tokens · 9\.1 min/u)
+    await checkPlot(320)
+    await checkPlot(390)
+    await checkPlot(1280)
+
+    await axis.selectOption('tokens')
+    await points.last().press('Space')
+
+    assert.equal(await cards.last().getAttribute('aria-pressed'), 'true')
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 9\.1 min \(546116\.743 ms\)/u)
+    assert.equal(await plot.getByRole('button', { name: /Unknown tokens/iu }).count(), 2)
+    await checkPlot(320)
+    await checkPlot(390)
+
+    await axis.selectOption('cost')
+    await button('Refresh review').press('Enter')
+    await plot.waitFor()
+
+    assert.equal(await axis.inputValue(), 'cost')
+    assert.equal(await plot.locator('polyline').count(), 1)
+    assert.equal(await cards.getByText('Pareto frontier · USD').count(), 1)
+    assert(await plot.evaluate(element => {
+      const edge = element.querySelector('rect')?.getBoundingClientRect().left
+      return edge !== undefined && Array.from(element.querySelectorAll('circle')).every((circle, i) =>
+        i ? circle.getBoundingClientRect().left > edge : circle.getBoundingClientRect().right < edge)
+    }))
+    await checkPlot(320)
+    await checkPlot(390)
+    await checkPlot(1280)
+
+    await axis.selectOption('latency')
+    await axis.press('Tab')
+    await page.keyboard.press('Enter')
+
+    await checkKeyboardFocus(points.first())
+    assert.equal(await page.getByText(/Pareto frontier/u).count(), 0)
+    assert.equal(await plot.locator('polyline').count(), 0)
+    assert.equal(await cards.first().getAttribute('aria-pressed'), 'true')
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 10 µs \(0\.01 ms\)/u)
+
+    await cards.nth(1).click()
+
+    assert.equal(await cards.nth(1).getAttribute('aria-pressed'), 'true')
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 4\.3 min \(257586\.669 ms\)/u)
+    assert.equal(await cards.nth(1).locator('.benchmark-time').getAttribute('title'), '257586.669 ms')
+    assert.match(await points.nth(1).getAttribute('aria-label') ?? '', /257586\.669 ms/u)
+    assert(!(await page.locator('.benchmark').innerText()).includes('257586.66899999997'))
+    diagnostics.check()
+  }, false, true)
+}
+
+export async function checkInterruptedComparisons() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const entry = { run_id: run, version_id: pin.graph_version_id, at: recorded }
+    const checker = 'a'.repeat(64)
+    const comparison = { checker, trials: 3, scores: [], cases: [], reason: 'result_unavailable', state: 'cancelled' }
+    const scores = ['original', 'candidate'].map(variant_id => ({ variant_id, version_id: pin.graph_version_id,
+      pass_rate: 0, first_round_pass: 0, all_round_stability: 0, incomplete: 1, defect_masked: false,
+      pareto: false, usd_estimate: null, known_usd: null, human_minutes: null, tokens: null, latency_ms: null }))
+    const matrix = { mode: 'recorded', checker, baseline: 'original', completed: 0, trials: 2, scores,
+      rows: scores.map(({ variant_id }) => ({ variant_id, case_id: 'claim', repeat: 1, outcome: 'incomplete',
+        change: 'unpaired', defect_masked: false })) }
+    const entries = [
+      { ...entry, action: 'benchmark', key: 'pair', comparison },
+      { ...entry, action: 'matrix_run', key: 'matrix-failure', matrix: { ...matrix, state: 'failed' } },
+      { ...entry, action: 'matrix_run', key: 'matrix-stop', matrix: { ...matrix, state: 'cancelled' } },
+      { ...entry, action: 'matrix_run', key: 'matrix-timeout', matrix: { ...matrix, state: 'timeout' } },
+    ]
+    const pending = [
+      { ...entry, action: 'benchmark', key: 'pair', comparison: { ...comparison, state: 'running', reason: 'partial' } },
+      { ...entry, action: 'matrix_run', key: 'matrix-timeout', matrix: { ...matrix, state: 'running' } },
+    ]
+    let refreshed = false
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', route => route.fulfill({ json: {
+      run_id: run, version_id: pin.graph_version_id, graph: pin.graph, sample: [run], can_review: true, outcomes: ['accept'],
+      elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+      known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], causes: [],
+      entries: refreshed ? entries : pending,
+    } }))
+    const receipts = page.locator('.process-review .workflow-view').filter({ hasText: checker })
+    const checkUnscored = async (count: number) => {
+      await page.evaluate(async () => { await document.fonts.ready })
+      assert.equal(await receipts.count(), count)
+      assert.equal(await receipts.getByText(/Pass rates are unknown/u).count(), count)
+      assert.equal(await receipts.locator('table, .benchmark-plot').count(), 0)
+      assert.doesNotMatch((await receipts.allInnerTexts()).join(' '), /0%/u)
+      assert(await receipts.evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth
+        && element.getBoundingClientRect().left >= 0 && element.getBoundingClientRect().right <= innerWidth)))
+    }
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.goto(url)
+    await button('More').press('Enter')
+
+    await button('Task waits and process review').press('Enter')
+    await button('Stop comparison pair').waitFor()
+
+    assert(await button('Stop comparison matrix-timeout').isEnabled())
+    assert.equal(await receipts.getByText('Running', { exact: true }).count(), 2)
+    await checkUnscored(2)
+
+    refreshed = true
+
+    await button('Refresh review').press('Enter')
+    await page.getByText('matrix-failure', { exact: true }).waitFor()
+
+    await checkUnscored(4)
+    const pair = page.getByRole('region', { name: 'Paired comparison' })
+    assert(await pair.getByText('pair', { exact: true }).isVisible())
+    assert.match(await pair.innerText(), /Cancelled[\s\S]*0 of 3 checks[\s\S]*result unavailable/iu)
+    for (const [key, state] of [['matrix-failure', 'Failed'], ['matrix-stop', 'Cancelled'], ['matrix-timeout', 'Timed out']] as const) {
+      const receipt = receipts.filter({ hasText: key })
+      assert(await receipt.getByText(state, { exact: true }).isVisible())
+      assert.match(await receipt.innerText(), /0 of 2 trials/u)
+    }
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
+    diagnostics.check()
+  }, false, true)
 }
 
 export async function checkJudgeSettings(output: string) {

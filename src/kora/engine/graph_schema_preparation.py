@@ -4,14 +4,17 @@ from typing import cast
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
-    ObjectReader,
     TextBudget,
     render_object,
 )
 from kora.engine.graph_output_policy import GraphOutputRefusal, OutputPublicationBinding
-from kora.engine.graph_output_values import CheckedInventorySources
+from kora.engine.graph_output_values import CheckedInventorySources, saved_array
 from kora.engine.graph_type_references import array_text
-from kora.engine.graph_types import invalid_schema, read_graph_type_contracts
+from kora.engine.graph_types import (
+    decode_admitted_object,
+    invalid_schema,
+    read_graph_type_contracts,
+)
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.schema_keywords import KeywordValidation
 from kora.ir.schema_locations import Location, SavedReferences, schema_sites
@@ -47,16 +50,33 @@ EXECUTABLE_REFERENCES: frozenset[str] = frozenset({"$ref", "$dynamicRef"})
 
 
 def admit_inputs(
-    ir_text: str, type_contracts: object, candidate: object, max_encoded_bytes: int
+    ir_text: str,
+    type_contracts: object,
+    candidate: object,
+    max_encoded_bytes: int,
+    *,
+    checked: CheckedInventorySources | None = None,
 ) -> tuple[str, str]:
     budget = TextBudget(max_encoded_bytes)
-    if type(ir_text) is not str or type(type_contracts) is not list:
+    types_text = (
+        type_contracts
+        if type(type_contracts) is str and type(checked) is CheckedInventorySources
+        else None
+    )
+    if type(ir_text) is not str or (
+        types_text is None and type(type_contracts) is not list
+    ):
         raise GraphValueRejected(GraphValueFailure.INVALID)
     budget.reserve(len(ir_text))
     if not ir_text.isascii() or type(candidate) is not dict:
         raise GraphValueRejected(GraphValueFailure.INVALID)
-    types_text = array_text(cast(list[object], type_contracts), budget)
+    if types_text is None:
+        types_text = array_text(cast(list[object], type_contracts), budget)
+    else:
+        budget.reserve(len(types_text))
     candidate_text = render_object(cast(dict[object, object], candidate), budget)
+    if checked is not None:
+        checked.require_match(ir_text, types_text)
     return types_text, candidate_text
 
 
@@ -141,18 +161,16 @@ def checked_graph_schema_input(
     checked: CheckedInventorySources | None = None,
 ) -> StandardOutputInput:
     types_text, candidate_text = admit_inputs(
-        ir_text, type_contracts, candidate, max_encoded_bytes
+        ir_text, type_contracts, candidate, max_encoded_bytes, checked=checked
     )
-    saved = ObjectReader('{"v":' + types_text + "}").object()["v"]
-    owned = ObjectReader(candidate_text).object()
+    saved = saved_array(types_text)
+    owned = decode_admitted_object(candidate_text)
     if owned.keys() != CANDIDATE_FIELDS:
         raise GraphValueRejected(GraphValueFailure.INVALID)
     if checked is None:
         read_graph_type_contracts(
             ir_text, saved, max_encoded_bytes=len(ir_text) + len(types_text)
         )
-    else:
-        checked.require_match(ir_text, types_text)
     records = cast(list[JsonObject], saved)
     roots = {
         cast(str, record["name"]): cast(JsonObject, record["schema"])

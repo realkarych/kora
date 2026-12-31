@@ -139,10 +139,28 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
     return OutputCandidate(source="structured_output", value=value)
 
 
-def _login_required(value: JsonValue) -> bool:
-    return isinstance(value, str) and value.strip().casefold().startswith(
-        ("not logged in", "please run /login")
+def _anchored_login_required(value: JsonValue) -> bool:
+    if not isinstance(value, str):
+        return False
+    return (
+        value.strip()
+        .casefold()
+        .startswith(
+            (
+                "not logged in",
+                "please run /login",
+                "invalid api key",
+                "oauth token has expired",
+            )
+        )
     )
+
+
+def _login_required(value: JsonValue) -> bool:
+    if not isinstance(value, str):
+        return False
+    folded = value.strip().casefold()
+    return _anchored_login_required(folded) or "please run /login" in folded
 
 
 class _Stream:
@@ -287,13 +305,25 @@ class _Stream:
 
     def result(self, event: JsonObject, schema: JsonObject) -> SessionResult:
         status = event.get("api_error_status")
+        api_error = (
+            self.awaiting_api_error
+            or event.get("terminal_reason") == "api_error"
+            or (type(status) is int and 400 <= status <= 599)
+        )
+        pre_turn_refusal = (
+            not self.messages
+            and not self.pending
+            and event.get("modelUsage") == {}
+            and _anchored_login_required(event.get("result"))
+        )
         if (
             not self.team
             and event.get("is_error") is True
             and (
                 self.login_required
                 or (type(status) is int and status == 401)
-                or _login_required(event.get("result"))
+                or pre_turn_refusal
+                or (api_error and _login_required(event.get("result")))
             )
         ):
             raise PersonalTurnError("claude_authentication_failed")
@@ -398,7 +428,7 @@ async def read_claude_turn(
                 not team
                 and stream.session is None
                 and len(line) <= 4096
-                and _login_required(line.decode("utf-8", errors="replace"))
+                and _anchored_login_required(line.decode("utf-8", errors="replace"))
             ):
                 _require(await reader.read(1) == b"")
                 raise PersonalTurnError("claude_authentication_failed")

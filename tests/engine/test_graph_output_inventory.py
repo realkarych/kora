@@ -26,9 +26,17 @@ from kora.engine.graph_output_inventory import (
     read_graph_output_inventory,
 )
 from kora.engine.graph_output_policy import GraphOutputRefusal
-from kora.engine.graph_output_values import GraphOutputContract
+from kora.engine.graph_output_values import (
+    GraphOutputContract,
+    read_output_source_records,
+    saved_array,
+)
 from kora.engine.graph_outputs import build_graph_output_contract
-from kora.engine.graph_schema_preparation import prepare_installed_graph_schema
+from kora.engine.graph_schema_preparation import (
+    admit_inputs,
+    prepare_installed_graph_schema,
+)
+from kora.engine.graph_type_references import array_text
 from kora.ir.json import JsonObject
 from kora.ir.output_schemas import validate_output_schemas
 from kora.ir.standard_output_preparation import prepare_standard_output
@@ -139,6 +147,69 @@ def test_claim_inventory_checks_shared_sources_once() -> None:
     assert len(saved) == 4
     assert restored == text
     assert counts == [1, 1, 2, 2]
+
+
+def test_restoring_mixed_outputs_reads_source_records_once_per_inventory_read() -> None:
+    arguments = inventory_arguments(mixed_document())
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    owners = (read_output_source_records.__code__,)
+
+    with observe_calls(owners) as counts:
+        first = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+        second = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+
+    assert first == second == text
+    assert counts == [2]
+
+
+def test_inventory_restores_structured_outputs_without_recapturing_types() -> None:
+    arguments = inventory_arguments(mixed_document())
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    profile = cProfile.Profile()
+
+    restored = profile.runcall(
+        read_graph_output_inventory, *arguments, saved, max_encoded_bytes=LIMIT
+    )
+
+    assert restored == text
+    assert calls(profile, "prepare_standard_output") == 4
+    assert calls(profile, "read_graph_type_contracts") == 1
+    assert not any(
+        call.code is array_text.__code__
+        for entry in profile.getstats()
+        if entry.code is admit_inputs.__code__
+        for call in entry.calls or []
+    )
+
+
+def test_saved_array_uses_canonical_codec_and_preserves_iterative_fallback() -> None:
+    text = '[{"key":[1,1.0,-0.0,"\\u00e9"]}]'
+    deep = "[" * 1500 + "7" + "]" * 1500
+    large = "[" + "9" * 5000 + "]"
+    profile = cProfile.Profile()
+
+    decoded = profile.runcall(saved_array, text)
+    nested = saved_array(deep)
+    number = saved_array(large)
+
+    assert array_text(decoded, TextBudget(len(text))) == text
+    assert not any(
+        entry.code is ObjectReader.object.__code__ for entry in profile.getstats()
+    )
+    assert array_text(nested, TextBudget(len(deep))) == deep
+    assert number == [10**5000 - 1]
+
+
+@pytest.mark.parametrize("member", ['{"key":1,"\\u006bey":2}', "NaN", "1e999", "1, 2"])
+def test_saved_array_preserves_strict_decoding(member: str) -> None:
+    text = "[" + member + "]"
+
+    with pytest.raises(GraphValueRejected) as refused:
+        saved_array(text)
+
+    assert refused.value.reason is GraphValueFailure.INVALID
 
 
 def test_saved_inventory_preserves_late_policy_refusal_before_digest_comparison() -> (

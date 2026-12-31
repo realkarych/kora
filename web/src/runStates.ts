@@ -1,4 +1,9 @@
 import type { RunEvent } from './api/generated/run-events'
+import { isAdmissionWaitReason } from './api/runEvents'
+
+export function waitReason(event?: RunEvent) {
+  return event?.kind === 'node.waiting' && isAdmissionWaitReason(event.reason) ? event.reason : undefined
+}
 
 export function eventReason(event: RunEvent) {
   return event.reason === 'cancelled' && event.kind.endsWith('.cancelled') ? null : event.reason
@@ -55,6 +60,7 @@ export function runEvent(events: RunEvent[]) {
 }
 
 export function failureReason(event: RunEvent, events: RunEvent[]) {
+  if (event.kind === 'node.waiting') return null
   return eventReason(event) ?? (event.kind === 'node.failed' && event.attempt_id
     ? events.find(item => item.node_instance_id === event.node_instance_id
       && item.attempt_id === event.attempt_id && item.kind === 'attempt.failed')?.reason : null)

@@ -22,7 +22,7 @@ from kora.api.run_event_route import RunEventRoute
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, DatabaseSettings, Dialect, Lifecycle
-from kora.db.tables import api_token, event
+from kora.db.tables import api_token, attempt, event
 from kora.db.tokens import REVOKED, revoke_token
 from kora.engine.run_settlement import RunSettlementState, settle_run
 from kora.ir.json import JsonObject, parse_json_object
@@ -45,6 +45,7 @@ from tests.db.test_run_event_reads import (
     seed_event,
     seed_run,
 )
+from tests.engine.admission_wait_support import admission_case
 from tests.engine.promotion_support import PromotionCase
 from tests.engine.settlement_support import finished_run, settlement_context
 from tests.mcp.session import start
@@ -1045,28 +1046,112 @@ async def test_event_scope_refusal_precedes_open_oversized_body(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial", "refreshed"),
+    [
+        ("concurrency_limit", "execution_recovery"),
+        ("execution_recovery", "concurrency_limit"),
+    ],
+)
+async def test_wait_event_keeps_the_reason_recorded_at_creation(
+    database: Database, api_capture: Capture, initial: str, refreshed: str
+) -> None:
+    case = await admission_case(database)
+    change = update(attempt).where(attempt.c.id == case.blocker)
+    async with database.transaction() as writer:
+        await writer.execute(
+            change.values(recovery_required=initial == "execution_recovery")
+        )
+        await case.apply(await case.context(writer))
+    [saved] = await case.saved_waits(database)
+    await _token(database, case.promotion.scope.namespace_id)
+    app, path = observed_events(database, api_capture, case.promotion.run_id)
+
+    async with client_for(app) as client:
+        before = await client.get(path, headers=_authorization())
+        case.promotion.clock.advance(1)
+        async with database.transaction() as writer:
+            await writer.execute(
+                change.values(recovery_required=refreshed == "execution_recovery")
+            )
+            await case.apply(await case.context(writer), str(saved["id"]))
+        after = await client.get(path, headers=_authorization())
+    [current] = await case.saved_waits(database)
+
+    assert cast("JsonObject", current["reason"])["kind"] == refreshed
+    assert before.status_code == after.status_code == 200
+    assert before.json()["items"] == after.json()["items"]
+    [wait] = [row for row in after.json()["items"] if row["kind"] == "node.waiting"]
+    assert wait["reason"] == initial
+    assert wait["node_instance_id"] == "node_" + case.binding.node_id
+    assert wait["attempt_id"] is None
+    assert case.blocker not in after.text
+    assert str(saved["id"]) not in after.text
+
+
+@pytest.mark.asyncio
 async def test_safe_event_details_and_graph_across_clients(
     database: Database, api_capture: Capture
 ) -> None:
     async with database.transaction() as writer:
         scope = await seed_run(writer)
-        cases: tuple[tuple[str, JsonObject], ...] = (
-            ("branch.selected", {"selected_targets": ["review", "notify"]}),
-            ("branch.output_rejected", {"reason": "integrity_error"}),
-            ("branch.output_rejected", {"reason": OWNERSHIP_CANARY}),
-            ("attempt.failed", {"error_class": "nonzero_exit"}),
-            ("attempt.failed", {"reason": "unknown_candidate_id"}),
-            ("attempt.failed", {"reason": "duplicate_candidate_id"}),
-            ("node.failed", {"reason": "config_error"}),
-            ("node.failed", {"reason": "cel_bound_exceeded"}),
-            ("run.failed", {"deadline": {"reason": "timeout"}}),
-            ("run.cancelled", {"reason": "worker_shutdown"}),
-            ("run.cancellation_requested", {"reason": "nonzero_exit"}),
-            ("node.failed", {"reason": OWNERSHIP_CANARY}),
-            ("branch.selected", {"selected_targets": [OWNERSHIP_CANARY]}),
-            ("attempt.failed", {"reason": "timeout", "private": "x" * 1048576}),
+        cases: tuple[tuple[str, JsonObject, str | None], ...] = (
+            ("branch.selected", {"selected_targets": ["review", "notify"]}, None),
+            (
+                "branch.output_rejected",
+                {"reason": "integrity_error"},
+                "integrity_error",
+            ),
+            ("branch.output_rejected", {"reason": OWNERSHIP_CANARY}, None),
+            ("attempt.failed", {"error_class": "nonzero_exit"}, "nonzero_exit"),
+            (
+                "attempt.failed",
+                {"reason": "unknown_candidate_id"},
+                "unknown_candidate_id",
+            ),
+            (
+                "attempt.failed",
+                {"reason": "duplicate_candidate_id"},
+                "duplicate_candidate_id",
+            ),
+            ("node.failed", {"reason": "config_error"}, "config_error"),
+            ("node.failed", {"reason": "cel_bound_exceeded"}, "cel_bound_exceeded"),
+            ("run.failed", {"deadline": {"reason": "timeout"}}, "timeout"),
+            ("run.cancelled", {"reason": "worker_shutdown"}, "cancelled"),
+            ("run.cancellation_requested", {"reason": "nonzero_exit"}, None),
+            ("node.failed", {"reason": OWNERSHIP_CANARY}, None),
+            ("branch.selected", {"selected_targets": [OWNERSHIP_CANARY]}, None),
+            ("attempt.failed", {"reason": "timeout", "private": "x" * 1048576}, None),
+            (
+                "node.waiting",
+                {"reason": "concurrency_limit", "limit": 839271},
+                "concurrency_limit",
+            ),
+            (
+                "node.waiting",
+                {"reason": "execution_recovery", "blockers": [OWNERSHIP_CANARY]},
+                "execution_recovery",
+            ),
+            ("node.waiting", {"reason": "approval"}, None),
+            ("node.waiting", {"reason": "operator_event"}, None),
+            ("node.waiting", {"reason": "timeout"}, None),
+            ("node.waiting", {"reason": {"kind": "execution_recovery"}}, None),
+            ("node.waiting", {"error_class": "concurrency_limit"}, None),
+            ("node.waiting", {"reason": OWNERSHIP_CANARY}, None),
+            (
+                "node.waiting",
+                {"reason": "execution_recovery", "private": "x" * 20000},
+                None,
+            ),
+            ("node.waiting", {}, None),
+            (
+                "node.failed",
+                {"reason": "execution_recovery", "error_class": "timeout"},
+                "timeout",
+            ),
+            ("run.failed", {"reason": "concurrency_limit"}, None),
         )
-        for kind, payload in cases:
+        for kind, payload, _ in cases:
             await seed_event(
                 writer,
                 scope,
@@ -1075,6 +1160,9 @@ async def test_safe_event_details_and_graph_across_clients(
                 kind=kind,
                 payload={**payload, "stderr": OWNERSHIP_CANARY, "node_path": "spoofed"},
             )
+        await writer.execute(
+            update(event).where(event.c.kind == "node.waiting").values(attempt_id=None)
+        )
     await _token(database, scope.namespace_id)
     app, path = observed_events(database, api_capture, scope.run_id)
     run_id = "run_" + scope.run_id
@@ -1084,6 +1172,10 @@ async def test_safe_event_details_and_graph_across_clients(
         httpx.AsyncClient(base_url=origin, trust_env=False) as client,
     ):
         remote = await client.get(path, headers=_authorization())
+        structured = await kora(
+            ["events", run_id, "--namespace", "default", "--json"],
+            {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
+        )
         cli = await kora(
             ["events", run_id, "--namespace", "default"],
             {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
@@ -1106,7 +1198,9 @@ async def test_safe_event_details_and_graph_across_clients(
         finally:
             code, stderr = await session.close()
 
-    assert code == cli.code == 0
+    assert code == cli.code == structured.code == 0
+    assert json.loads(structured.stdout) == remote.json()
+    assert structured.stderr == b""
     assert remote.status_code == 200
     page = RunEventPage.model_validate_json(remote.content)
     assert page.graph == "pipeline"
@@ -1115,22 +1209,15 @@ async def test_safe_event_details_and_graph_across_clients(
     assert {item.node_path for item in page.items} == {"internal"}
     assert page.items[-1].selected_targets == ("review", "notify")
     assert all(item.selected_targets is None for item in page.items[:-1])
-    assert [item.reason for item in reversed(page.items)] == [
-        None,
-        "integrity_error",
-        None,
-        "nonzero_exit",
-        "unknown_candidate_id",
-        "duplicate_candidate_id",
-        "config_error",
-        "cel_bound_exceeded",
-        "timeout",
-        "cancelled",
-        None,
-        None,
-        None,
-        None,
+    assert [(item.kind, item.reason) for item in reversed(page.items)] == [
+        (kind, reason) for kind, _, reason in cases
     ]
+    assert b"reason=concurrency_limit (recorded when the wait started)" in cli.stdout
+    assert b"reason=execution_recovery (recorded when the wait started)" in cli.stdout
+    assert (
+        sum(line.endswith(b" reason=unknown") for line in cli.stdout.splitlines()) == 8
+    )
+    assert b"839271" not in remote.content + cli.stdout
     assert b"node=internal targets=review, notify" in cli.stdout
     assert b"node=internal reason=integrity_error" in cli.stdout
     assert b"node=internal reason=nonzero_exit" in cli.stdout
@@ -1138,9 +1225,18 @@ async def test_safe_event_details_and_graph_across_clients(
     assert b"node=internal reason=duplicate_candidate_id" in cli.stdout
     assert b"node=internal reason=cel_bound_exceeded" in cli.stdout
     assert cli.stderr == b""
-    assert cast("JsonObject", reply["result"])["structuredContent"] == remote.json()
+    result = cast("JsonObject", reply["result"])
+    assert result["structuredContent"] == remote.json()
+    [data, hint] = cast("list[JsonObject]", result["content"])
+    assert json.loads(str(data["text"])) == remote.json()
+    assert "recorded when the wait started" in str(hint["text"])
+    assert "unknown" in str(hint["text"])
     assert (
         OWNERSHIP_CANARY.encode()
-        not in remote.content + cli.stdout + cli.stderr + stderr
+        not in remote.content
+        + cli.stdout
+        + cli.stderr
+        + stderr
+        + json.dumps(reply).encode()
     )
     assert OWNERSHIP_CANARY not in str(api_capture.finish())
