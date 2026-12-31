@@ -8,8 +8,8 @@ from sqlalchemy.util import await_
 from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.run_revisions import (
-    RUNTIME_FOUNDATIONS_REVISION,
     RevisionUnavailable,
     pin_revision,
 )
@@ -61,8 +61,8 @@ async def test_run_pin_survives_conflicts_and_reopen(
     assert current
     assert (report.from_revision, report.to_revision, report.steps) == (
         ATTEMPT_PATCHES_REVISION,
-        RUNTIME_FOUNDATIONS_REVISION,
-        1,
+        PERSONAL_PUBLICATION_REVISION,
+        2,
     )
     assert first == second == "a" * 40
     assert rows == [(run_id, "demo", "HEAD", "a" * 40, START)]
@@ -133,5 +133,5 @@ async def test_cancellation_while_creating_revision_table_releases_lease(
     assert held == ledger.outstanding == migrating.units_in_flight() == 0
     assert revision == ATTEMPT_PATCHES_REVISION
     assert absent
-    assert retry.steps == 1
-    assert retry.to_revision == RUNTIME_FOUNDATIONS_REVISION
+    assert retry.steps == 2
+    assert retry.to_revision == PERSONAL_PUBLICATION_REVISION

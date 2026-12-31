@@ -6,10 +6,12 @@ from kora.protocols.publisher import (
     Binding,
     ConfluenceTarget,
     Destination,
+    GitHubIssueTarget,
     PublicationIntent,
     Publisher,
     PublisherRefused,
     PublisherReply,
+    RepositoryIdentity,
     RepositoryTarget,
     TelegramTarget,
     external_link,
@@ -28,7 +30,7 @@ class Draft:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class Page:
-    target: ConfluenceTarget
+    target: ConfluenceTarget | GitHubIssueTarget
     marker: str
     content: bytes
     number: int
@@ -68,8 +70,8 @@ class Simulation:
             raise PublisherRefused()
         if isinstance(self.target, RepositoryTarget):
             return DraftRequests(self, intent, self.target)
-        if isinstance(self.target, ConfluenceTarget):
-            return Confluence(self, intent, self.target, payload)
+        if isinstance(self.target, ConfluenceTarget | GitHubIssueTarget):
+            return MarkedPublication(self, intent, self.target, payload)
         return Telegram(self, intent, self.target, payload)
 
 
@@ -89,7 +91,7 @@ class Adapter:
                 "url": None if number is None else external_link(target, number),
                 "head_sha": self.intent.commit if success else None,
                 "account_id": target.account_id
-                if success and isinstance(target, RepositoryTarget)
+                if success and isinstance(target, RepositoryIdentity)
                 else None,
             }
         )
@@ -150,8 +152,8 @@ class DraftRequests(Adapter):
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class Confluence(Adapter):
-    target: ConfluenceTarget
+class MarkedPublication(Adapter):
+    target: ConfluenceTarget | GitHubIssueTarget
     payload: bytes
 
     def history(self) -> list[Page]:

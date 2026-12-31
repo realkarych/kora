@@ -162,7 +162,18 @@ class CommandResource(IrRecord):
 class CommandConfig(IrRecord):
     timeout_seconds: Annotated[StrictInt, Field(ge=1, le=1800)] | MISSING = MISSING
     cmd: Annotated[
-        tuple[StrictStr, ...], Field(min_length=1), BeforeValidator(require_array)
+        tuple[StrictStr, ...],
+        Field(
+            min_length=1,
+            description=(
+                "Personal publish commands encode ports and a JSON spec with "
+                "destination (github, github_issue, gitlab, confluence or "
+                "telegram), mode (dry_run by default or live), dedup_key, "
+                "on_existing (reuse, skip or fail), labels, notify_inbox "
+                "and notify_mentions."
+            ),
+        ),
+        BeforeValidator(require_array),
     ]
     output_file: StrictStr | MISSING = MISSING
     resources: (

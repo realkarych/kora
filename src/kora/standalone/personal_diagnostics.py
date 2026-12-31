@@ -16,6 +16,24 @@ from kora.observability import (
 from kora.plugins.harness.codex.personal import TurnStage
 
 COMPONENT = CATALOG.register_component("standalone")
+OUTBOX_RETRY = CATALOG.register(
+    EventSpec(
+        "standalone.personal_outbox_retry",
+        COMPONENT,
+        Level.WARNING,
+        "personal notification processing failed and will retry",
+        {},
+    )
+)
+RECOVERY_SKIPPED = CATALOG.register(
+    EventSpec(
+        "standalone.personal_recovery_skipped",
+        COMPONENT,
+        Level.WARNING,
+        "personal publication recovery skipped an invalid reservation",
+        {},
+    )
+)
 CLAUDE_LOGIN = CATALOG.register(
     EventSpec(
         "standalone.claude_login_required",
@@ -92,6 +110,12 @@ def projection_issue(document: JsonObject) -> ArtifactIssue | None:
         if error.args == ("missing_field",):
             return ArtifactIssue.MISSING_FIELD
     return None
+
+
+def log_publication_warning(event: EventSpec) -> None:
+    diagnostics = current_diagnostics()
+    if diagnostics is not None:
+        diagnostics.logger(COMPONENT).emit(event)
 
 
 def _claim_logger(claim: WorkerClaim) -> ComponentLogger | None:

@@ -14,11 +14,14 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import (
+    AcknowledgedPersonalInbox,
     BoundInboxPageResult,
     BoundInboxReceiptResult,
     BoundInboxReviewResult,
     InboxResult,
+    ListedPersonalInbox,
 )
+from kora.models.personal_inbox import ItemId, PersonalInboxQuery
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.inbox import BoundApprovalFilter, BoundInboxAnswer, InboxAnswer, Key
 
@@ -36,6 +39,50 @@ FINISHED = CATALOG.register(
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
+
+
+def personal_inbox_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    namespace: str | None,
+    operation: str | None,
+    item: str | None,
+    status: str,
+    limit: int,
+    cursor: str | None,
+    as_json: bool,
+) -> None:
+    try:
+        query = PersonalInboxQuery.model_validate(
+            {"status": status, "cursor": cursor, "limit": limit}
+        )
+        if operation is not None:
+            if operation != "ack" or cursor or status != "all" or limit != 50:
+                raise ValueError
+            TypeAdapter(ItemId).validate_python(item)
+    except ValueError:
+        invalid_argument(
+            "use personal-inbox with list filters or ack pinb_<id>", as_json
+        )
+
+    async def call() -> ListedPersonalInbox | AcknowledgedPersonalInbox:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        ns = read_namespace(environment, namespace)
+        async with settings.client(diagnostics) as client:
+            if item is not None:
+                return await client.ack_personal_inbox(ns, item)
+            return await client.list_personal_inbox(
+                ns, status=query.status, limit=query.limit, cursor=query.cursor
+            )
+
+    report(
+        diagnostics,
+        FINISHED,
+        call,
+        as_json,
+        lambda result: json.dumps(result.document, indent=2),
+        lambda result: result.document,
+    )
 
 
 def inbox_command(

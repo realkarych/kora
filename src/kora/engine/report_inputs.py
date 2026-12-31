@@ -54,6 +54,8 @@ class SummarySource:
     topics: FeedbackTopics | None = None
     resolved_rev: str | None = None
     patch_sha256: str | None = None
+    change_ref: str | None = None
+    verification_inputs: tuple[str, ...] = ()
 
     def resolve(self, summaries: dict[str, JsonObject]) -> JsonObject:
         if self.bound is None:

@@ -11,6 +11,7 @@ from kora.api.artifact_routes import (
     RunArtifactsRoute,
 )
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.personal_inbox import PersonalInboxRoutes
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
@@ -102,6 +103,7 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
         run_list=RunListRoute(database, clock),
         run_inputs=RunInputsRoute(database),
         run_actions=RunActionsRoute(database, clock),
+        personal_inbox=PersonalInboxRoutes(database, clock),
         run_artifacts=RunArtifactsRoute(database, clock),
         artifact_detail=ArtifactDetailRoute(database),
         artifact_lineage=ArtifactLineageRoute(database, clock),
@@ -116,6 +118,8 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
     paths = await openapi_paths(database, app)
 
     operations = schema_operations(paths)
+    assert ("GET", "/api/v1/namespaces/{}/personal-inbox") in operations
+    assert ("POST", "/api/v1/namespaces/{}/personal-inbox/{}/ack") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/inputs") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs/{}/actions") in operations

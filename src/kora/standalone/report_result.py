@@ -147,7 +147,8 @@ class ReportRequest:
                             if key != "patch_sha256"
                         }
                     )
-                    if linked and item.name == "change"
+                    if (linked or source.patch_sha256 is not None)
+                    and item.name == "change"
                     else parse_structured_output(
                         self.summaries[item.name]
                     ).canonical_bytes()

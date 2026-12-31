@@ -5,7 +5,13 @@ from sqlalchemy import Text, case, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.cost_reads import bounded_text, payload_projection
-from kora.db.tables import approval_request, node_instance, run, wait
+from kora.db.tables import (
+    approval_request,
+    node_instance,
+    personal_publication_action,
+    run,
+    wait,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +86,7 @@ class PublicationRecord:
     step: str
     observation: str
     simulated: bool = False
+    personal: bool = False
 
 
 async def read_publications(
@@ -121,3 +128,43 @@ async def read_publications(
         statement = statement.where(node.id > after)
     rows = await connection.execute(statement)
     return tuple(PublicationRecord(*row) for row in rows)
+
+
+async def read_personal_publications(
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    after: str | None,
+    limit: int,
+    lookup: str | None,
+) -> tuple[PublicationRecord, ...]:
+    action, node = personal_publication_action.c, node_instance.c
+    document = action.action_document.op("->")(literal("action"))
+    statement = (
+        select(
+            node.id,
+            node.node_path,
+            bounded_text(connection, document, 8192),
+            action.mode == "dry_run",
+        )
+        .select_from(
+            personal_publication_action.join(
+                node_instance, action.node_instance_id == node.id
+            ).join(run, node.run_id == run.c.id)
+        )
+        .where(
+            run.c.namespace_id == namespace_id,
+            run.c.id == run_id,
+            action.run_id == run_id,
+        )
+        .order_by(node.id)
+        .limit(limit + 1)
+    )
+    if lookup is not None:
+        statement = statement.where(action.intent_digest == lookup)
+    if after is not None:
+        statement = statement.where(node.id > after)
+    return tuple(
+        PublicationRecord(*row, personal=True)
+        for row in await connection.execute(statement)
+    )

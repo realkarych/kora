@@ -27,12 +27,17 @@ function Draft({ item }: { item: Action }) {
     <h3><code>{item.step}</code> · {item.destination}</h3>
     <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
     {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-      Open {item.action_kind} #{item.number}</a>}
+      Open {item.action_kind === 'github_issue' ? 'GitHub issue'
+        : item.personal_direct && item.action_kind === 'github' ? 'draft PR' : item.action_kind} #{item.number}</a>}
     <dl>
       <dt>Recorded</dt><dd><HistoryTime timestamp={item.observed_at} /></dd>
-      <dt>Approval</dt><dd>{item.approval_id ?? 'Informational message'}</dd>
+      <dt>Approval</dt><dd>{item.personal_direct ? 'Personal direct' : item.approval_id ?? 'Informational message'}</dd>
+      {item.reason && <><dt>Reason</dt><dd><code>{item.reason}</code></dd></>}
       <dt>Artifact</dt><dd><code>{item.artifact_digest}</code></dd>
-      {item.bound_commit_sha && <><dt>Approved commit</dt><dd><code>{item.bound_commit_sha}</code></dd></>}
+      {item.bound_commit_sha && <><dt>{item.personal_direct ? 'Bound commit' : 'Approved commit'}</dt>
+        <dd><code>{item.bound_commit_sha}</code></dd></>}
+      {item.observed_head_sha && item.observed_head_sha !== item.bound_commit_sha
+        && <><dt>Observed head</dt><dd><code>{item.observed_head_sha}</code></dd></>}
       {item.number && !item.url && <><dt>External number</dt><dd>{item.number}</dd></>}
     </dl>
   </li>

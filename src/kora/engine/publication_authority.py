@@ -24,6 +24,7 @@ from kora.protocols.inbox import InboxItem
 from kora.protocols.publisher import (
     ConfluenceTarget,
     Destination,
+    GitHubIssueTarget,
     Grant,
     PublicationIntent,
     PublisherCatalog,
@@ -34,6 +35,8 @@ from kora.protocols.publisher import (
 
 
 def review_question(target: Destination) -> str:
+    if isinstance(target, GitHubIssueTarget):
+        raise PublisherRefused()
     if isinstance(target, RepositoryTarget):
         return (
             f"Open a draft request on {target.kind} for {target.repo} "

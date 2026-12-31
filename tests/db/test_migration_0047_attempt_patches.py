@@ -19,8 +19,8 @@ from kora.db.judge_preferences import StoredPreference, read_preference, save_pr
 from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
-from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.tables import attempt_patch, attempt_patch_payload
 from kora.db.team_authorization_schema import attempt_patches_available
 from tests.db.cancel_cause_support import migration_lock_count
@@ -65,8 +65,8 @@ async def test_upgrade_from_0046_preserves_preferences_and_adds_no_patches(
     assert ready_after
     assert (report.from_revision, report.to_revision, report.steps) == (
         JUDGE_PREFERENCES_REVISION,
-        RUNTIME_FOUNDATIONS_REVISION,
-        2,
+        PERSONAL_PUBLICATION_REVISION,
+        3,
     )
     assert repeated.steps == 0
     assert saved == value
@@ -186,8 +186,8 @@ async def test_cancelled_0047_rolls_back_both_tables_and_releases_lease(
     assert held == ledger.outstanding == migrating.units_in_flight() == 0
     assert revision == JUDGE_PREFERENCES_REVISION
     assert absent
-    assert retry.steps == 2
-    assert retry.to_revision == RUNTIME_FOUNDATIONS_REVISION
+    assert retry.steps == 3
+    assert retry.to_revision == PERSONAL_PUBLICATION_REVISION
 
 
 @pytest.mark.asyncio
@@ -220,7 +220,7 @@ async def test_utf16_upgrade_reads_by_byte_and_rejects_changed_due_index(
             )
         damaged = await database_is_at_head(database)
 
-    assert report.steps == 2
+    assert report.steps == 3
     assert initial
     assert record.node_path == path
     assert last == b"\x01\x00"

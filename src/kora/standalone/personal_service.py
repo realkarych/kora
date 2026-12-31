@@ -27,6 +27,7 @@ from kora.api.graph_services import GraphServices, deployment_selection
 from kora.api.installed_scheduler import installed_root_admission
 from kora.api.installed_worker import installed_worker_profile
 from kora.api.judge_worker import JudgeInstallation, configured_installation
+from kora.api.personal_inbox import PersonalInboxRoutes
 from kora.api.review_judge import Provider
 from kora.api.run_cancellation import RunCancellationRoutes
 from kora.api.run_cost_route import RunCostRoute
@@ -80,7 +81,11 @@ from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.claude.personal import claude_mcp_config
 from kora.plugins.harness.codex.personal import PersonalTurnError
 from kora.plugins.harness.pi.personal import mcp_config
+from kora.plugins.publisher.live import GitHubTools, live_bindings
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
+from kora.plugins.vcs.git.github_app import assertion
+from kora.plugins.vcs.git.github_http import GitHubTransportError, github_exchange
+from kora.protocols.publisher import Binding, PublisherRefused
 from kora.protocols.time import Clock
 from kora.runner.filesystem import FilesystemError
 from kora.runner.identity import (
@@ -110,6 +115,8 @@ from kora.standalone.personal_exchange import (
 )
 from kora.standalone.personal_harness import VERSIONS
 from kora.standalone.personal_judge import personal_judge
+from kora.standalone.personal_outbox import PersonalOutbox
+from kora.standalone.personal_publication import PersonalPublications
 from kora.standalone.personal_recovery import PersonalRecovery
 from kora.standalone.personal_repositories import (
     PersonalRepositories,
@@ -153,6 +160,7 @@ class PersonalService:
         harness: PersonalHarness = "codex",
         repositories: PersonalRepositories | None = None,
         worktree_ttl: int | None = None,
+        environment: Mapping[str, str] = os.environ,
         additional_agents: Mapping[PersonalHarness, Path] | None = None,
         review_provider: Provider | None = None,
         judge_installation: JudgeInstallation | None = None,
@@ -184,6 +192,14 @@ class PersonalService:
             projects=self.repositories.projects,
         )
         self.stop_requested = asyncio.Event()
+        self.publishers = environment.get("KORA_PERSONAL_PUBLISHERS")
+        self.bindings: dict[str, Binding] = {}
+        self.publications = PersonalPublications(
+            PersonalOutbox(
+                database, clock, self.identifiers, self.bindings, asyncio.Event()
+            ),
+            self.repositories,
+        )
         profile = installed_worker_profile("2000", heartbeat=True)
         if profile is None:
             raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION)
@@ -257,6 +273,7 @@ class PersonalService:
                 database, self.records.trace_request, self.records.trace_range
             ),
             run_actions=RunActionsRoute(database, self.clock),
+            personal_inbox=PersonalInboxRoutes(database, self.clock),
             run_events=RunEventRoute(database, self.clock),
             review_provider=self.review_provider,
             judge_installation=self.judge_installation,
@@ -344,6 +361,21 @@ class PersonalService:
         }
         installation = installations[self.harness]
         async with AsyncExitStack() as resources:
+            if self.publishers:
+                try:
+                    configured = resources.enter_context(
+                        live_bindings(
+                            Path(self.publishers),
+                            diagnostics,
+                            github=GitHubTools(
+                                github_exchange, GitHubTransportError, assertion
+                            ),
+                        )
+                    )
+                except PublisherRefused:
+                    raise ServingFailure(ServingRefusal.WORKER_CONFIGURATION) from None
+                self.bindings.update(configured)
+                resources.callback(self.bindings.clear)
             credential = await activate(database, clock, resources, diagnostics, log)
             registration = WorkerRegistration(
                 name=credential.principal.owner,
@@ -366,9 +398,21 @@ class PersonalService:
             )
             await poll.recover_expiry(diagnostics)
             dispatch = WorkerDispatch(registration, ids, self.stop_requested)
-            await dispatch.run(
-                lambda: self._slot(installations, credential, poll, dispatch)
+            await self.publications.recover()
+            outbox_task = (
+                asyncio.create_task(self.publications.outbox.run(self.stop_requested))
+                if self.bindings
+                else None
             )
+            try:
+                await dispatch.run(
+                    lambda: self._slot(installations, credential, poll, dispatch)
+                )
+            finally:
+                self.stop_requested.set()
+                self.publications.outbox.wake.set()
+                if outbox_task is not None:
+                    await outbox_task
 
     async def _slot(
         self,
@@ -386,7 +430,11 @@ class PersonalService:
         limits = self.profile.limits
         runtimes = {"local": self.capabilities}
         registration = dispatch.registration
-        channel = PersonalChannel(harness=self.harness, repositories=self.repositories)
+        channel = PersonalChannel(
+            harness=self.harness,
+            repositories=self.repositories,
+            publications=self.publications,
+        )
         async with AsyncExitStack() as resources:
             claims = PersonalClaims(
                 poll,
@@ -578,6 +626,7 @@ def serve_personal(
             harness=harness,
             repositories=repositories,
             worktree_ttl=ttl,
+            environment=environment,
             additional_agents=agents,
             review_provider=provider,
             judge_installation=judge_installation,

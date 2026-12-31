@@ -23,7 +23,7 @@ from tests.support.databases import sqlite_settings
 
 PREDECESSOR = "0019"
 REVISION = "0020"
-HEAD_REVISION = "runtime_foundations_0048"
+HEAD_REVISION = "personal_publication_0049"
 SENTINEL = "kora.run-inputs.v1"
 ADD_INPUT_ENCODING = "ALTER TABLE run ADD COLUMN input_encoding_version INTEGER"
 RUN_IDENTIFIER = re.compile(r"\b(?:run|run_inputs)\b", re.IGNORECASE)
@@ -195,7 +195,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            29,
+            30,
         )
         assert (repeated.from_revision, repeated.to_revision, repeated.steps) == (
             HEAD_REVISION,
@@ -244,7 +244,17 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             review_table,
             patch_table,
             revision_table,
-        ) = scoped[-11:]
+            action_table,
+            dedup_table,
+            inbox_table,
+            notification_table,
+        ) = scoped[-15:]
+        assert action_table.startswith("CREATE TABLE personal_publication_action (")
+        assert dedup_table.startswith("CREATE TABLE publication_dedup (")
+        assert inbox_table.startswith("CREATE TABLE personal_inbox_item (")
+        assert notification_table.startswith(
+            "CREATE TABLE personal_notification_delivery ("
+        )
         assert revision_table.startswith("CREATE TABLE run_repository_revision (")
         assert patch_table.startswith("CREATE TABLE attempt_patch (")
         assert review_table.startswith("CREATE TABLE run_review (")
@@ -268,7 +278,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             assert after_index.startswith(
                 "SELECT EXISTS ( SELECT 1 FROM pg_catalog.pg_index"
             )
-        index_statements = scoped[2:-11]
+        index_statements = scoped[2:-15]
         if database.dialect is Dialect.POSTGRESQL:
             assert index_statements[0] == (
                 "SELECT indisvalid, indrelid = 'run'::regclass, indnkeyatts, "
@@ -479,7 +489,7 @@ async def test_run_input_migration_conflict_is_atomic_and_content_free(
             )
         )
         assert recovered.code == 0
-        assert recovered.stdout == b"runtime_foundations_0048\n"
+        assert recovered.stdout == b"personal_publication_0049\n"
         assert recovered_revision == HEAD_REVISION
         assert events(recovered).count("db.migration.finished") == 1
     finally:
@@ -540,7 +550,7 @@ async def test_run_input_migration_interruption_releases_native_resources(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            29,
+            30,
         )
         observation.assert_released()
     finally:

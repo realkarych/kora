@@ -4,6 +4,7 @@ import re
 import shutil
 import stat
 import tempfile
+from base64 import b64encode
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 from kora.executor.launcher import LaunchSpec, ProcessLauncher
 from kora.ir.agent_workspace import RepositoryGrant, commit_id, revision_name
+from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref import VcsRef, VcsRefValidationError, parse_vcs_ref
 from kora.plugins.vcs.git.environment import git_environment, trusted_options
 
@@ -622,6 +624,122 @@ class PersonalRepository:
             )
         except VcsRefValidationError:
             raise WorktreeError() from None
+
+    async def publication_commit(
+        self,
+        change: VcsRef,
+        patch: bytes,
+        digest: str,
+        *,
+        deadline: float,
+        stop: asyncio.Event,
+    ) -> JsonObject:
+        base = self.project.rev
+        if (
+            not patch
+            or len(patch) > MAX_PATCH_BYTES
+            or sha256(patch).hexdigest() != digest
+            or change.repo != self.project.repo
+            or change.base_commit != base
+            or not change.changed_paths
+            or change.commit == base
+            or not valid_worktree_parent(self.parent, self.source)
+        ):
+            raise WorktreeError()
+        attempt = change.branch.removeprefix("kora/change/")
+        if not ATTEMPT.fullmatch(attempt):
+            raise WorktreeError()
+        objects = await _git(
+            self.source,
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "objects",
+            deadline=deadline,
+            stop=stop,
+        )
+        if (
+            not objects.startswith(b"/")
+            or objects.count(b"\n") != 1
+            or not objects.endswith(b"\n")
+        ):
+            raise WorktreeError()
+        with tempfile.TemporaryDirectory(dir=self.parent) as temporary:
+            root = Path(temporary)
+
+            async def run(*args: str, limit: int = 4096) -> bytes:
+                return await _git(
+                    root,
+                    *args,
+                    deadline=deadline,
+                    stop=stop,
+                    index=root / "index",
+                    limit=limit,
+                )
+
+            await run("init", "--bare", "--template=")
+            (root / "objects" / "info" / "alternates").write_bytes(objects)
+            (root / "input.patch").write_bytes(patch)
+            await run("read-tree", base)
+            await run(
+                "apply", "--cached", "--binary", "--whitespace=nowarn", "input.patch"
+            )
+            tree = (await run("write-tree")).decode("ascii").strip()
+            message = "Kora change " + attempt
+            commit = (
+                (await run("commit-tree", tree, "-p", base, "-m", message))
+                .decode("ascii")
+                .strip()
+            )
+            if commit != change.commit:
+                raise WorktreeError()
+            raw = await run(
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--no-abbrev",
+                "--raw",
+                "-z",
+                base,
+                tree,
+                "--",
+                limit=MAX_PATCH_BYTES,
+            )
+            entries = raw.removesuffix(b"\0").split(b"\0")
+            if not raw or len(entries) > 512 or len(entries) % 2:
+                raise WorktreeError()
+            remaining = MAX_PATCH_BYTES
+            changes: list[JsonValue] = []
+            paths: list[str] = []
+            for header, filename in zip(entries[::2], entries[1::2], strict=True):
+                old, new, _, blob, kind = header.decode("ascii").split()
+                mode = old[1:] if kind == "D" else new
+                if mode not in ("100644", "100755") or kind not in ("A", "D", "M"):
+                    raise WorktreeError()
+                content = None
+                if kind != "D":
+                    data = await run("cat-file", "blob", blob, limit=max(1, remaining))
+                    remaining -= len(data)
+                    if remaining < 0:
+                        raise WorktreeError()
+                    content = b64encode(data).decode("ascii")
+                paths.append(filename.decode())
+                changes.append({"path": paths[-1], "mode": mode, "content": content})
+            if paths != list(change.changed_paths):
+                raise WorktreeError()
+            signature: JsonObject = {
+                "name": "Kora",
+                "email": "service@kora.local",
+                "date": "2000-01-01T00:00:00Z",
+            }
+            return {
+                "base_commit": base,
+                "tree": tree,
+                "message": message + "\n",
+                "author": signature,
+                "committer": signature,
+                "changes": changes,
+            }
 
     async def verify_change(
         self, change: VcsRef, digest: str, *, deadline: float, stop: asyncio.Event

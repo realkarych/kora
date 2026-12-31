@@ -28,7 +28,12 @@ from kora.ir.feedback import (
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.link_cycles import cyclic_vertices
 from kora.ir.node import ErrorClass
-from kora.ir.personal_extensions import EXTENSIONS, PersonalExtension, extension_spec
+from kora.ir.personal_extensions import (
+    EXTENSIONS,
+    PersonalExtension,
+    PublicationSpec,
+    extension_spec,
+)
 from kora.ir.schema_keywords import SIMPLE_TYPES
 from kora.ir.topology import (
     AgentNode,
@@ -103,7 +108,16 @@ def project_hint(field: str, schema: JsonObject) -> str:
 def builtin_config(op: str, ports: list[str], spec: JsonObject) -> JsonObject:
     try:
         if op in EXTENSIONS:
-            extension_spec(op, spec)
+            extension = extension_spec(op, spec)
+            if (
+                isinstance(extension, PublicationSpec)
+                and extension.dedup_key
+                and extension.dedup_key.startswith("inputs.")
+                and extension.dedup_key.split(".")[1] not in ports
+            ):
+                raise InvalidTransform(
+                    "Use a declared input for the deduplication key."
+                )
             if not ports or len(ports) != len(set(ports)):
                 raise InvalidTransform("Declare distinct extension inputs.")
         else:
@@ -564,6 +578,28 @@ def _validate_node(
     if node.depends_on != ((controlled[name],) if name in controlled else MISSING):
         raise InvalidTransform("Only a branch can add a control dependency.")
     schemas: dict[str, JsonObject] = {}
+    extension = (
+        personal_extension(node.config.model_dump(mode="json", by_alias=True))
+        if isinstance(node, CommandNode)
+        else None
+    )
+    publishing = isinstance(extension, PublicationSpec)
+    if (
+        isinstance(extension, PublicationSpec)
+        and extension.mode == "live"
+        and extension.destination.startswith("github:")
+    ):
+        if "change" not in node.inputs or node.inputs["change"].type != "VcsRef":
+            raise InvalidTransform("Bind a verified change for a live draft.")
+        for port, ref in node.inputs.items():
+            check = graph.nodes.get(ref.from_) if isinstance(ref.from_, str) else None
+            command = isinstance(check, CommandNode) and trusted_command(
+                check.config.model_dump(mode="json", by_alias=True)
+            )
+            if (port in ("verification", "check", "checks") and not command) or (
+                command and ref.path is not MISSING
+            ):
+                raise InvalidTransform("Bind the complete trusted verification report.")
     for port, ref in node.inputs.items():
         if ref.optional is True and node.trigger_rule not in RULES[1:]:
             return DagIssue(
@@ -585,9 +621,12 @@ def _validate_node(
                 or ref.optional is True
                 or ref.path is not MISSING
                 or not isinstance(node, (AgentNode, CommandNode))
-                or node.config.workspace.from_ref != "inputs.change"
-                or (producer.config.workspace.repo, producer.config.workspace.rev)
-                != (node.config.workspace.repo, node.config.workspace.rev)
+                or not publishing
+                and (
+                    node.config.workspace.from_ref != "inputs.change"
+                    or (producer.config.workspace.repo, producer.config.workspace.rev)
+                    != (node.config.workspace.repo, node.config.workspace.rev)
+                )
             ):
                 raise InvalidTransform(
                     "Bind the required change from the same repository and revision."

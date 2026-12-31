@@ -33,6 +33,7 @@ from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.grant_history import row_fits
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_event_page_v1 import (
     RUN_EVENT_REVISION,
@@ -57,6 +58,7 @@ EXPERIMENT_REVISIONS = (
     JUDGE_PREFERENCES_REVISION,
     ATTEMPT_PATCHES_REVISION,
     RUNTIME_FOUNDATIONS_REVISION,
+    PERSONAL_PUBLICATION_REVISION,
 )
 EVALUATION_REVISIONS = (EVALUATIONS_REVISION, *EXPERIMENT_REVISIONS)
 TEAM_REVISIONS = (

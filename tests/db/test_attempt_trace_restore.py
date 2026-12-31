@@ -7,10 +7,11 @@ from sqlalchemy import select
 from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.migrations import database_is_at_head
-from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
+from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.tables import attempt_trace
 from kora.db.team_authorization_schema import (
     attempt_traces_available,
+    personal_publication_available,
     team_authorization_available,
 )
 from tests.db.test_shared_migration import installed, locks
@@ -73,6 +74,7 @@ async def test_restored_head_accepts_shared_read_and_write_leases(
         head = await database_is_at_head(database)
         async with database.read_snapshot() as reader:
             tables = await reader.run_sync(attempt_traces_available)
+            publications = await reader.run_sync(personal_publication_available)
             revision = await claim_basis_revision(reader)
             team = await team_authorization_available(reader)
             read_locks = await locks(observer) if postgres else []
@@ -87,8 +89,9 @@ async def test_restored_head_accepts_shared_read_and_write_leases(
 
     assert head
     assert tables
+    assert publications
     assert team
     assert basis
-    assert revision == RUNTIME_FOUNDATIONS_REVISION
+    assert revision == PERSONAL_PUBLICATION_REVISION
     assert read_locks == write_locks == ([("ShareLock", True)] if postgres else [])
     assert rows == released == []

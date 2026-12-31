@@ -21,6 +21,7 @@ from kora.db.action_status import (
     ActionRecord,
     PublicationRecord,
     read_actions,
+    read_personal_publications,
     read_publications,
 )
 from kora.db.connection import (
@@ -154,6 +155,15 @@ def action_item(record: ActionRecord) -> ExternalActionItem:
 def publication_item(
     record: PublicationRecord, namespace_id: str, run_id: str
 ) -> PublicationAction | DryRunAction:
+    if record.personal and not record.simulated:
+        receipt = PublicationAction.model_validate_json(record.observation)
+        if (
+            not receipt.personal_direct
+            or receipt.node_instance_id != "node_" + record.node_id
+            or receipt.step != record.step
+        ):
+            raise ValueError("foreign personal action")
+        return receipt
     if record.simulated:
         action = DryRunAction.model_validate_json(record.observation)
         if (
@@ -239,6 +249,9 @@ class RunActionsRoute:
                     if lookup
                     else await read_actions(connection, *target, after, limit)
                 )
+                personal = await read_personal_publications(
+                    connection, *target, after, limit, lookup
+                )
                 publications = await read_publications(
                     connection, *target, after, limit, lookup
                 )
@@ -248,9 +261,10 @@ class RunActionsRoute:
             combined.extend(
                 publication_item(row, *target) for row in publications[:limit]
             )
+            combined.extend(publication_item(row, *target) for row in personal[:limit])
             items = tuple(sorted(combined, key=action_key)[:limit])
             cursor = None
-            if len(records) + len(publications) > limit:
+            if len(records) + len(publications) + len(personal) > limit:
                 cursor = ActionPosition(
                     namespace=target[0],
                     run=target[1],

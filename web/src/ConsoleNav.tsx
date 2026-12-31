@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from 'react'
+import type { InboxKind } from './api/currentSession'
 import type { Browse } from './runNavigation'
 import Icon from './Icon'
 
@@ -6,7 +7,7 @@ type Props = {
   current: Browse
   active: boolean
   locked: boolean
-  inbox: boolean
+  inbox: InboxKind
   commits: boolean
   browse: (view: Browse, button: HTMLButtonElement) => void
   theme: 'system' | 'light' | 'dark'

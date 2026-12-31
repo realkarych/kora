@@ -43,6 +43,15 @@ def format_actions(page: ExternalActionPage) -> str:
                 f"{item.destination} {item.status}"
             )
             lines.append(f"  Artifact {item.artifact_digest}")
+            if item.publication_status:
+                lines.append(f"  Publication {item.publication_status}")
+            if item.reason:
+                lines.append(f"  Reason {item.reason}")
+            if item.notification_status and item.notification_status != "none":
+                lines.append(
+                    f"  Notification {item.notification_status} "
+                    f"{item.notification_detail or ''}".rstrip()
+                )
             if item.approval_id is not None:
                 lines.append(f"  Approval {item.approval_id}")
             if item.number is not None:

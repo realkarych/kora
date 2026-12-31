@@ -8,6 +8,7 @@ PullNumber = Annotated[StrictInt, Field(gt=0, le=2147483647)]
 PullUrl = Annotated[StrictStr, Field(max_length=256)]
 
 ActionReason = Literal[
+    "label_not_found",
     "draft_created",
     "draft_observed",
     "preexisting_draft",
@@ -59,7 +60,12 @@ def valid_publication_url(kind: str, url: str | None, number: int) -> bool:
         return False
     if kind == "github":
         return safe_draft_url(url, number) is not None
-    if kind == "gitlab":
+    if kind == "github_issue":
+        pattern = (
+            r"https://github\.com/[a-zA-Z0-9_-]{1,100}/"
+            r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}/issues/"
+        )
+    elif kind == "gitlab":
         pattern = (
             r"https://gitlab\.com/[a-zA-Z0-9_-]{1,100}/"
             r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}/-/merge_requests/"

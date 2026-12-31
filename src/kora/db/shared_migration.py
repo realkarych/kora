@@ -17,6 +17,7 @@ from kora.db.team_authorization_schema import (
     evaluations_available,
     experiments_available,
     judge_preferences_available,
+    personal_publication_available,
     protection_available,
     run_reviews_available,
     run_revisions_available,
@@ -118,6 +119,7 @@ class SharedMigrationLease:
                 or not await connection.run_sync(judge_preferences_available)
                 or not await connection.run_sync(attempt_patches_available)
                 or not await connection.run_sync(run_revisions_available)
+                or not await connection.run_sync(personal_publication_available)
             ):
                 raise MigrationLeaseUnavailable()
             if not await connection.run_sync(run_list_available):

@@ -4,6 +4,7 @@ from typing import Literal, Self
 from pydantic import Field, StrictBool, model_validator
 
 from kora.ir.node import ErrorClass
+from kora.models.personal_inbox import NotificationStatus
 from kora.models.run_cost import NodePath
 from kora.models.run_events import (
     DEFAULT_LIMIT,
@@ -23,7 +24,14 @@ from kora.protocols.draft_action import (
 )
 from kora.protocols.identity import Instant, Sha256
 from kora.protocols.inbox import CommitSha, Key
-from kora.protocols.publisher import LogicalName, Provider
+from kora.protocols.publisher import (
+    DedupKey,
+    LogicalName,
+    Provider,
+    PublicationIntent,
+    PublisherReply,
+    RepositoryIdentity,
+)
 
 ActionStatus = Literal[
     "pending_dispatch", "created", "observed", "refused", "unknown", "reconciled"
@@ -114,20 +122,124 @@ class PublicationAction(BoundaryModel):
     number: PullNumber | None
     url: PullUrl | None
     observed_at: Instant
+    dedup_key: DedupKey | None = None
+    deduplicated: StrictBool = False
+    dry_run: StrictBool = False
+    personal_direct: StrictBool = False
+    reason: (
+        ActionReason
+        | Literal[
+            "unsupported_live_provider",
+            "target_not_configured",
+            "invalid_publication",
+            "empty_patch",
+            "verification_failed",
+            "already_exists",
+            "publication_uncertain",
+            "target_refused",
+        ]
+        | None
+    ) = None
+    publication_status: (
+        Literal[
+            "reserved",
+            "branch_published",
+            "published",
+            "reconciled",
+            "reused",
+            "skipped",
+            "failed",
+            "uncertain",
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    notification_status: NotificationStatus | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    notification_detail: str | None = Field(
+        default=None, max_length=256, exclude_if=lambda value: value is None
+    )
+
+    @classmethod
+    def from_reply(
+        cls,
+        intent: PublicationIntent,
+        reply: PublisherReply,
+        observed_at: Instant,
+        *,
+        deduplicated: bool = False,
+    ) -> Self:
+        reply = PublisherReply.model_validate(reply, strict=True)
+        reply.verify(intent, reply.status, deduplicated=deduplicated)
+        target = intent.target
+        success = reply.status in ("created", "observed")
+        return cls(
+            action_kind=target.kind,
+            destination=target.name,
+            approval_id=intent.approval_id,
+            personal_direct=target.personal_direct,
+            node_instance_id="node_" + intent.node_id,
+            step=intent.grant.step,
+            bound_commit_sha=intent.commit,
+            observed_head_sha=reply.head_sha if success else None,
+            artifact_digest=intent.artifact_digest,
+            intent_digest=reply.intent_digest,
+            status="reconciled"
+            if reply.status == "observed"
+            else "unknown"
+            if reply.status == "published"
+            else reply.status,
+            confirmed_draft=True if success and intent.commit else None,
+            external_id=target.repository_id
+            if success and isinstance(target, RepositoryIdentity)
+            else None,
+            number=reply.number,
+            url=reply.url,
+            observed_at=observed_at,
+            dedup_key=intent.dedup_key,
+            deduplicated=deduplicated,
+            reason=reply.reason,
+        )
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:
         vcs = self.action_kind in ("github", "gitlab")
         success = self.status in ("created", "reconciled")
+        prior_draft = (
+            self.deduplicated
+            and self.personal_direct
+            and self.action_kind == "github"
+            and self.status == "reconciled"
+            and self.observed_head_sha is not None
+        )
         if (
-            self.action_kind != "telegram"
+            self.personal_direct
+            and self.approval_id is not None
+            or self.action_kind != "telegram"
+            and not self.personal_direct
             and self.approval_id is None
+            or self.dry_run
+            or self.deduplicated
+            and (self.dedup_key is None or not success)
+            or self.reason == "label_not_found"
+            and (self.action_kind != "github_issue" or self.status != "refused")
             or self.action_kind == "telegram"
             and self.status == "reconciled"
             or vcs != (self.bound_commit_sha is not None)
-            or self.observed_head_sha != (self.bound_commit_sha if success else None)
+            and not (
+                self.personal_direct
+                and vcs
+                and self.status == "refused"
+                and self.publication_status == "failed"
+            )
+            or (
+                not prior_draft
+                and self.observed_head_sha
+                != (self.bound_commit_sha if success else None)
+            )
             or self.confirmed_draft is not (True if vcs and success else None)
-            or (success and vcs) != (self.external_id is not None)
+            or (success and (vcs or self.action_kind == "github_issue"))
+            != (self.external_id is not None)
             or success != (self.number is not None)
             or (self.number is None and self.url is not None)
             or self.number is not None

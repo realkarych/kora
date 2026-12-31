@@ -20,6 +20,7 @@ from kora.ir.command_result import CommandResultValidationError
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonShapeError
 from kora.ir.node import ExecutionFailureReason
+from kora.ir.personal_extensions import PublicationSpec
 from kora.ir.structured_output import StructuredOutputValidationError
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -49,6 +50,7 @@ from kora.standalone.agent_records import AgentRecords, SelectionUnavailable
 from kora.standalone.feedback_report import FeedbackInvalid
 from kora.standalone.personal_diagnostics import log_artifact_issue, schema_issue
 from kora.standalone.personal_harness import VERSIONS
+from kora.standalone.personal_publication import PersonalPublications
 from kora.standalone.personal_repositories import PersonalRepositories
 from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 
@@ -74,6 +76,7 @@ class PersonalChannel:
     descriptor: ClaimRequestDescriptor | None = None
     harness: PersonalHarness = "codex"
     repositories: PersonalRepositories = PersonalRepositories()
+    publications: PersonalPublications | None = None
 
     @property
     def version(self) -> str:
@@ -328,6 +331,12 @@ class PersonalClaims(WorkerClaimsRoute):
                         )
                         if self.channel.report.source.bound is not None:
                             refreshed = await self.records.prepare_report(claim)
+                            spec = refreshed.extension
+                            if (
+                                isinstance(spec, PublicationSpec)
+                                and spec.mode == "dry_run"
+                            ):
+                                refreshed = replace(refreshed, resolved=report)
                             if refreshed != self.channel.report:
                                 raise RunResultUnavailable()
                             artifacts = (

@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
@@ -14,9 +14,10 @@ from kora.ir import ErrorClass
 from kora.ir.agent_workspace import HarnessOptions, PersonalHarness
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
-from kora.ir.personal_extensions import Module, Signal
+from kora.ir.personal_extensions import Module, PublicationSpec, Signal
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref import checked_projection
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import (
     FirstAgentInstallation,
     PersonalRequest,
@@ -338,6 +339,29 @@ class PersonalWorker:
                             cutoff,
                             attempt_stop,
                             closure,
+                        )
+                    elif isinstance(extension, PublicationSpec):
+                        publications = self.channel.publications
+                        if publications is None:
+                            raise ReportProcessError()
+                        try:
+                            async with asyncio.timeout_at(cutoff):
+                                resolved = await publications.execute(
+                                    claim, report, extension, attempt_stop, cutoff
+                                )
+                        except TimeoutError:
+                            await complete(asyncio.to_thread(self._unstarted, closure))
+                            raise CommandTimeout() from None
+                        self.channel.report = replace(report, resolved=resolved)
+                        raw = await run_report(
+                            payload=canonical_bytes(resolved),
+                            module_source=(
+                                b"import sys\nsys.stdout.write(sys.stdin.read())"
+                            ),
+                            builtin=True,
+                            deadline=cutoff,
+                            stop=attempt_stop,
+                            closure=closure,
                         )
                     elif isinstance(extension, Module):
                         raw = await run_module(

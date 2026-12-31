@@ -41,6 +41,7 @@ from kora.api.graph_services import GraphServices
 from kora.api.inbox import InboxRoutes
 from kora.api.judge_worker import JudgeInstallation, TeamJudgePeer
 from kora.api.launchable_graphs import LaunchableGraphsRoute
+from kora.api.personal_inbox import PersonalInboxRoutes
 from kora.api.private_registration import PRIVATE_EXCHANGE, PrivateRegistration
 from kora.api.responses import (
     error_response,
@@ -222,6 +223,8 @@ _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.PRUNE_WORKTREES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
+        RouteName.PERSONAL_INBOX,
+        RouteName.PERSONAL_INBOX_ACK,
         RouteName.RUN_ARTIFACTS,
         RouteName.ARTIFACT_DETAIL,
         RouteName.ARTIFACT_LINEAGE,
@@ -285,6 +288,8 @@ _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.PRUNE_WORKTREES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
+        RouteName.PERSONAL_INBOX,
+        RouteName.PERSONAL_INBOX_ACK,
         RouteName.BOUND_INBOX,
         RouteName.BOUND_REVIEW,
         RouteName.BOUND_ANSWER,
@@ -520,11 +525,19 @@ def create_application(
     protection: ProtectionSettings | None = None,
     evaluations: EvaluationRoutes | None = None,
     inbox: InboxRoutes | None = None,
+    personal_inbox: PersonalInboxRoutes | None = None,
     bound_inbox: BoundInboxRoutes | None = None,
     team_admin: TeamAdminRoutes | None = None,
     worker_agent: WorkerAgentHttpRoute | None = None,
     webhook_keys: WebhookKey | None = None,
 ) -> ApiExchange:
+    if personal_inbox is not None and (
+        team is not None
+        or personal_inbox.clock is not clock
+        or console is not None
+        and personal_inbox.database is not console.database
+    ):
+        raise ValueError("Personal Inbox requires the Personal database and clock.")
     if inbox is not None and (team is None or inbox.console is not team.console):
         raise ValueError("Inbox requires the team console.")
     if (
@@ -625,6 +638,7 @@ def create_application(
             run_artifacts,
             artifact_detail,
             artifact_lineage,
+            personal_inbox,
             bound_inbox,
             worker_claims,
             worker_history,
@@ -1178,6 +1192,7 @@ def create_application(
             console.sessions.clock,
             console.session_access,
             inbox.namespace_id if inbox else None,
+            personal_inbox=personal_inbox is not None,
         )
         console.register(
             framework,
@@ -1194,7 +1209,16 @@ def create_application(
             artifact_lineage=artifact_lineage,
         )
     elif run_events is not None:
-        register_session_page(framework, run_events.database, clock, None, None)
+        register_session_page(
+            framework,
+            run_events.database,
+            clock,
+            None,
+            None,
+            personal_inbox=personal_inbox is not None,
+        )
+    if personal_inbox is not None:
+        personal_inbox.register(framework, console)
     if team is not None:
         team.register(framework)
     if bound_inbox is not None:

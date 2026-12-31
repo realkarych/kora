@@ -495,6 +495,7 @@
           "type": "integer"
         },
         "cmd": {
+          "description": "Personal publish commands encode ports and a JSON spec with destination (github, github_issue, gitlab, confluence or telegram), mode (dry_run by default or live), dedup_key, on_existing (reuse, skip or fail), labels, notify_inbox and notify_mentions.",
           "items": {
             "type": "string"
           },

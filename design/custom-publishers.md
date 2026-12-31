@@ -2,7 +2,21 @@
 
 A publisher delivers a checked result to one installation-approved destination. The [publisher protocol](../src/kora/protocols/publisher.py) separates this authority from the Git reader, graph commands, worker credentials and event delivery. An incoming message cannot authorize a publication.
 
-The [Personal simulation](execution.md#personal-extensions) uses the same target types and response checks offline. Its synthetic identifiers and `dry_run` receipt cannot be used for live actions. A lookup in Personal returns the recorded simulation by intent digest.
+Personal graphs default to an [offline simulation](execution.md#personal-extensions). Its synthetic identifiers and `dry_run` receipt grant no live authority. Reads by intent digest return the saved receipt in either mode.
+
+## Personal live publication
+
+Set `KORA_PERSONAL_PUBLISHERS` on the Personal service to the path of a private JSON file. The [binding loader](../src/kora/plugins/publisher/live.py) requires a regular file owned by the service user, mode `0600`, with one link. Keep it outside workspaces. It accepts a `targets` array of up to 64 entries with unique target names. Each entry holds a `target` and `secret`. Use a fine-grained GitHub token or a signing key with an `app` containing `app_id`, `client_id` and `installation_id`. Telegram uses a bot token. The service owns the credentials for the lifetime of the bindings. Graphs supply logical names only.
+
+Use `mode="live"` and a target with `personal_direct=true` and `require_approval=false`. A missing binding fails explicitly. Live GitLab and Confluence requests fail with `unsupported_live_provider`.
+
+- `github:reviews` requires a nonempty `change` VcsRef. Every supplied verification result must pass without a timeout, exit with zero and match the repository, base, change and patch digest. Kora applies the stored patch to the pinned base in a private Git index, checks the commit and publishes a draft only. The user's checkout stays untouched.
+- `github_issue:tracker` takes `title`, `body` and optional `labels` and `dedup_key`. Static options take precedence. Kora checks up to 16 allowed labels on GitHub before creation. It never creates a label.
+- `telegram:alerts` takes UTF-8 `text` within the target's byte limit. A lost response leaves delivery uncertain.
+
+The [worker](../src/kora/standalone/personal_worker.py) runs the publisher after sealing the attempt and starting heartbeat supervision. The [store](../src/kora/engine/publication_store.py) reserves the action and deduplication key under the active claim before any network request. Each write runs outside the database transaction. Recovered reservations allow read-only reconciliation. A branch alone never authorizes a new PR on recovery.
+
+Set `notify_inbox=True` to keep a [Personal Inbox](interfaces.md#personal-inbox) receipt for a confirmed publication or reuse. For a newly confirmed issue, `notify_mentions` queues one separate comment for up to eight installation-allowed logins. The outbox checks the comment marker before posting and retries independently of publication. A confirmed comment establishes that GitHub accepted the mentions. Kora cannot observe a recipient's notification settings or delivery to their device.
 
 ## Choosing a destination
 
@@ -21,7 +35,7 @@ Only a Telegram summary can have both `require_approval=false` and `informationa
 3. Attach a [publication plan](../src/kora/engine/custom_publishers.py) to the trusted Team composition for a registered version. The plan pins its deployment digest and supplies a read-only loader for the checked result of a specific run and node. The embedded Team service accepts the plan before worker registration. There is one optional plan per execution profile. The existing preflight and deployment handlers check a matching pinned submission. Start acceptance rechecks the active version, catalog and graph account before creating a run. Replay of a start receipt creates no work.
 4. For a reviewed service result, use the existing Inbox step with the question `Publish to confluence:reports?`. The service expands the name into the exact site, space and parent in the question before computing the review revision. The [Team test](../tests/team_authorization/test_custom_publication.py) demonstrates registration, plan binding, a real Inbox response and the resulting page receipt.
 
-The extension point is programmatic. It uses existing graph and Inbox contracts. The stock server has no new credential variables or live adapters. The [reference adapters](../src/kora/plugins/publisher/offline.py) simulate all four services in memory. A simulation never contacts the host named in a receipt. The opt-in [GitHub repair publisher](architecture.md#publishing-an-approved-repair) retains its private socket, bounded frames, nonce checks, scoped grants and one-file policy.
+The extension point is programmatic. It uses existing graph and Inbox contracts. The Team service keeps its credentials separate from Personal bindings. The [reference adapters](../src/kora/plugins/publisher/offline.py) simulate all four services in memory. A simulation never contacts the host named in a receipt. The opt-in [GitHub repair publisher](architecture.md#publishing-an-approved-repair) retains its private socket, bounded frames, nonce checks, scoped grants and one-file policy.
 
 ## What the reviewer approves
 
@@ -51,6 +65,12 @@ A lost reply never authorizes a second write. An open reservation can still be r
 A confirmed lookup requires exactly one open draft at the checked head with the right destination, or one Confluence page with the intent marker and matching contents. Missing, conflicting, paginated or unavailable history leaves the result unknown. Telegram cannot prove delivery by lookup. Inspect the destination manually on an unknown outcome. Restarting Kora or reusing a start key cannot resend it.
 
 [Actions](interfaces.md#inspect-external-actions) returns bounded identifiers, digests, status, time and validated links. Each link must match the configured host, resource and returned number exactly. Telegram has no link. No payloads, review comments, tokens, headers or raw provider errors appear in these receipts.
+
+## Personal GitHub deduplication
+
+Use a static `dedup_key` or an input path such as `inputs.data.key`. The namespace, graph and destination scope the key across runs and graph versions. On a verified match, `on_existing="reuse"` returns the existing reference, `"skip"` records a skipped action and `"fail"` refuses publication. A local match requires confirmation from GitHub. An unresolved reservation blocks another creation. The [issue adapter](../src/kora/plugins/publisher/github_issue.py) checks up to ten pages of 100 repository issues and pull requests within the transport limits. It skips pull requests and requires a unique match from the configured account. Ambiguous markers, malformed pagination or incomplete history leave the outcome unknown and prevent creation. A same-run match must retain the title, body and labels. A prior run can have different labels if its intent and deduplication markers are intact.
+
+The [draft adapter](../src/kora/plugins/publisher/github_pr.py) checks the reserved branch, repositories, base branch, opener and key marker on a single open draft. Only an explicit cross-run lookup can report a different commit. A deduplicated receipt keeps the current candidate in `bound_commit_sha` and the existing draft's head in `observed_head_sha`. Creation and ordinary readback still require the checked head.
 
 ## Offline verification
 

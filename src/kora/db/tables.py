@@ -93,6 +93,12 @@ from kora.db.graph_version_resource_owner_v1 import (
     graph_version_resource_owner_elements_v1,
 )
 from kora.db.judge_preferences_v1 import judge_preference_elements
+from kora.db.personal_publication_v1 import (
+    action_elements,
+    dedup_elements,
+    inbox_elements,
+    notification_elements,
+)
 from kora.db.promotion_admission_v1 import TABLE_NAME as PROMOTION_ADMISSION_TABLE
 from kora.db.promotion_admission_v1 import promotion_admission_elements
 from kora.db.protection_v1 import candidate_elements, protection_elements
@@ -668,6 +674,14 @@ attempt: Table = Table(
 )
 
 attempt.append_column(Column("acknowledged_segment_offset", BigInteger, nullable=True))
+personal_publication_action: Table = Table(
+    "personal_publication_action", metadata, *action_elements()
+)
+publication_dedup: Table = Table("publication_dedup", metadata, *dedup_elements())
+personal_inbox_item: Table = Table("personal_inbox_item", metadata, *inbox_elements())
+personal_notification_delivery: Table = Table(
+    "personal_notification_delivery", metadata, *notification_elements()
+)
 run_repository_revision: Table = Table(
     "run_repository_revision", metadata, *revision_elements()
 )

@@ -130,6 +130,13 @@ from kora.models.launchable_graphs import (
     SetDefaultCommand,
     VersionId,
 )
+from kora.models.personal_inbox import (
+    InboxFilter,
+    ItemId,
+    PersonalInboxItem,
+    PersonalInboxPage,
+    PersonalInboxQuery,
+)
 from kora.models.preflight import PreflightResponse
 from kora.models.request_uploads import RequestUploadRequest
 from kora.models.run_cancellation import (
@@ -258,6 +265,8 @@ RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 FAILURE_REASON = TypeAdapter(EventReason | None)
 INBOX_RESPONSE_BYTES: int = 2 * 1024 * 1024
+PERSONAL_INBOX_PATH: str = "/api/v1/namespaces/{ns}/personal-inbox"
+PERSONAL_ACK_PATH: str = "/api/v1/namespaces/{ns}/personal-inbox/{item}/ack"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
 BOUND_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}"
 BOUND_ANSWER_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound/{item}/respond"
@@ -439,6 +448,18 @@ class InboxResult:
     """Unbound approval page, review evidence or recorded decision."""
 
     response: InboxPage | InboxReview | InboxReceipt
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class ListedPersonalInbox:
+    response: PersonalInboxPage
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class AcknowledgedPersonalInbox:
+    response: PersonalInboxItem
     document: JsonObject
 
 
@@ -1323,6 +1344,68 @@ class KoraClient:
             response_limit=INBOX_RESPONSE_BYTES,
             query=() if cursor is None else (("cursor", cursor),),
             body=None if answer is None else answer.model_dump(mode="json"),
+        )
+
+    async def list_personal_inbox(
+        self,
+        namespace: NamespaceName,
+        *,
+        status: InboxFilter = "all",
+        limit: int = 50,
+        cursor: EventCursor | None = None,
+    ) -> ListedPersonalInbox:
+        """List Personal publication notifications newest first."""
+        try:
+            PersonalInboxQuery(status=status, limit=limit, cursor=cursor)
+        except ValueError:
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT) from None
+        if not NAMESPACE.fullmatch(namespace):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+        query = [("status", status), ("limit", str(limit))]
+        if cursor is not None:
+            query.append(("cursor", cursor))
+
+        def decode(value: JsonObject) -> ListedPersonalInbox:
+            page = PersonalInboxPage.model_validate(value)
+            ids = [item.item_id for item in page.items]
+            if (
+                len(ids) > limit
+                or ids != sorted(set(ids), reverse=True)
+                or any(status != "all" and item.status != status for item in page.items)
+                or page.next_cursor is not None
+                and (len(ids) != limit or page.next_cursor == cursor)
+            ):
+                raise ValueError("Invalid personal inbox page.")
+            return ListedPersonalInbox(page, value)
+
+        return await self._request_json(
+            "GET",
+            PERSONAL_INBOX_PATH.format(ns=namespace),
+            decode,
+            response_limit=INBOX_RESPONSE_BYTES,
+            query=tuple(query),
+        )
+
+    async def ack_personal_inbox(
+        self, namespace: NamespaceName, item: ItemId
+    ) -> AcknowledgedPersonalInbox:
+        """Mark one Personal Inbox item read idempotently."""
+        if not NAMESPACE.fullmatch(namespace) or not re.fullmatch(
+            r"pinb_[0-7][0-9A-HJKMNP-TV-Z]{25}", item
+        ):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> AcknowledgedPersonalInbox:
+            result = PersonalInboxItem.model_validate(value)
+            if result.status != "read" or result.item_id != item:
+                raise ValueError("Invalid acknowledgement.")
+            return AcknowledgedPersonalInbox(result, value)
+
+        return await self._request_json(
+            "POST",
+            PERSONAL_ACK_PATH.format(ns=namespace, item=item),
+            decode,
+            response_limit=INBOX_RESPONSE_BYTES,
         )
 
     async def list_bound_inbox(

@@ -608,7 +608,7 @@ On `API006`, a resolution request with a mismatched revision points to a fresh c
 
 Signal reads a JSON object of up to 16 KiB from stdin. The response includes `run_id`, `node`, `event` and `wait_id`. Only an open matching subscription can accept delivery. A duplicate of the accepted observation while still open returns the same wait ID. A timeout, a conflicting observation or a completed wait rejects delivery.
 
-`kora actions run_ID --lookup DIGEST --receipt` selects a stored dry-run receipt. The corresponding HTTP query and `kora_actions` argument are `lookup`. The CLI flag `--receipt` selects JSON output. No command contacts a provider for dry runs.
+`kora actions run_ID --lookup DIGEST --receipt` selects a stored publication receipt. The corresponding HTTP query and `kora_actions` argument are `lookup`. The CLI flag `--receipt` selects JSON output. Result and action reads never contact a publisher.
 
 ### Cancel a run
 
@@ -643,7 +643,20 @@ The [local Codex harness](data.md#cost-of-one-useful-result) reports `completene
 
 A run outside the selected namespace returns 404. Reads have five seconds, 2,048 joined rows and 1 MiB of JSON. An attempt without model rows occupies one row. Exceeding the bounds returns a conflict. Invalid or unsupported legacy accounting data fails the read. The [offline tests](../tests/api/test_run_cost.py) reopen both metadata databases after a failed attempt, successful retry and discarded alternative, compare the clients and revoke access.
 
-### Inspect external actions
+### Personal Inbox
+
+When Personal Inbox is mounted, `GET /api/v1/auth/current-session` returns `X-Kora-Personal-Inbox` with the namespace. Use a current Personal namespace grant. Browser sessions use the same paths prefixed by `/console` and require same-origin and CSRF checks for acknowledgement.
+
+| HTTP under `/api/v1/namespaces/{ns}` | Python client | CLI | MCP |
+| --- | --- | --- | --- |
+| `GET /personal-inbox` | `list_personal_inbox(ns)` | `kora personal-inbox --json` | `kora_personal_inbox(namespace="default")` |
+| `POST /personal-inbox/{item}/ack` | `ack_personal_inbox(ns, item)` | `kora personal-inbox ack pinb_ID --json` | `kora_personal_inbox(namespace="default", mode="ack", item="pinb_ID")` |
+
+The [list](../src/kora/models/personal_inbox.py) returns `items` in descending item ID order and a nullable `next_cursor`. Pass `status` (`all`, `unread`, `read`), `limit` (1–100, default 50) and `cursor` as query fields, SDK or MCP arguments, or CLI options. Keep namespace, status and limit unchanged between pages. Each item includes its `pinb_` ID, run and node IDs, step, kind, title, summary, destination, external reference, publication state, notification details, read state and timestamps. Acknowledgement accepts an empty body or `{}` with or without a JSON content type and returns the item with the original acknowledgement time on repeat.
+
+The action and inbox distinguish confirmed publication from notification progress. `none` means no comment was queued. `pending` awaits dispatch, `requested` records a delivery attempt and `failed` permits a comment retry. `delivered` confirms the GitHub comment only. Acknowledging an item has no effect on either publication or delivery.
+
+## Inspect external actions
 
 Use `GET /api/v1/namespaces/{ns}/runs/{run}/actions`, `KoraClient.list_run_actions(namespace, run_id, limit=..., cursor=...)`, `kora actions run_ID [--namespace NS] [--limit N] [--cursor C] [--json]` or the operating MCP tool `kora_actions` with `namespace`, `run_id` and optional `limit` and `cursor`. Reading a page never contacts the provider or initiates publication.
 
@@ -651,7 +664,7 @@ A current namespace read grant or team Viewer role is required. A run outside th
 
 The [page](../src/kora/models/action_status.py) includes `run_id`, `observed_at`, `items` and `next_cursor`. Each read has five seconds and 1 MiB of JSON. Request 1–100 items (default 100) in ascending action key order. Draft actions use the approval ID. Custom publishers use the unprefixed node instance ID. Continue with the returned cursor, same namespace, run and page size. Each page uses a fresh snapshot. Start again at the first page to refresh earlier actions.
 
-[Custom publishers](custom-publishers.md) return one receipt per reserved node. The action kind is `github`, `gitlab`, `confluence` or `telegram`. The receipt includes the logical destination and artifact and intent digests. Only an explicitly informational Telegram message can omit the approval ID. Only VCS results confirm a draft. The status is `created`, `reconciled`, `refused` or `unknown`. An unknown outcome never permits a retry of the write.
+[Custom publishers](custom-publishers.md) return one receipt per reserved node. The action kind is `github`, `github_issue`, `gitlab`, `confluence`, `telegram` or `dry_run`. The receipt includes the logical destination and artifact and intent digests. Personal direct publications, simulations and explicitly informational Telegram messages omit the approval ID. Only VCS results confirm a draft. The status is `created`, `reconciled`, `refused` or `unknown`. An unknown outcome never permits a retry of the write.
 
 Each resolved, approved commit binding for the original dispatcher has one `draft_change_request` item, including on stopped runs. The item identifies the approval, node instance, step path, bound commit, last observed head and time of observation. `pending_dispatch` means the approval has no recorded dispatch outcome. Its timestamp and head come from the approval. Older approvals may lack dispatch evidence even if a draft exists. A pending or invalidated approval remains in the bound Inbox. Approval forms, comments, transcripts, credentials and provider response bodies are excluded.
 

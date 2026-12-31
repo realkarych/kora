@@ -2,7 +2,7 @@ import asyncio
 import ssl
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import cast
 from urllib.parse import unquote_to_bytes
 
@@ -16,6 +16,7 @@ from kora.ir.vcs_ref_json import (
     canonical_bytes,
     decode_strict_json,
 )
+from kora.protocols.secret_value import SecretValue
 
 MAX_RESPONSE_BYTES: int = 1_048_576
 MAX_RESPONSE_HEADER_BYTES: int = 32_768
@@ -30,7 +31,11 @@ class GitHubTransportError(Exception):
 class HostResponse:
     status: int
     value: JsonValue | None
-    has_link: bool = False
+    links: tuple[str, ...] = field(default=(), repr=False)
+
+    @property
+    def has_link(self) -> bool:
+        return bool(self.links)
 
 
 class ExchangeBackend(httpcore.AsyncNetworkBackend):
@@ -163,13 +168,17 @@ class GitHubExchange:
         value = decode_strict_json(payload, MAX_RESPONSE_BYTES, MAX_JSON_DEPTH)
         if isinstance(value, JsonRefusal):
             return refused
-        return HostResponse(status, value, get and "link" in headers)
+        return HostResponse(
+            status, value, tuple(headers.get_list("link")) if get else ()
+        )
 
 
 @asynccontextmanager
 async def github_exchange(
-    origin: str, tls: ssl.SSLContext, token: str
+    origin: str, tls: ssl.SSLContext, token: str | SecretValue
 ) -> AsyncGenerator[GitHubExchange]:
+    if isinstance(token, SecretValue):
+        token = token.reveal()
     try:
         url = httpx.URL(origin)
     except httpx.InvalidURL:

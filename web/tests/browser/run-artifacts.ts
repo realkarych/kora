@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { Browser, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
+import { personalDraft, personalIssue } from './publication-actions.ts'
 import { checkQuoteComparison } from './quote-comparison.ts'
 
 const origin = 'https://127.0.0.1:44443'
@@ -800,6 +801,20 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await press(page, 'Retry from first page')
     await link.waitFor()
   }
+  actions = [personalDraft, personalIssue]
+  const draft = dialog.getByRole('link', { name: 'Open draft PR #17', exact: true })
+  const issue = dialog.getByRole('link', { name: 'Open GitHub issue #18', exact: true })
+
+  await press(page, 'Refresh actions')
+  await issue.waitFor()
+
+  assert.equal(await draft.getAttribute('href'), personalDraft.url)
+  assert.equal(await issue.getAttribute('href'), personalIssue.url)
+  assert.equal(await issue.getAttribute('rel'), 'noopener noreferrer')
+  assert.equal(await issue.getAttribute('referrerpolicy'), 'no-referrer')
+  assert.equal(await dialog.getByText('Personal direct').count(), 2)
+  assert.equal(await dialog.getByText('Bound commit').count(), 1)
+  assert.equal(await dialog.getByText('Informational message').count(), 0)
   const receipt = {
     action_kind: 'dry_run', dry_run: true, run_id: run, node_instance_id: source.node_instance_id,
     step: 'store_catalog', destination: 'confluence:warehouse', status: 'reconciled', intent_digest: 'f'.repeat(64),

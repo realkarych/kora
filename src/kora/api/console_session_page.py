@@ -238,6 +238,8 @@ async def read_session_page(
     database: Database,
     clock: Clock,
     inbox: str | None = None,
+    *,
+    personal_inbox: bool = False,
 ) -> Response:
     loop = asyncio.get_running_loop()
     started = loop.time()
@@ -279,6 +281,10 @@ async def read_session_page(
         if loop.time() >= deadline:
             return refusal(ApiErrorCode.CONFLICT, READ_BUDGET), 0
         response = Response(content, media_type="application/json")
+        if personal_inbox:
+            visible = next((item.name for item in page.items if item.transcripts), None)
+            if visible is not None:
+                response.headers["X-Kora-Personal-Inbox"] = visible
         if visible_inbox is not None:
             response.headers["X-Kora-Inbox"] = visible_inbox
         return response, len(page.items)
@@ -323,6 +329,8 @@ def register_session_page(
     clock: Clock,
     browser: AuthorizeSession | None,
     inbox: str | None,
+    *,
+    personal_inbox: bool = False,
 ) -> None:
     async def authorize(request: Request) -> SessionAccess | Response:
         principal = current_exchange().principal
@@ -334,7 +342,9 @@ def register_session_page(
         return sha256(identity).hexdigest()[:32], principal
 
     async def current_session(request: Request) -> Response:
-        return await read_session_page(request, authorize, database, clock, inbox)
+        return await read_session_page(
+            request, authorize, database, clock, inbox, personal_inbox=personal_inbox
+        )
 
     framework.add_api_route(
         RouteName.CURRENT_SESSION.value,

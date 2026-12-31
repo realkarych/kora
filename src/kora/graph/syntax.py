@@ -2221,7 +2221,21 @@ def _extension_config(
             and type(value.value) is int
         ):
             spec[key] = value.value
-        elif key == "secrets" and isinstance(value, ast.List):
+        elif (
+            key == "notify_inbox"
+            and isinstance(value, ast.Constant)
+            and type(value.value) is bool
+        ):
+            spec[key] = value.value
+        elif (
+            key in ("labels", "notify_mentions", "dedup_key")
+            and isinstance(value, ast.Constant)
+            and value.value is None
+        ):
+            spec[key] = None
+        elif key in ("secrets", "labels", "notify_mentions") and isinstance(
+            value, ast.List
+        ):
             spec[key] = [literal(item, item.lineno) for item in value.elts]
         else:
             spec[key] = literal(value, call.lineno)
@@ -2286,13 +2300,30 @@ def _bind_inputs(
     schemas: Mapping[str, JsonObject],
     predecessors: _Predecessors,
     prefix: tuple[str, ...],
+    *,
+    publication: bool = False,
 ) -> tuple[JsonObject, dict[str, JsonObject]]:
     refs: JsonObject = {}
     input_schemas: dict[str, JsonObject] = {}
     for port, value in _input_sources(inputs).items():
         input_path = (*prefix, name, "inputs", port)
         try:
-            ref = _reference(value, names, imports)
+            if (
+                publication
+                and isinstance(value, ast.Attribute)
+                and value.attr == "result"
+                and isinstance(value.value, ast.Name)
+                and (binding := names.get(value.value.id)) is not None
+                and binding.default == "report"
+                and binding.output
+            ):
+                ref: JsonObject = {
+                    "type": "StructuredOutput",
+                    "from": binding.name,
+                    "output": binding.output,
+                }
+            else:
+                ref = _reference(value, names, imports)
         except SourceRefusal as error:
             finding = error.diagnostic
             raise SourceRefusal(
@@ -2470,6 +2501,8 @@ def _bind_workspace(
     nodes: dict[str, JsonObject],
     predecessors: _Predecessors,
 ) -> None:
+    if "destination" in config:
+        return
     expression = config.get("workspace")
     if expression is not None:
         ref = _reference(expression, names, imports)
@@ -2694,7 +2727,18 @@ def _dag_nodes(
             config = fields(
                 call,
                 required | {"inputs", "output_schema"},
-                optional=("secrets", "retry") if op == "step" else (),
+                optional=("secrets", "retry")
+                if op == "step"
+                else (
+                    "mode",
+                    "dedup_key",
+                    "on_existing",
+                    "labels",
+                    "notify_inbox",
+                    "notify_mentions",
+                )
+                if op == "publish"
+                else (),
             )
             schema = schema_argument(
                 config["output_schema"], models, include_dialect=True
@@ -2821,7 +2865,14 @@ def _dag_nodes(
         declaration = nodes[name]
         inputs = config["inputs"]
         bindings, input_schemas = _bind_inputs(
-            name, inputs, names, imports, schemas, predecessors[name], prefix
+            name,
+            inputs,
+            names,
+            imports,
+            schemas,
+            predecessors[name],
+            prefix,
+            publication="destination" in config,
         )
         _bind_workspace(
             config, declaration, bindings, names, imports, nodes, predecessors[name]

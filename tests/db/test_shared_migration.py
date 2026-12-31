@@ -160,6 +160,7 @@ async def test_queued_and_held_migration_exclude_new_installed_units(
         "ALTER TABLE judge_preference ADD COLUMN unexpected INTEGER",
         "ALTER TABLE attempt_patch ADD COLUMN unexpected INTEGER",
         "ALTER TABLE attempt_patch_payload ADD COLUMN unexpected INTEGER",
+        "ALTER TABLE personal_inbox_item ADD COLUMN unexpected INTEGER",
         "ALTER TABLE run_repository_revision ADD COLUMN unexpected INTEGER",
         "DROP INDEX ix_attempt_patch_due",
     ],
