@@ -124,6 +124,7 @@ from kora.standalone.personal_exchange import (
     PersonalClaims,
     PersonalClient,
 )
+from kora.standalone.personal_github import gh_exchange
 from kora.standalone.personal_harness import VERSIONS
 from kora.standalone.personal_judge import personal_judge
 from kora.standalone.personal_outbox import PersonalOutbox
@@ -485,7 +486,10 @@ class PersonalService:
                             Path(self.publishers),
                             diagnostics,
                             github=GitHubTools(
-                                github_exchange, GitHubTransportError, assertion
+                                github_exchange,
+                                GitHubTransportError,
+                                assertion,
+                                gh_exchange,
                             ),
                         )
                     )

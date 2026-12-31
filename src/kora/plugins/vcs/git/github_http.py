@@ -3,7 +3,7 @@ import ssl
 from collections.abc import AsyncGenerator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Literal, cast
 from urllib.parse import unquote_to_bytes
 
 import httpcore
@@ -15,12 +15,52 @@ from kora.ir.vcs_ref_json import (
     JsonRefusal,
     canonical_bytes,
     decode_strict_json,
+    lexical_depth_valid,
 )
 from kora.protocols.secret_value import SecretValue
 
 MAX_RESPONSE_BYTES: int = 1_048_576
 MAX_RESPONSE_HEADER_BYTES: int = 32_768
 MAX_EXCHANGE_BYTES: int = 4_194_304
+MAX_HISTORY_BYTES = 33_554_432
+MAX_RECHECK_BYTES = 4_194_304
+MAX_RECHECK_TOKENS = 32_768
+
+ISSUE_HISTORY = """query IssueHistory($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name, followRenames: false) {
+    fullDatabaseId
+    nameWithOwner
+    issues(first: 100, after: $after, states: [OPEN, CLOSED],
+           orderBy: {field: CREATED_AT, direction: ASC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes { __typename fullDatabaseId number createdAt body }
+    }
+  }
+}"""
+
+ISSUE_RECHECK = """query IssueHistoryCheck(
+  $owner: String!, $name: String!, $a: String, $b: String, $c: String, $d: String,
+  $useB: Boolean!, $useC: Boolean!, $useD: Boolean!
+) {
+  repository(owner: $owner, name: $name, followRenames: false) {
+    fullDatabaseId
+    nameWithOwner
+    a: issues(first: 100, after: $a, states: [OPEN, CLOSED],
+          orderBy: {field: CREATED_AT, direction: ASC}) { ...Page }
+    b: issues(first: 100, after: $b, states: [OPEN, CLOSED],
+          orderBy: {field: CREATED_AT, direction: ASC}) @include(if: $useB) { ...Page }
+    c: issues(first: 100, after: $c, states: [OPEN, CLOSED],
+          orderBy: {field: CREATED_AT, direction: ASC}) @include(if: $useC) { ...Page }
+    d: issues(first: 100, after: $d, states: [OPEN, CLOSED],
+          orderBy: {field: CREATED_AT, direction: ASC}) @include(if: $useD) { ...Page }
+  }
+}
+fragment Page on IssueConnection {
+  totalCount
+  pageInfo { hasNextPage endCursor }
+  nodes { __typename fullDatabaseId number createdAt body }
+}"""
 
 
 class GitHubTransportError(Exception):
@@ -65,6 +105,16 @@ class ExchangeBackend(httpcore.AsyncNetworkBackend):
                 await self._stream.aclose()
 
 
+@dataclass(slots=True)
+class ResponseBudget:
+    remaining: int
+
+    def charge(self, size: int) -> bool:
+        remaining = self.remaining - size
+        self.remaining = max(remaining, 0)
+        return remaining >= 0
+
+
 class GitHubExchange:
     def __init__(
         self, origin: httpx.URL, pool: httpcore.AsyncConnectionPool, token: str
@@ -78,7 +128,8 @@ class GitHubExchange:
             ("Host", origin.netloc),
             ("User-Agent", "kora"),
         )
-        self._remaining = MAX_EXCHANGE_BYTES
+        self._rest = ResponseBudget(MAX_EXCHANGE_BYTES)
+        self._history = ResponseBudget(MAX_HISTORY_BYTES)
         self.acknowledged_create = False
 
     def retire(self) -> None:
@@ -91,6 +142,27 @@ class GitHubExchange:
 
     async def post(self, path: str, body: JsonObject) -> HostResponse:
         return await self._request("POST", path, None, canonical_bytes(body))
+
+    async def issue_history(
+        self, owner: str, name: str, after: str | None
+    ) -> HostResponse:
+        variables: JsonObject = {"owner": owner, "name": name, "after": after}
+        body = canonical_bytes({"query": ISSUE_HISTORY, "variables": variables})
+        return await self._request("history", "/graphql", None, body)
+
+    async def recheck_issues(
+        self, owner: str, name: str, starts: tuple[str | None, ...]
+    ) -> HostResponse:
+        if not 1 <= len(starts) <= 4:
+            raise GitHubTransportError
+        variables: JsonObject = {"owner": owner, "name": name}
+        for index, alias in enumerate("abcd"):
+            if index:
+                variables["use" + alias.upper()] = index < len(starts)
+            if index < len(starts):
+                variables[alias] = starts[index]
+        body = canonical_bytes({"query": ISSUE_RECHECK, "variables": variables})
+        return await self._request("recheck", "/graphql", None, body)
 
     def _url(self, path: str, query: Mapping[str, str] | None) -> str:
         if (
@@ -112,20 +184,20 @@ class GitHubExchange:
             raise GitHubTransportError
         return str(target.copy_merge_params(query or {}))
 
-    def _charge(self, size: int) -> bool:
-        remaining = self._remaining - size
-        self._remaining = max(remaining, 0)
-        return remaining >= 0
-
     async def _request(
         self,
-        method: str,
+        operation: Literal["GET", "POST", "history", "recheck"],
         path: str,
         query: Mapping[str, str] | None,
         body: bytes | None,
     ) -> HostResponse:
-        if self._token is None or self._remaining == 0:
+        history = operation in ("history", "recheck")
+        budget = self._history if history else self._rest
+        if self._token is None or budget.remaining == 0:
             raise GitHubTransportError
+        method = "GET" if operation == "GET" else "POST"
+        expected = 201 if operation == "POST" else 200
+        limit = MAX_RECHECK_BYTES if operation == "recheck" else MAX_RESPONSE_BYTES
         headers = (*self._headers, ("Authorization", f"Bearer {self._token}"))
         if body is not None:
             headers = (*headers, ("Content-Type", "application/json"))
@@ -133,25 +205,31 @@ class GitHubExchange:
             async with self._pool.stream(
                 method, self._url(path, query), headers=headers, content=body
             ) as response:
-                self.acknowledged_create = method == "POST" and response.status == 201
-                return await self._read(response, method == "GET")
+                self.acknowledged_create = expected == 201 and response.status == 201
+                return await self._read(response, expected, budget, limit)
         except (
             httpcore.NetworkError,
             httpcore.ProtocolError,
             httpx.InvalidURL,
             OSError,
         ):
-            if self.acknowledged_create:
+            if not history and self.acknowledged_create:
                 return HostResponse(201, None)
             raise GitHubTransportError from None
 
-    async def _read(self, response: httpcore.Response, get: bool) -> HostResponse:
+    async def _read(
+        self,
+        response: httpcore.Response,
+        expected: int,
+        budget: ResponseBudget,
+        limit: int,
+    ) -> HostResponse:
         status = response.status
         refused = HostResponse(status, None)
         header_bytes = sum(len(key) + len(value) + 4 for key, value in response.headers)
-        if not self._charge(header_bytes) or header_bytes > MAX_RESPONSE_HEADER_BYTES:
+        if not budget.charge(header_bytes) or header_bytes > MAX_RESPONSE_HEADER_BYTES:
             return refused
-        if status != (200 if get else 201):
+        if status != expected:
             return refused
         headers = httpx.Headers(response.headers)
         encodings = headers.get_list("content-encoding")
@@ -159,17 +237,18 @@ class GitHubExchange:
             return refused
         payload = bytearray()
         async for chunk in response.aiter_stream():
-            if (
-                not self._charge(len(chunk))
-                or len(payload) + len(chunk) > MAX_RESPONSE_BYTES
-            ):
+            if not budget.charge(len(chunk)) or len(payload) + len(chunk) > limit:
                 return refused
             payload.extend(chunk)
-        value = decode_strict_json(payload, MAX_RESPONSE_BYTES, MAX_JSON_DEPTH)
+        if limit == MAX_RECHECK_BYTES and not lexical_depth_valid(
+            payload, MAX_JSON_DEPTH, MAX_RECHECK_TOKENS
+        ):
+            return refused
+        value = decode_strict_json(payload, limit, MAX_JSON_DEPTH)
         if isinstance(value, JsonRefusal):
             return refused
         return HostResponse(
-            status, value, tuple(headers.get_list("link")) if get else ()
+            status, value, tuple(headers.get_list("link")) if expected == 200 else ()
         )
 
 

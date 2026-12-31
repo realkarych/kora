@@ -32,6 +32,7 @@ from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.publisher.github_pr import git_id
 from kora.plugins.publisher.live import live_binding
+from kora.plugins.vcs.git.github_http import ISSUE_HISTORY
 from kora.protocols.publisher import Binding, Destination
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
@@ -49,6 +50,7 @@ from tests.api.test_runtime_foundations import source
 from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.ir.vcs_ref_cases import example
+from tests.plugins.publisher.issue_history import single_history
 from tests.plugins.publisher.test_live import (
     BOT,
     CHAT,
@@ -156,10 +158,6 @@ class Tracker(Host):
             return REPO
         if path == ROOT + "/labels/bug":
             return response(200, {"name": "bug"})
-        if path.startswith(ROOT + "/issues?"):
-            return response(
-                200, [] if self.issue is None or self.hide_issue else [self.issue]
-            )
         if path == ROOT + "/issues/3":
             assert self.issue is not None
             return response(200, self.issue)
@@ -193,6 +191,11 @@ class Tracker(Host):
         return response(404, {})
 
     def post(self, path: str, authorization: str, payload: JsonObject) -> Reply | None:
+        if path == "/graphql":
+            assert authorization == "Bearer " + PAT
+            self.record_query(payload)
+            first, second = single_history(None if self.hide_issue else self.issue)
+            return first if payload["query"] == ISSUE_HISTORY else second
         self.writes.append((path, payload))
         if path.startswith("/bot"):
             return response(
@@ -204,6 +207,7 @@ class Tracker(Host):
             self.issue = {
                 **payload,
                 "labels": [{"name": "bug"}],
+                "id": 3_000_000_003,
                 "number": 3,
                 "html_url": "https://github.com/team/widgets/issues/3",
                 "user": {"id": 45},
@@ -874,8 +878,24 @@ async def test_service_installs_private_bindings(
     await initialize(database, clock.now)
     prepare_directory(storage_dir)
     path = storage_dir / "publishers.json"
+    binary = storage_dir / "gh"
+    binary.write_text('#!/bin/sh\ntouch "$0.ran"\nexit 1\n')
+    binary.chmod(0o700)
+    gh = {
+        "hostname": "github.com",
+        "user": "operator",
+        "executable": str(binary),
+        "operations": ["issues", "mentions"],
+    }
     path.write_text(
-        json.dumps({"targets": [{"target": CHAT.model_dump(), "secret": BOT}]})
+        json.dumps(
+            {
+                "targets": [
+                    {"target": CHAT.model_dump(), "secret": BOT},
+                    {"target": ISSUE.model_dump(), "gh": gh},
+                ]
+            }
+        )
     )
     path.chmod(0o600)
     service = LocalService(
@@ -890,7 +910,73 @@ async def test_service_installs_private_bindings(
         while CHAT.name not in service.bindings:
             await asyncio.sleep(0.01)
         installed = service.bindings[CHAT.name]
+        tracker = service.bindings[ISSUE.name]
 
     assert installed.target == CHAT
     assert BOT not in repr(installed)
+    assert tracker.target == ISSUE
+    assert str(binary) not in repr(tracker)
+    assert not (storage_dir / "gh.ran").exists()
     assert not service.bindings
+
+
+class ReplacedIntent(Tracker):
+    def post(self, path: str, authorization: str, payload: JsonObject) -> Reply | None:
+        reply = super().post(path, authorization, payload)
+        if path == ROOT + "/issues":
+            assert self.issue is not None
+            self.issue["body"] = re.sub(
+                r"kora:intent:[0-9a-f]{64}",
+                "kora:intent:" + "a" * 64,
+                str(self.issue["body"]),
+            )
+            self.hide_issue = False
+        return reply
+
+
+@pytest.mark.asyncio
+async def test_lost_issue_requires_exact_intent_after_restart(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    clock = SystemClock()
+    issued = await initialize(database, clock.now)
+    assert issued.cli_credential
+    prepare_directory(storage_dir)
+    request = submission(
+        storage_dir / "graph.py",
+        declaration(
+            ISSUE.name,
+            'labels=["bug"],notify_mentions=["alice"],dedup_key="inputs.data.key"',
+        ),
+    )
+    original = LocalService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
+    restart = LocalService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
+    with fixture(storage_dir, ISSUE, api_capture, ReplacedIntent) as (host, binding):
+        original.bindings[ISSUE.name] = restart.bindings[ISSUE.name] = binding
+        host.lost_issue = True
+
+        async with (
+            running_app(original.application(preparer)) as url,
+            KoraClient(url, issued.cli_credential) as client,
+        ):
+            async with worker(original):
+                first = await trigger(client, request, "first", success=False)
+                lost = await action(client, first)
+            async with worker(restart):
+                later = await trigger(client, request, "later")
+                recovered = await action(client, first)
+                prior = await action(client, later)
+
+    assert lost.publication_status == recovered.publication_status == "uncertain"
+    assert lost.notification_status == recovered.notification_status == "none"
+    assert prior.publication_status == "reused"
+    assert prior.notification_status == "none"
+    assert [path for path, _ in host.writes] == [ROOT + "/issues"]
+    assert len(host.queries) == 8

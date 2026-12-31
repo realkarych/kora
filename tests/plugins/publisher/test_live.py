@@ -17,12 +17,17 @@ from kora.conformance.common import CONFORMANCE_COMPONENT
 from kora.engine.publication_authority import review_question
 from kora.ir.json import JsonObject
 from kora.models.action_status import PublicationAction
-from kora.observability import LoggingSettings
+from kora.observability import Level, LoggingSettings
 from kora.plugins.publisher.live import App, GitHubTools, live_binding, live_bindings
 from kora.plugins.publisher.offline import Simulation
 from kora.plugins.publisher.telegram import Telegram
 from kora.plugins.vcs.git.github_app import assertion
-from kora.plugins.vcs.git.github_http import GitHubTransportError, github_exchange
+from kora.plugins.vcs.git.github_http import (
+    ISSUE_HISTORY,
+    ISSUE_RECHECK,
+    GitHubTransportError,
+    github_exchange,
+)
 from kora.protocols.publisher import (
     Binding,
     ConfluenceTarget,
@@ -39,6 +44,7 @@ from kora.protocols.publisher import (
 )
 from kora.protocols.secret_value import SecretRevealRefused
 from kora.protocols.time import SystemClock
+from tests.plugins.publisher.issue_history import single_history
 from tests.support.github_host import (
     GitHubState,
     PublishedGit,
@@ -88,7 +94,10 @@ USER = response(200, {"id": 45})
 @contextmanager
 def logs() -> Generator[Capture]:
     with captured(
-        CONFORMANCE_COMPONENT, LoggingSettings(), "publishers", SystemClock().now
+        CONFORMANCE_COMPONENT,
+        LoggingSettings(level=Level.DEBUG),
+        "publishers",
+        SystemClock().now,
     ) as capture:
         yield capture
 
@@ -130,6 +139,7 @@ class Host(GitHubState):
         self.reads: list[str] = []
         self.writes: list[tuple[str, JsonObject]] = []
         self.headers: list[str] = []
+        self.queries: list[JsonObject] = []
 
     def get(self, path: str, authorization: str, origin: str) -> Reply:
         self.headers.append(authorization)
@@ -138,9 +148,17 @@ class Host(GitHubState):
         assert reply is not None
         return reply
 
+    def record_query(self, payload: JsonObject) -> None:
+        assert payload.keys() == {"query", "variables"}
+        assert payload["query"] in (ISSUE_HISTORY, ISSUE_RECHECK)
+        self.queries.append(payload)
+
     def post(self, path: str, authorization: str, payload: JsonObject) -> Reply | None:
         self.headers.append(authorization)
-        self.writes.append((path, payload))
+        if path == "/graphql":
+            self.record_query(payload)
+        else:
+            self.writes.append((path, payload))
         return self.replies.pop(0)
 
 
@@ -167,7 +185,11 @@ def running(
             tls=ssl.create_default_context(cafile=authority.bundle),
         )
         yield state, binding
-    assert secret not in capture.reader.data.decode()
+    diagnostics = capture.reader.data.decode()
+    assert secret not in diagnostics
+    assert "private-history-error" not in diagnostics
+    assert "opaque+/" not in diagnostics
+    assert "query IssueHistory" not in diagnostics
 
 
 def test_team_rejects_personal_bindings_and_issue_review() -> None:
@@ -342,6 +364,15 @@ async def test_app_mints_single_repo_scoped_installation_token(
     intent = intent_for(ISSUE, payload)
     permissions: JsonObject = {"metadata": "read", "issues": "read"}
     token = "ghs_" + "j" * 40
+    item: JsonObject = {
+        "id": 3_000_000_007,
+        "number": 7,
+        "html_url": "https://github.com/team/widgets/issues/7",
+        "user": {"id": 45},
+        "labels": [],
+        "title": "Report",
+        "body": f"Checked\n\n<!-- kora:intent:{intent.digest()} -->",
+    }
     replies = [
         response(200, {"id": 33, "client_id": "app-client"}),
         response(
@@ -357,19 +388,8 @@ async def test_app_mints_single_repo_scoped_installation_token(
             },
         ),
         REPO,
-        response(
-            200,
-            [
-                {
-                    "number": 7,
-                    "html_url": "https://github.com/team/widgets/issues/7",
-                    "user": {"id": 45},
-                    "labels": [],
-                    "title": "Report",
-                    "body": f"Checked\n\n<!-- kora:intent:{intent.digest()} -->",
-                }
-            ],
-        ),
+        *single_history(item),
+        response(200, item),
     ]
     with running(tmp_path, ISSUE, replies, app=app, pem=pem) as (host, binding):
         publisher = binding.prepare(intent, payload)
@@ -391,5 +411,5 @@ async def test_app_mints_single_repo_scoped_installation_token(
             {"repository_ids": [32], "permissions": permissions},
         )
     ]
-    assert host.headers[3:] == ([] if other_repo else ["Bearer " + token] * 2)
+    assert host.headers[3:] == ([] if other_repo else ["Bearer " + token] * 4)
     assert token not in result.model_dump_json()
