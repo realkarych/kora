@@ -96,6 +96,14 @@ After a successful native turn, the worker checks the worktree, repository and b
 
 For an authorized handoff, the [offline patch checker](../examples/local-coding/README.md#verify-a-private-patch-offline) works on a separate trusted clone per operator. Match the successful attempt, project and revision against the run and registration. Inspect on the worker and verify the unchanged file against the expected SHA-256 on the receiving side. Compare the resulting tree IDs. The temporary Git index and object store leave both clones unchanged. The digest establishes byte equality only. An empty patch carries no edit. Review the actual diff and repeat the project checks independently.
 
+### Team Git patch handoff
+
+The [local HTTPS worker](../src/kora/standalone/team_local_worker.py) retains the same private file and passes the exact bytes saved by the Git adapter to completion. The worker advertises support with `X-Kora-Patch: 1` at seal. For a visible local agent claim with a pinned repository, the server records and echoes `patch_mode` on the seal descriptor. The default `metadata` mode requests the attempt ID, base revision, size and SHA-256. Setting `KORA_TEAM_STORE_PATCHES=1` on the server requests `store`, which also requires the bytes in canonical Base64. The graph cannot select this mode. A missing offer or acknowledgement keeps the original wire format. Old workers cannot supply summaries retroactively.
+
+On successful completion, the worker sends exactly the requested `patch` with the ordinary agent result. Only the Base64 characters of the negotiated payload extend the encoded request budget of 5 MiB plus 64 KiB. The maximum decoded patch is 8 MiB. The server checks the binding, size and digest where bytes are present before staging artifacts. Missing, unsolicited or inconsistent receipts cannot publish success. An error, a revoked grant or a failed result validation publishes no patch. The publication transaction rechecks the seal, attempt, run, authority and lease, then saves the [patch record](data.md#team-git-patches) with the successful attempt. Failed transactions leave no visible patch. Blind experiments, commands, scratch workspaces and Docker attempts never negotiate patches.
+
+Drain attempts before changing the setting. Stop old writers, migrate to `attempt_patches_0047`, then update the server and local workers before relying on [downloads](interfaces.md#download-a-team-git-patch). Disabling storage leaves previously saved copies under the original run's retention policy. The server never reads a worker path or modifies a checkout.
+
 ### Offline checkout repair
 
 The [flaky checkout exercise](../examples/flaky-test/README.md) separates a

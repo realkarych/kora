@@ -494,6 +494,31 @@ When the console and the result reader are both enabled, the browser uses `GET /
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
 
+### Download a Team Git patch
+
+The OIDC primary listener exposes [`GET /api/v1/namespaces/{ns}/runs/{run}/patches`](../src/kora/api/run_patches.py) and its same-origin `/console` counterpart. The operation is `list_run_patches`. Personal and service-only listeners omit both routes. A Viewer can list metadata for any visible run. A successful Git attempt can precede a later failure or cancellation. Blind experiments remain hidden.
+
+With no query, return [`RunPatches`](../src/kora/models/run_patches.py) with `namespace`, `run_id`, an ordered `items` array of up to 512 summaries and `chunk: null`. Each summary gives `attempt_id`, `node_path`, `base_rev`, `size_bytes`, `sha256`, `empty` and `availability`. The SHA-256 is 64 lowercase hex characters over the original bytes. Empty means exactly zero bytes. A legacy worker can leave no summary.
+
+| Availability | Meaning |
+| --- | --- |
+| `worker_only` | No server copy was requested for this attempt. |
+| `restricted` | The viewer lacks transcript access. |
+| `expired` | The earlier frozen transcript or artifact deadline has passed. |
+| `available` | A server copy is present and the viewer may request it. |
+
+To read one page, send both `attempt_id=att_ID` and `offset=0`. A page carries the same envelope, one matching summary, and a `chunk` containing `offset`, canonical `data_base64` and `next_offset`. The offset counts bytes, in multiples of 196,608. Follow the returned offset until null. An empty file returns one page with an empty string. Reject bodies, duplicate or unknown query keys, partial selectors and invalid offsets with 422. The response limit is 1 MiB per page. The read budget is five seconds.
+
+Require both Viewer and transcript access for each page. Return 403 for a Viewer without transcript access, 404 for an inaccessible run or absent, local-only or expired file, 409 for an exceeded read budget and 503 for missing or inconsistent stored bytes. See [patch access](trust.md#team-patch-access). The result, events, artifact list and attempt trace carry no automatic copy of the patch.
+
+| Client | Operation |
+| --- | --- |
+| CLI | `kora patches run_ID --namespace default --json` lists summaries. Add `--attempt att_ID --offset 0` to read a page. |
+| CLI file | `kora patches run_ID --namespace default --attempt att_ID --output review.patch` verifies the whole file before creating it. Use a new name under a trusted directory without symlinks. The file mode is `0600`. With `--json` this prints only the verified summary. |
+| SDK | Await `client.list_run_patches(namespace, run_id, attempt_id=..., offset=...)` for a page or omit both keywords for the list. Await `client.download_run_patch(namespace, run_id, attempt_id=...)` for a verified `summary` and in-memory `data`. |
+| Operating MCP | `kora_patches` takes `namespace`, `run_id` and the optional pair `attempt_id`, `offset`. It never accepts a filesystem path. The recipient must verify the digest over the full decoded file. |
+| Console | [Git patches](console.md#downloading-a-team-git-patch) verifies an explicitly selected file before offering the download. |
+
 ### Inspect an attempt trace
 
 Start with `kora trace run_ID`. The CLI follows event pages newest first and selects the latest failed attempt. For a successful run or a history without a failed attempt it uses the latest recorded attempt. The automatic text view separates the terminal run status from the selected attempt status and names any failed node without an attempt found during selection. The JSON view preserves the attempt response. If no attempt exists yet, check `kora events run_ID`. Use an explicit `att_` ID to inspect a particular retry or subgraph round. The SDK and MCP always require this ID.

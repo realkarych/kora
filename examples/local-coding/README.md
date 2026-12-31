@@ -26,6 +26,8 @@ patch_dir="$root/freight"
 
 If sharing is authorized, hand over only that file, unchanged and with the same name, through your approved private channel. Never send the worktree, service state or credentials. Communicate the printed SHA-256 and tree ID separately over a trusted channel along with the agreed attempt, project and commit. Keep these values private too.
 
+On Team with [patch storage enabled](../../deploy/team-server/README.md#share-git-patches-with-teammates), a Viewer with transcript access can also download the file from Kora. From the private receiving directory, run `kora patches run_ID --namespace default --attempt "$attempt" --output "kora-${attempt#att_}.patch"` using the matching run ID. Verify the project, pinned revision and digest before using the file.
+
 **Receiving operator.** Place the file in a private directory outside the clone with the permissions above. Use the worker operator's SHA-256, copied independently of the file.
 
 ```sh

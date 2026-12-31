@@ -99,7 +99,7 @@ Apply `transcripts` to `AgentSession` and `artifact_payloads` to structured outp
 
 A verified result needs the answer and its evidence. When verification uses an agent session, the earlier cutoff applies. A run with only commands uses the artifact period. A successful run whose required payload expired or is explicitly marked missing returns 404 (`API001`) and compares as `missing`. A missing file or integrity failure for a payload marked present still returns 503 (`API011`). Check expiry again after reading the evidence. The separate evaluation plan deadline can close a report while its run is still readable.
 
-These read checks leave stored rows, inline copies and shared objects untouched. Physical cleanup remains unimplemented. It must account for every owner, in-progress publication and recovery hold at the same storage address before deleting shared bytes.
+These read checks leave stored rows, inline copies and shared objects untouched. Physical cleanup of shared artifact objects remains unimplemented. [Team Git patches](#team-git-patches) have dedicated rows and a separate deletion schedule. It must account for every owner, in-progress publication and recovery hold at the same storage address before deleting shared bytes.
 
 When [publishing agent and command outputs](../src/kora/engine/agent_records.py), verify the size and SHA-256 digest of each payload against its storage reference. For a `StructuredOutput` summary or report, store the complete JSON value in `artifact_version.inline` if it fits the [preview limits](interfaces.md#inspect-artifacts-and-lineage) and the database can represent it. Leave the column empty for other outputs. Treat the copy as payload content and clear it with the payload during cleanup. The [detail reader](../src/kora/db/artifact_reads.py) only selects preview content while the payload state is `present` and the caller has result access.
 
@@ -185,13 +185,17 @@ Each actor can save one current preference per published graph version. The prim
 
 The API validates the private JSON document containing the settings and question. Keep run data and instructions out of it. Store its UTF-8 bytes in a SQLite BLOB or PostgreSQL `bytea` so the 4,096-byte limit also holds for UTF-16 SQLite databases. Reading or saving a preference grants no permission to access evidence or execute a judge.
 
+#### Team Git patches
+
 Revision [`attempt_patches_0047`](../src/kora/db/migrations/versions/0047_attempt_patches.py) adds two empty [patch tables](../src/kora/db/attempt_patches_v1.py). Stop previous writers before upgrading. SQLite and PostgreSQL use the same leases as `0046`, check the catalogs through `judge_preference` and verify the new tables and indexes before advancing the revision. Restore a compatible backup to downgrade.
 
 Each `attempt_patch` row belongs to one successful attempt. The publication transaction records the base Git revision (40 or 64 lowercase hex characters), byte count (0 through 8,388,608), SHA-256 digest and whether the server stored the bytes. The [store](../src/kora/db/attempt_patches.py) checks the run and namespace keys against the attempt's node and run. Reads use the `(run_id, attempt_id)` index and return up to 512 records in ascending attempt ID order. An extra record causes the read to fail.
 
 The optional `attempt_patch_payload` row holds the bytes and a sequence of 32-byte SHA-256 hashes as SQLite BLOBs or PostgreSQL `bytea`. Each attempt has its own copy. The server verifies the whole digest before storing bytes. Each read selects one 196,608-byte page or the shorter final page and checks its hash. A stored empty patch has one empty page at offset zero. Removing the payload leaves the metadata intact.
 
-The `ix_attempt_patch_due` index orders checks within a namespace by `next_check_at`, then `attempt_id`. Each pass takes up to 16 due records and checks the run's frozen retention policy before deleting bytes. Unfinished runs and unreadable policies get another check later. For finished runs, the earlier transcript or artifact deadline applies. Two indefinite periods require no further checks.
+The [Team server](../src/kora/standalone/team_server.py) checks its namespace at startup and every five seconds after a pass, including when new uploads are disabled. A read-only probe avoids writer admission when no row is due. The server defers a failed pass and waits for any active pass at shutdown. Read-time expiry remains independent of physical deletion.
+
+The `ix_attempt_patch_due` index orders checks within a namespace by `next_check_at`, then `attempt_id`. Each pass takes up to 16 due records and checks the run's frozen retention policy before deleting bytes. Unfinished runs and unreadable policies get another check after 30 seconds. For finished runs, the earlier transcript or artifact deadline applies. Two indefinite periods require no further checks.
 
 #### Personal SQLite backups and upgrades
 

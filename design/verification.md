@@ -339,6 +339,12 @@ docker image rm "${image%@*}"
 
 Expect ten passing cases across the two databases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image. Team worker tests ask the operating system to assign a port when the TLS listener opens. Clients connect to that bound port so another process cannot take it between setup and startup.
 
+### Team Git patches
+
+With SQLite and PostgreSQL, run the [migration](../tests/db/test_migration_0047_attempt_patches.py), [storage](../tests/db/test_attempt_patches.py), [worker contract](../tests/team_authorization/test_team_http_worker.py), [local worker](../tests/team_authorization/test_team_local_worker.py), [server restart](../tests/team_authorization/test_team_server_cli_and_worker.py) and [client parity](../tests/team_authorization/test_team_patches.py) tests. Use the local TLS and synthetic agent fixtures. The restart test uses a separate SQLite file.
+
+Compare the patch with the file next to the worker's real Git worktree. Check both storage choices, an empty file, the 8 MiB boundary, an earlier successful step on a failed run, mismatched attempt and commit, and refusal before artifact staging. Compare several pages through HTTPS, SDK and CLI and the same last page through operating MCP. Check no overwrite, file mode, response integrity, revocation during a read, and expiry before and after cleanup. The [browser tests](../web/tests/browser/run-patches-api.test.ts) and [run inspection](../web/tests/browser/run-inspection.ts) cover explicit download, cancellation and session changes. No external provider or repository is required.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.
