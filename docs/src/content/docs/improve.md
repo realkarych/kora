@@ -101,6 +101,8 @@ To test a correction, use a fresh receipt under the corrected version and retain
 
 In Console, **Compare recorded variants** and **Recorded only** in the benchmark builder accept up to 64 attempts and 400 events per saved run. The attempt count includes retries across all steps. To set a lower limit in the API, CLI or MCP, pass the same `limits.max_attempts` in `matrix_preview` and `matrix_run`. Live trials still make one inference call per graph trial.
 
+For a built-in checker, Console cannot match a new preview to a finished benchmark saved under the former four-attempt limit. To prepare that comparison for review, send a new command with `action` set to `handoff` through `kora eval review RUN --namespace NS --action --json` or `kora_run_review`. Include the original `benchmark_key`, `cause_id`, `cases` and any `soft_usd` budget.
+
 Before proposing a change, check that the target run has at most 14 retained review entries, including confirmation. The proposal and benchmark need the two remaining places in the 16-entry history. Other recordings can use all 16. If the proposal fails this check, Kora makes no reservation. Choose another eligible recording and preview the plan again.
 
 After pinning the new version, use fresh runs for follow-up. Kora excludes comparison recordings identified in either version’s review sample.
