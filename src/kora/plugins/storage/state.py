@@ -3,6 +3,7 @@ import stat
 from collections.abc import Generator, Iterator
 from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from typing import Final, Literal, TypeAlias, TypeVar, cast
 
 from kora.plugins.storage.errors import refuse, require_deadline
@@ -119,10 +120,22 @@ def settled_result(
     return saved.result
 
 
+@dataclass
+class Registration:
+    operation_id: str
+    existing: bool = False
+    insertion: StorageConnection | None = None
+
+    @property
+    def unregistered(self) -> bool:
+        return not self.existing and self.insertion is None
+
+
 class LocalState:
     def __init__(self, root: RootAnchor) -> None:
         self.root = root
         self.connections = 0
+        self.registration: Registration | None = None
         self.initial_epoch: Final[int] = self.initialize()
 
     def validate_files(self, descriptor: int, empty: int, creating: bool) -> bool:
@@ -255,8 +268,18 @@ class LocalState:
                     raise
                 connection = owned
                 connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                yield connection
-                connection.commit()
+                try:
+                    yield connection
+                    connection.commit()
+                except BaseException:
+                    registration = self.registration
+                    if (
+                        registration is not None
+                        and registration.insertion is connection
+                        and connection.in_transaction
+                    ):
+                        registration.insertion = None
+                    raise
                 if (write or synchronize) and not recovery:
                     self.root.synchronize_directory(self.root.fd)
                 completed = True
@@ -400,6 +423,9 @@ class LocalState:
         )
         if row is None:
             return None
+        registration = self.registration
+        if registration and registration.operation_id == operation.operation_id:
+            registration.existing = True
         saved = StorageOperationRef.model_validate_json(text(row[0]))
         if saved != operation:
             refuse("storage_conflict")
@@ -431,6 +457,12 @@ class LocalState:
                 (owner_kind, owner_key, semantic),
             ).fetchone()
         )
+        registration = self.registration
+        if registration and registration.operation_id == operation.operation_id:
+            if existing is None:
+                registration.insertion = connection
+            else:
+                registration.existing = True
         if existing is not None:
             if text(existing[0]) != operation.operation_id:
                 refuse("storage_conflict")
@@ -643,18 +675,24 @@ class LocalState:
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> StorageMutationSet:
         receipts: list[MutationReceipt] = []
-        for value in connection.execute(
-            "SELECT operation, result FROM receipts WHERE owner_kind='stage' AND "
-            "owner_key=? ORDER BY operation_id",
-            (stage.stage_id,),
-        ).fetchall():
-            row = row_values(value)
-            if row is None or row[1] is None:
-                refuse("storage_busy")
-            observation = MutationObservation.model_validate_json(text(row[1]))
-            if observation.result is None:
+        for key, stored, result in rows(
+            connection.execute(
+                "SELECT operation_id, operation, result FROM receipts "
+                "WHERE owner_kind='stage' AND owner_key=? ORDER BY operation_id",
+                (stage.stage_id,),
+            )
+        ):
+            operation = StorageOperationRef.model_validate_json(text(stored))
+            observation = MutationObservation.model_validate_json(text(result))
+            if (
+                text(key) != operation.operation_id
+                or operation.storage_identity != stage.storage_identity
+                or observation.operation != operation
+                or observation.state != "settled"
+                or not observation.effects_closed
+                or observation.result is None
+            ):
                 refuse("storage_integrity")
-            operation = observation.operation
             receipts.append(
                 MutationReceipt(
                     version=1,

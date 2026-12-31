@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Final, TypeVar, cast
 
@@ -17,8 +18,9 @@ from kora.plugins.storage.payload import try_lease
 from kora.plugins.storage.preparation import ContentPreparer
 from kora.plugins.storage.publication import ContentPublisher
 from kora.plugins.storage.readers import LocalReadStream, ReaderManager
+from kora.plugins.storage.receipts import IssuedMutation, publication_receipts
 from kora.plugins.storage.staging import StagedPayloads
-from kora.plugins.storage.state import LocalState, unsettled_observation
+from kora.plugins.storage.state import LocalState, Registration, unsettled_observation
 from kora.protocols.common import BoundaryModel, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import MAX_COUNT
@@ -50,6 +52,7 @@ from kora.protocols.storage_models import (
     StorageIdentity,
     StorageLimits,
     StorageModel,
+    StorageMutationSet,
     StorageOperationKind,
     StorageOperationRef,
     StoragePage,
@@ -583,10 +586,47 @@ class LocalArtifactStorage:
 
         return await self.dispatch("observe", observe, ctx, control=True)
 
+    @contextmanager
+    def track_registration(
+        self, operation: StorageOperationRef
+    ) -> Generator[Registration]:
+        if self._state.registration is not None:
+            refuse("storage_busy")
+        registration = Registration(operation.operation_id)
+        self._state.registration = registration
+        try:
+            yield registration
+        finally:
+            self._state.registration = None
+
+    async def observe_publication(
+        self,
+        stage: StageRef,
+        issued: tuple[IssuedMutation, ...],
+        ctx: ProtocolContext,
+        *,
+        retirement: StorageMutationSet | None = None,
+    ) -> StorageMutationSet:
+        return await self.dispatch(
+            "observe_publication",
+            lambda: self.io(
+                lambda: publication_receipts(self._state, stage, issued, retirement),
+                control=True,
+            ),
+            ctx,
+            control=True,
+        )
+
     async def retire_stage(
         self, operation: StorageOperationRef, stage: StageRef, ctx: ProtocolContext
     ) -> StageRetirement:
-        async def retire() -> StageRetirement:
+        retired, _ = await self.retire_with_receipts(operation, stage, ctx)
+        return retired
+
+    async def retire_with_receipts(
+        self, operation: StorageOperationRef, stage: StageRef, ctx: ProtocolContext
+    ) -> tuple[StageRetirement, StorageMutationSet | None]:
+        async def retire() -> tuple[StageRetirement, StorageMutationSet | None]:
             self.validate_operation(operation, "retire_stage", stage)
 
             def close_admission() -> tuple[int, int] | StageRetirement:
@@ -624,13 +664,13 @@ class LocalArtifactStorage:
 
             admitted = await self.io(close_admission, control=True)
             if isinstance(admitted, StageRetirement):
-                return admitted
+                return admitted, None
             slot, remaining = admitted
             ownership = await try_lease(
                 self.io, self._root, f"stage-{slot}", control=True
             )
             if ownership is None:
-                return StageRetirement(
+                pending = StageRetirement(
                     version=1,
                     stage=stage,
                     operation=operation,
@@ -639,12 +679,13 @@ class LocalArtifactStorage:
                     remaining_bytes=remaining,
                     remaining_effects=1,
                 )
+                return pending, None
             with ownership:
                 async with ctx.activity.span("storage.retire_stage.exclusive"):
                     await self._publisher.recover(stage, slot, ctx)
                     await self._staging.cleanup(stage, slot)
 
-                    def finish() -> StageRetirement:
+                    def finish() -> tuple[StageRetirement, StorageMutationSet]:
                         with self._state.transaction(write=True) as connection:
                             result = StageRetirement(
                                 version=1,
@@ -661,8 +702,7 @@ class LocalArtifactStorage:
                                 (stage.stage_id,),
                             )
                             self._state.settle(connection, operation, result)
-                            self._state.mutation_set(connection, stage)
-                            return result
+                            return result, self._state.mutation_set(connection, stage)
 
                     return await self.io(finish, control=True)
 
