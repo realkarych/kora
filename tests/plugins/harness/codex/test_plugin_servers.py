@@ -464,3 +464,83 @@ async def test_user_origin_required_mcp_survives_same_named_plugin_server() -> N
             f"plugins.{PLUGIN}.mcp_servers.shared.enabled": False,
         }
         assert result.thread_id == THREAD_ID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [(), ("mixed",)])
+async def test_user_command_with_plugin_args_is_rejected_as_mixed_provenance(
+    requested: tuple[str, ...],
+) -> None:
+    workspace = replace(WORKSPACE, mcp=True, mcp_servers=requested)
+    config = configuration(SCRATCH)
+    config["mcp_servers"] = {
+        "mixed": {
+            "command": "/usr/bin/env",
+            "args": ["--plugin-injected"],
+            "enabled": True,
+        }
+    }
+    origins: dict[str, object] = {
+        "mcp_servers.mixed.command": {"name": {"type": "user"}},
+        "mcp_servers.mixed.args": {"name": {"type": "plugin"}},
+    }
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(
+            start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+        )
+        await request(connection, "config/read")
+        await connection.send(reply(1, {"config": config, "origins": origins}))
+
+        if requested:
+            with pytest.raises(ChatGPTRefused) as refused:
+                await task
+
+            assert refused.value.reason is ChatGPTFailure.TOOLS
+            assert await remaining_bytes(connection) == b""
+        else:
+            await request(connection, "plugin/installed")
+            await connection.send(reply(2, {"marketplaces": []}))
+            start = await request(connection, "thread/start")
+            await connection.send(reply(3, thread(WORK)))
+            await request(connection, "mcpServerStatus/list")
+            row: dict[str, object] = {
+                "name": "mixed",
+                "runtimeStatus": "disabled",
+                "tools": {},
+            }
+            await connection.send(reply(4, {"data": [row], "nextCursor": None}))
+            result = await task
+
+            assert start["config"] == {"mcp_servers.mixed.enabled": False}
+            assert result.thread_id == THREAD_ID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_command", [False, True])
+async def test_required_codex_apps_refused_before_thread_start_when_mcp_open(
+    with_command: bool,
+) -> None:
+    workspace = replace(WORKSPACE, mcp=True, mcp_servers=())
+    config = configuration(SCRATCH)
+    entry: dict[str, object] = {"enabled": True, "required": True}
+    origins: dict[str, object] = {
+        "mcp_servers.codex_apps.required": {"name": {"type": "user"}}
+    }
+    if with_command:
+        entry["command"] = "/usr/bin/env"
+        origins["mcp_servers.codex_apps.command"] = {"name": {"type": "user"}}
+    config["mcp_servers"] = {"codex_apps": entry}
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(
+            start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+        )
+        await request(connection, "config/read")
+
+        await connection.send(reply(1, {"config": config, "origins": origins}))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""

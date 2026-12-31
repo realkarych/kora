@@ -628,3 +628,66 @@ def test_claude_tool_times_and_raw_output_exclude_reasoning_and_shell_data() -> 
     assert trace.candidates[0].text == answer
     assert _PRIVATE.encode() not in trace.payload
     assert not trace.summary.gaps_detected
+
+
+@pytest.mark.parametrize(
+    ("completion", "expected_failed"),
+    [
+        ({"status": "completed", "result": {"content": [{"text": _PRIVATE}]}}, False),
+        ({"status": "completed", "result": {"isError": True}}, True),
+        ({"status": "failed", "error": {"message": _PRIVATE}}, True),
+    ],
+)
+def test_codex_captures_plugin_tool_call_without_gap(
+    completion: dict[str, object], expected_failed: bool
+) -> None:
+    capture = HarnessTrace("codex", thread_id=THREAD, turn_id=TURN)
+    answer = '{"ok": true}'
+    final = item(answer)
+    events = [
+        _item(
+            "pluginToolCall",
+            method="item/started",
+            id="plug_1",
+            pluginId="extra@local",
+            server="owner",
+            tool="echo",
+            arguments={"secret": _PRIVATE},
+        ),
+        Notification(
+            "item/completed",
+            {
+                "threadId": THREAD,
+                "turnId": TURN,
+                "item": {
+                    "type": "pluginToolCall",
+                    "id": "plug_1",
+                    "pluginId": "extra@local",
+                    "server": "owner",
+                    "tool": "echo",
+                    **completion,
+                },
+            },
+            1000,
+        ),
+        _item("agentMessage", id=final["id"], phase="final_answer", text=answer),
+        Notification("turn/completed", terminal_params([final]), 1001),
+    ]
+
+    for event in events:
+        capture.codex(event)
+    trace = capture.finish()
+
+    assert [turn.kind for turn in trace.turns] == [
+        "tool_call",
+        "tool_result",
+        "candidate",
+    ]
+    assert trace.turns[0].tool_name == trace.turns[1].tool_name == "echo"
+    assert trace.turns[0].call_id == trace.turns[1].call_id == "plug_1"
+    assert trace.turns[1].is_error is expected_failed
+    assert trace.summary.tool_call_count == 1
+    assert trace.summary.candidate_count == 1
+    assert not trace.summary.gaps_detected
+    assert trace.candidates[0].text == answer
+    assert _PRIVATE.encode() not in trace.payload

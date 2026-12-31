@@ -428,6 +428,7 @@ def _owner_servers(
 ) -> dict[str, _OwnerServer]:
     servers = fields(config.get("mcp_servers"))
     owner: dict[str, tuple[str, bool]] = {}
+    sources: dict[str, set[str]] = {}
     other: set[str] = set()
     for key, origin in origins.items():
         section, _, path = key.partition(".")
@@ -435,20 +436,33 @@ def _owner_servers(
         if section != "mcp_servers" or name not in names:
             continue
         source = fields(fields(origin).get("name")).get("type")
-        if source != "user" and not (plugins and source == "plugin"):
+        if source == "user" or (plugins and source == "plugin"):
+            sources.setdefault(name, set()).add(cast(str, source))
+            if setting in ("command", "url"):
+                owner[name] = setting, source == "plugin"
+        else:
             other.add(name)
-        elif setting in ("command", "url"):
-            owner[name] = setting, source == "plugin"
+    apps = fields(servers.get(_APPS_SERVER))
+    if (
+        not requested
+        and _APPS_SERVER in names
+        and _APPS_SERVER not in other
+        and apps.get("enabled") is not False
+        and apps.get("required") is True
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     enabled: dict[str, _OwnerServer] = {}
     for name in owner.keys() - other:
         if name == _APPS_SERVER:
+            continue
+        setting, plugin = owner[name]
+        if not plugin and sources.get(name) != {"user"}:
             continue
         if requested and name not in requested:
             continue
         server = fields(servers[name])
         if server.get("enabled") is False:
             continue
-        setting, plugin = owner[name]
         endpoint = server.get(setting)
         required = server.get("required", False)
         if (

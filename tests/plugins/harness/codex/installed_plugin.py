@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shutil
+from collections.abc import Callable
 from itertools import count
 from pathlib import Path
 
@@ -21,6 +22,31 @@ from kora.plugins.harness.codex.chatgpt import (
 from kora.plugins.harness.codex.personal import FRAME_BYTES, personal_launch
 from kora.plugins.harness.codex.selected_startup import fields, single_entry
 from kora.plugins.harness.workspace import AgentWorkspace
+
+
+class RecordingStartupCall(StartupCall):
+    def __init__(
+        self,
+        rpc: AppServerRpc,
+        deadline: float,
+        stop: asyncio.Event,
+        *,
+        observe: Callable[[Notification], None] | None = None,
+    ) -> None:
+        super().__init__(rpc, deadline, stop, observe=observe)
+        self.methods: list[str] = []
+        self.extra_observe = observe
+
+    def observe_startup(self, notice: Notification) -> None:
+        if self.extra_observe is not None and self.observe is not self.extra_observe:
+            self.extra_observe(notice)
+        super().observe_startup(notice)
+
+    async def __call__(
+        self, method: str, params: dict[str, object]
+    ) -> dict[str, object]:
+        self.methods.append(method)
+        return await super().__call__(method, params)
 
 
 def install_plugin(root: Path, home: Path, marker: Path) -> None:
@@ -130,7 +156,7 @@ async def test_installed_codex_plugin_startup(
             experimental_api=True,
             observe=observe,
         )
-        call = StartupCall(rpc, deadline, asyncio.Event(), observe=observe)
+        call = RecordingStartupCall(rpc, deadline, asyncio.Event(), observe=observe)
 
         if control:
             await call("thread/start", {"cwd": str(workspace.root), "ephemeral": True})
@@ -141,6 +167,8 @@ async def test_installed_codex_plugin_startup(
                     call, workspace, root / "scratch", None, home=home
                 )
             assert refused.value.reason is ChatGPTFailure.TOOLS
+            assert "thread/start" not in call.methods
+            assert call.methods == ["config/read", "plugin/installed", "plugin/read"]
         else:
             thread = await start_chatgpt_thread(
                 call, workspace, root / "scratch", None, home=home
@@ -165,4 +193,5 @@ async def test_installed_codex_plugin_startup(
 
     assert process.returncode == 0
     assert marker.exists() is control
+    assert ("thread/start" in call.methods) is (control or market != "changed")
     assert notices == (["starting", "failed"] if control else [])
