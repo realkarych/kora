@@ -546,9 +546,11 @@ class OperatingTools:
                 types.Tool(
                     name=SCHEDULE_TOOL,
                     description=(
-                        "Manage one weekly schedule. Set needs graph_version, day "
-                        "(mon to sun), time (HH:MM), timezone (IANA) and optional "
-                        "params. Show, pause and resume use namespace and graph. "
+                        "Manage one cron schedule. Set needs graph_version, cron "
+                        "(five fields or macro) and timezone (IANA). Optional inputs "
+                        "include params, misfire (skip or fire_once) and "
+                        "misfire_grace_seconds (60 to 86400, default 300 for skip). "
+                        "Show, pause and resume use namespace and graph. "
                         "New schedules start active. Updating a paused schedule "
                         "with set preserves paused=true until you call resume."
                     ),
@@ -695,7 +697,7 @@ class OperatingTools:
         try:
             command = ScheduleCommand.model_validate(arguments)
         except ValidationError:
-            return usage_error("Invalid weekly schedule arguments.")
+            return usage_error("Invalid cron schedule arguments.")
         return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
 
     async def _webhook(self, arguments: dict[str, object]) -> types.CallToolResult:

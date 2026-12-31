@@ -302,7 +302,7 @@ def read_http_worker_settings(
     )
 
 
-def _compute_budget(
+def compute_budget(
     claim: WorkerClaim,
     lease_until_seconds: float,
     stall_value: object,
@@ -314,7 +314,8 @@ def _compute_budget(
         if renewable and claim.execution_context.kind == "agent"
         else min(90.0, lease_until_seconds - 15.0)
     )
-    if renewable and trusted_command(claim.resolved_config):
+    is_trusted_command = renewable and trusted_command(claim.resolved_config)
+    if is_trusted_command:
         timeout = claim.resolved_config.get("timeout_seconds")
         if type(timeout) is not int or not 1 <= timeout <= 1800:
             raise WorkerExecutionRefused()
@@ -326,6 +327,8 @@ def _compute_budget(
         or len(stall_value) > 20
     ):
         raise WorkerExecutionRefused()
+    if is_trusted_command:
+        return budget
     return min(budget, int(stall_value) / 1_000_000)
 
 
@@ -552,7 +555,7 @@ class TeamHttpWorkerLoop:
             raise WorkerExecutionRefused()
 
         now = self.clock.now()
-        budget = _compute_budget(
+        budget = compute_budget(
             claim,
             (lease.lease_until - now).total_seconds(),
             claim.limits.get("stall_after_us"),

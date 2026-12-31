@@ -316,8 +316,7 @@ async def test_publish_reviewed_commits_and_keep_the_selected_version(
         graph=GRAPH,
         action="set",
         graph_version=newer,
-        day="fri",
-        time="09:00",
+        cron="0 9 * * FRI",
         timezone="Europe/Moscow",
         params=OpaqueObject({"ticket": "Scheduled"}),
     )

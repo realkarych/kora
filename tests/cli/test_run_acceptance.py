@@ -237,8 +237,8 @@ def test_invalid_values_refused_before_transport(
         "UTC",
     ]
     commands = [
-        [*schedule, "--day", "mon", "--time", "25:00"],
-        [*schedule, "--day", "private", "--time", "00:00"],
+        [*schedule, "--cron", "25:00"],
+        [*schedule, "--cron", "@daily", "--misfire", "private"],
         ["run", "graph.py", "--timeout", "601"],
         ["trigger", "report", "--timeout", "120"],
         ["result", RUN, "--timeout", "1"],
@@ -265,7 +265,7 @@ def test_invalid_values_refused_before_transport(
         assert "private" not in out
         assert "25:00" not in out
         if index < 2:
-            assert error["details"]["field_path"] == ("time", "day")[index]
+            assert error["details"]["field_path"] == ("cron", "misfire")[index]
         else:
             assert "--timeout" in error["message"]
 

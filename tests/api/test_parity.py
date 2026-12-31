@@ -185,9 +185,9 @@ def test_client_operations_resolves_inbox_and_keeps_other_methods_honest() -> No
     }
     expected_schedule = {
         ("GET", "/api/v1/namespaces/{}/graphs/{}/triggers"),
-        ("PUT", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly"),
-        ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/pause"),
-        ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/weekly/resume"),
+        ("PUT", "/api/v1/namespaces/{}/graphs/{}/triggers/cron"),
+        ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/cron/pause"),
+        ("POST", "/api/v1/namespaces/{}/graphs/{}/triggers/cron/resume"),
     }
 
     operations = client_operations(SOURCE_ROOT)

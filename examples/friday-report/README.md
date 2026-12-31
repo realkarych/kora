@@ -48,7 +48,7 @@ Replace `gv_ID` with the checked version ID. This repeats the **same five messag
 
 ```sh
 "$base/app/bin/kora" schedule set weekly_report --graph-version gv_ID \
-  --day fri --time 09:00 --timezone Europe/Moscow \
+  --cron "0 9 * * FRI" --timezone Europe/Moscow \
   --param "messages=$(cat examples/friday-report/messages.json)" --json
 ```
 

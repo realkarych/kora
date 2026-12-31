@@ -8,6 +8,8 @@ from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
@@ -57,7 +59,7 @@ from kora.client.personal import (
     supported_platform,
 )
 from kora.client.personal import classify_executable_error as classify_executable_error
-from kora.db.connection import Database
+from kora.db.connection import Database, DatabaseSnapshotRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
@@ -120,6 +122,16 @@ from kora.standalone.report_result import (
 )
 from kora.standalone.webhook_keys import webhook_keys
 from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
+
+WORKTREE_PRUNE_DEFERRED = CATALOG.register(
+    EventSpec(
+        "standalone.worktree_prune.deferred",
+        COMPONENT,
+        Level.WARNING,
+        "worktree ttl prune pass deferred",
+        {"reason": FieldKind.STRING},
+    )
+)
 
 
 class PersonalService:
@@ -282,7 +294,12 @@ class PersonalService:
 
     async def _sweep(self, ttl: int) -> None:
         while not self.stop_requested.is_set():
-            await self.pruner.prune(PruneRequest(older_than_seconds=ttl))
+            try:
+                await self.pruner.prune(PruneRequest(older_than_seconds=ttl))
+            except (SQLAlchemyError, DatabaseSnapshotRejected, OSError) as error:
+                self.diagnostics.logger(COMPONENT).emit(
+                    WORKTREE_PRUNE_DEFERRED, reason=type(error).__name__
+                )
             try:
                 async with asyncio.timeout(min(max(60, ttl), 3600)):
                     await self.stop_requested.wait()

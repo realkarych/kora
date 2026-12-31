@@ -472,8 +472,12 @@ class AgentExecution:
                 and (self.team is None or self.team.local_team)
                 and claim.execution_context.kind == "agent"
                 and repository_request(claim.resolved_config) is not None
-                and await trace_allowed(
-                    authority.connection, claim.namespace_id, claim.run_id
+                and (
+                    self.team is None
+                    or claim.publishes_change
+                    or await trace_allowed(
+                        authority.connection, claim.namespace_id, claim.run_id
+                    )
                 )
             ):
                 descriptor = ClaimRequestDescriptor.model_validate(
@@ -911,8 +915,12 @@ class AgentExecution:
                 inputs=inputs if artifacts is not None else None,
             )
             if error is None and patch is not None:
-                if not await trace_allowed(
-                    authority.connection, claim.namespace_id, claim.run_id
+                if (
+                    self.team is not None
+                    and not claim.publishes_change
+                    and not await trace_allowed(
+                        authority.connection, claim.namespace_id, claim.run_id
+                    )
                 ):
                     raise AgentExecutionRefused()
                 await save_patch(

@@ -438,8 +438,10 @@ async def run_trusted(
                     stderr_sink=stderr.append,
                 )
                 await _drive_command(gate, closure, clock, deadline, stop)
-                if stop.is_set() or loop.time() >= deadline:
+                if loop.time() >= deadline:
                     raise CommandTimeout()
+                if stop.is_set():
+                    raise ReportProcessError()
                 duration = (clock.monotonic_ns() - started) // 1_000_000
                 value: JsonObject = {
                     "passed": True,

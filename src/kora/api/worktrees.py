@@ -44,6 +44,7 @@ class WorktreePruner:
         now = self.clock.now()
         before = now - timedelta(seconds=options.older_than_seconds)
         nodes = node_instance.alias()
+        other_attempt = attempt.alias()
         run_nodes = select(nodes.c.id).where(nodes.c.run_id == run.c.id).correlate(run)
         revision = run_repository_revision
         terminal = ("succeeded", "failed", "cancelled")
@@ -71,6 +72,13 @@ class WorktreePruner:
                 .where(
                     nodes.c.run_id == run.c.id,
                     nodes.c.status.not_in((*terminal, "skipped", "upstream_failed")),
+                )
+                .exists(),
+                ~select(other_attempt.c.id)
+                .where(
+                    other_attempt.c.node_instance_id.in_(run_nodes),
+                    other_attempt.c.status.not_in(terminal)
+                    | other_attempt.c.recovery_required.is_(True),
                 )
                 .exists(),
                 ~select(wait.c.id)

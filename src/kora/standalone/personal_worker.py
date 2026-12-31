@@ -291,16 +291,17 @@ class PersonalWorker:
             if request is not None
             else min(90.0, (lease.lease_until - now).total_seconds() - 15)
         )
-        if isinstance(report, ReportRequest) and report.command is not None:
+        trusted = report.command if isinstance(report, ReportRequest) else None
+        if trusted is not None:
             timeout = claim.resolved_config.get("timeout_seconds")
             if (
                 type(timeout) is not int
-                or not 1 <= timeout <= report.command.max_timeout_seconds
+                or not 1 <= timeout <= trusted.max_timeout_seconds
             ):
                 raise AgentExecutionRefused()
             budget = float(timeout)
         stall = claim.limits.get("stall_after_us")
-        if isinstance(stall, str) and stall.isdecimal():
+        if trusted is None and isinstance(stall, str) and stall.isdecimal():
             budget = min(budget, int(stall) / 1_000_000)
         if claim.deadline.value is not None:
             deadline = claim.deadline.value

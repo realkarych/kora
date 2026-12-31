@@ -167,8 +167,7 @@ async def test_workspace_launch_paths_bind_the_release_and_close_bad_inputs(
                         namespace="default",
                         graph="repair",
                         graph_version=version,
-                        day="fri",
-                        time="09:00",
+                        cron="0 9 * * FRI",
                         timezone="Europe/Moscow",
                         params=params,
                     )

@@ -30,9 +30,10 @@ from kora.api.responses import error_response
 from kora.api.routes import RouteName
 from kora.api.run_trigger_limits import START_READ_SECONDS
 from kora.api.run_trigger_route import start_response
-from kora.api.weekly import ScheduleChange, WeeklySpec, read_binding, validate_start
+from kora.api.weekly import ScheduleChange, ScheduleSpec, read_binding, validate_start
 from kora.db.graph_deployment_reads import graph_id_by_name
 from kora.engine.authorization import NamespaceOperation, permits
+from kora.engine.cron_expr import InvalidCron
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.start_facts import ManualStartFacts
 from kora.engine.start_records import prepare_manual_start_request
@@ -41,27 +42,37 @@ from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.vcs_ref_json import parameter_float
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX
-from kora.models.schedules import Action, ScheduleResponse, Weekly, WeeklyRequest
+from kora.models.schedules import Action, Schedule, ScheduleRequest, ScheduleResponse
 from kora.protocols.authentication import Authenticator
 from kora.protocols.time import Clock
 
+INVALID_CRON = ParameterIssue(
+    "cron", ParameterRule.INVALID_CRON, "valid five-field cron expression or macro"
+)
 INVALID_TIMEZONE = ParameterIssue(
     "timezone", ParameterRule.INVALID_TIMEZONE, "valid IANA timezone"
 )
+_SETTING_ISSUES: dict[tuple[str | int, ...], ParameterIssue] = {
+    ("cron",): INVALID_CRON,
+    ("timezone",): INVALID_TIMEZONE,
+    ("misfire",): ParameterIssue("misfire", ParameterRule.ENUM, "skip or fire_once"),
+    ("misfire_grace_seconds",): ParameterIssue(
+        "misfire_grace_seconds", ParameterRule.INVALID_INTERVAL, "60 to 86400 seconds"
+    ),
+}
 
 
-async def _weekly_request(request: Request) -> WeeklyRequest:
+async def _cron_request(request: Request) -> ScheduleRequest:
     parsed = decode_json_body(
         await read_bytes(request, MAX_REQUEST_BYTES), parse_float=parameter_float
     )
     try:
-        return WeeklyRequest.model_validate(parsed)
+        return ScheduleRequest.model_validate(parsed)
     except ValidationError as error:
-        if any(
-            issue["loc"] == ("timezone",)
-            for issue in error.errors(include_input=False, include_context=False)
-        ):
-            raise BodyRejected(RequestRejection.PARAMETERS, INVALID_TIMEZONE) from None
+        for issue in error.errors(include_input=False, include_context=False):
+            problem = _SETTING_ISSUES.get(issue["loc"])
+            if problem is not None:
+                raise BodyRejected(RequestRejection.PARAMETERS, problem) from None
         raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE) from None
 
 
@@ -96,7 +107,7 @@ class ScheduleRoutes:
         if action == "set":
             if self.team and self.services.team_execution is None:
                 return forbidden
-            body = await _weekly_request(request)
+            body = await _cron_request(request)
         deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
         try:
             async with asyncio.timeout_at(deadline):
@@ -151,18 +162,22 @@ class ScheduleRoutes:
                         GRAPH_VERSION_PREFIX
                     ),
                 )
-                spec = WeeklySpec(
+                spec = ScheduleSpec(
                     version=1,
                     namespace_id=namespace_id,
                     graph_id=graph_id,
                     owner=principal.owner,
                     token_id=principal.token_id,
                     team=self.team,
-                    schedule=Weekly.model_validate(body.model_dump(exclude={"params"})),
+                    schedule=Schedule.model_validate(
+                        body.model_dump(exclude={"params"})
+                    ),
                     params_json=start.parameter_bytes().decode(),
                     request_digest=start.identity.request_digest,
                 )
                 spec.next_after(self.clock.now())
+            except InvalidCron:
+                return parameter_error(INVALID_CRON, request_id=request_id)
             except InvalidTimezone:
                 return parameter_error(INVALID_TIMEZONE, request_id=request_id)
             except ValueError:
@@ -216,16 +231,16 @@ class ScheduleRoutes:
     def register(self, app: FastAPI) -> None:
         operations: tuple[tuple[Action, RouteName, str], ...] = (
             ("show", RouteName.TRIGGERS, "GET"),
-            ("set", RouteName.WEEKLY, "PUT"),
-            ("pause", RouteName.PAUSE_WEEKLY, "POST"),
-            ("resume", RouteName.RESUME_WEEKLY, "POST"),
+            ("set", RouteName.CRON, "PUT"),
+            ("pause", RouteName.PAUSE_CRON, "POST"),
+            ("resume", RouteName.RESUME_CRON, "POST"),
         )
         for action, path, method in operations:
             app.add_api_route(
                 path.value,
                 self.handler(action),
                 methods=[method],
-                operation_id=f"{action}_weekly_schedule",
+                operation_id=f"{action}_cron_schedule",
                 response_model=ScheduleResponse,
                 responses={
                     status: {"model": ApiErrorEnvelope}
@@ -236,7 +251,7 @@ class ScheduleRoutes:
                         "required": True,
                         "content": {
                             "application/json": {
-                                "schema": WeeklyRequest.model_json_schema()
+                                "schema": ScheduleRequest.model_json_schema()
                             }
                         },
                     }

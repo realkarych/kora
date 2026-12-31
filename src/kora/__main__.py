@@ -2186,8 +2186,8 @@ def compose_application(
     @app.command(
         name="schedule",
         help=(
-            "Set, show, pause or resume a weekly schedule. "
-            "kora schedule set requires --graph-version, --day, --time and --timezone. "
+            "Set, show, pause or resume a cron schedule. "
+            "kora schedule set requires --graph-version, --cron and --timezone. "
             "Updating a paused schedule with set keeps it paused until resume."
         ),
     )
@@ -2198,8 +2198,17 @@ def compose_application(
         graph_version: str | None = typer.Option(
             None, "--graph-version", help=GRAPH_VERSION_HELP
         ),
-        day: str | None = typer.Option(None, "--day", help="mon through sun"),
-        time: str | None = typer.Option(None, "--time", help="Local HH:MM"),
+        cron: str | None = typer.Option(
+            None, "--cron", help="Five cron fields or a macro such as @daily."
+        ),
+        misfire: str | None = typer.Option(
+            None, "--misfire", help="skip (default) or fire_once after downtime."
+        ),
+        misfire_grace: str | None = typer.Option(
+            None,
+            "--misfire-grace",
+            help="Grace for skip in seconds (60–86400, default 300).",
+        ),
         timezone: str | None = typer.Option(None, "--timezone", help="IANA time zone"),
         param: Annotated[
             list[str] | None,
@@ -2217,9 +2226,10 @@ def compose_application(
             graph,
             {
                 "graph_version": graph_version,
-                "day": day,
-                "time": time,
+                "cron": cron,
                 "timezone": timezone,
+                "misfire": misfire,
+                "misfire_grace_seconds": misfire_grace,
             },
             tuple(param or ()),
             as_json,

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import shutil
 import stat
 import tempfile
 from dataclasses import dataclass, replace
@@ -177,8 +178,7 @@ class PersonalRepository:
                 raise WorktreeError()
             root = self.mirror
             root.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-            root.mkdir(mode=0o700, exist_ok=True)
-            if not valid_worktree_parent(root, self.source):
+            if not valid_worktree_parent(root.parent, self.source):
                 raise WorktreeError()
             if not (root / "HEAD").exists():
                 fmt = (
@@ -194,17 +194,30 @@ class PersonalRepository:
                     .decode()
                     .strip()
                 )
-                if fmt not in ("sha1", "sha256") or any(root.iterdir()):
+                if fmt not in ("sha1", "sha256"):
                     raise WorktreeError()
-                await _git(
-                    root,
-                    "init",
-                    "--bare",
-                    "--quiet",
-                    "--object-format=" + fmt,
-                    deadline=deadline,
-                    stop=stop,
-                )
+                staging = root.parent / f".{root.name}.{uuid4().hex}"
+                staging.mkdir(mode=0o700)
+                try:
+                    await _git(
+                        staging,
+                        "init",
+                        "--bare",
+                        "--quiet",
+                        "--object-format=" + fmt,
+                        deadline=deadline,
+                        stop=stop,
+                    )
+                    try:
+                        staging.rename(root)
+                    except OSError:
+                        if not (root / "HEAD").exists():
+                            raise WorktreeError() from None
+                finally:
+                    if staging.exists():
+                        shutil.rmtree(staging, ignore_errors=True)
+            if not valid_worktree_parent(root, self.source):
+                raise WorktreeError()
             if (
                 await _git(
                     root,

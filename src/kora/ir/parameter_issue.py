@@ -39,6 +39,7 @@ class ParameterRule(StrEnum):
     INVALID_TIMESTAMP = "invalid_timestamp"
     INVALID_INTERVAL = "invalid_interval"
     UNSUPPORTED_OPTION = "unsupported_option"
+    INVALID_CRON = "invalid_cron"
     INVALID_TIMEZONE = "invalid_timezone"
 
 

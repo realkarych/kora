@@ -361,7 +361,7 @@ def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
                     name, project, team=True, profiles=command_profiles(raw_commands)
                 )
             )
-        except ValueError:
+        except (UnicodeError, ValueError):
             raise TeamServerConfigError("invalid_repositories") from None
     return tuple(grants)
 

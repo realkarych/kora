@@ -789,3 +789,58 @@ async def test_literal_registered_command_with_output_file(
     assert result.output["change_commit"] is None
     assert result.output["patch_sha256"] is None
     assert result.output["output"] == {"tested": True}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_time_bare_mirror_init_resolves_cleanly(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    _, project = checkout(root)
+    origin = root / "origin.git"
+    git(root, "clone", "--bare", str(root / "demo"), str(origin))
+    git(root, "remote", "add", "origin", str(origin), cwd=root / "demo")
+    git(root, "fetch", "origin", cwd=root / "demo")
+    repositories = PersonalRepositories.configured(
+        json.dumps(
+            {
+                "site": {
+                    "path": str(root / "demo"),
+                    "refs": ["origin/master"],
+                    "upstream": {"remote": "origin"},
+                }
+            }
+        ),
+        "/usr/bin:/bin",
+        root / "state",
+    )
+
+    repo = repositories.repositories[0]
+
+    first, second = await asyncio.gather(
+        repo.resolve("origin/master"),
+        repo.resolve("origin/master"),
+    )
+
+    assert first == second == project.rev
+
+
+def test_trusted_command_budget_above_default_stall_limit_is_not_clamped() -> None:
+    from kora.models.worker_claims import ClaimExecutionContext
+    from kora.standalone.team_http_worker_loop import compute_budget
+
+    claim = WorkerClaim.model_construct(
+        attempt_id=ATTEMPT,
+        execution_context=ClaimExecutionContext.model_construct(kind="command"),
+        resolved_config=OpaqueObject(
+            {
+                "cmd": ["kora-profile", "test"],
+                "timeout_seconds": 1200,
+                "workspace": {"repo": "site", "rev": "HEAD"},
+            }
+        ),
+    )
+
+    budget = compute_budget(claim, 120.0, "900000000", renewable=True)
+
+    assert budget == 1200.0
