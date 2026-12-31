@@ -84,9 +84,30 @@ Set `KORA_PERSONAL_PUBLISHERS` on the service to the path of a private JSON file
 }
 ```
 
+Personal can also use an existing GitHub CLI login for GitHub.com. Keep the example's `target` in the private file, remove `secret` and add the following `gh` field alongside `target`. Use the exact login for `account_id` and the absolute path to a trusted `gh` executable outside the workspace. The service user must already be signed in to GitHub CLI with that login.
+
+```json
+{
+  "gh": {
+    "hostname": "github.com",
+    "user": "octocat",
+    "executable": "/opt/homebrew/bin/gh",
+    "operations": ["issues", "mentions"]
+  }
+}
+```
+
+Use `["issues"]` if the target has no mention recipients. For draft PRs use `["drafts"]` and configure `base_branch` on the target. Omit both `app` and `secret` when using `gh`. Restart the service after replacing the executable.
+
+Use a GitHub CLI OAuth login or a fine-grained token in the service user's default GitHub CLI configuration. The login may have broader permissions than Kora needs. The service [selects the named login](https://cli.github.com/manual/gh_auth_token) for each operation and checks the account and repository. It ignores `GH_TOKEN`, `GITHUB_TOKEN` and `GH_CONFIG_DIR`. Kora leaves the active account unchanged and never saves the token. Failed checks stop the operation.
+
 For an issue, pass a structured input named `data` containing `title`, `body` and a stable field such as `key`. Set `destination="github_issue:tracker"`, `mode="live"`, `dedup_key="inputs.data.key"`, `labels=["bug"]`, `notify_inbox=True` and `notify_mentions=["alice"]` on `node.publish`. GitHub must already have the label. You can configure up to 16 labels and eight logins per step. The service checks these against the target's lists.
 
 A static key also works. Across runs of this graph at the same destination, Kora verifies an existing GitHub item before reusing it. Choose `on_existing="skip"` or `"fail"` to change the default `"reuse"`. For a confirmed issue Kora posts mentions in a separate comment. A comment retry never creates another issue. `requested` records an attempt and `delivered` confirms the comment. GitHub controls delivery to each person.
+
+The publishing account must be able to read all repository issues through GraphQL and REST. Before creating an issue, Kora reads all open and closed issues twice, including issues whose labels changed. For a unique match, Kora checks the issue and its author on GitHub. To confirm the current run, the title, body and labels must still match. Keep the markers in the body intact. After a lost response, a matching key alone cannot confirm the current run.
+
+Kora checks up to 3,200 issues using at most 40 GraphQL requests and 32 MiB of responses. The operation has 45 seconds, so large issues or a slow connection can stop it earlier. If the reads disagree, a match is ambiguous or the check cannot finish, Kora creates nothing. Inspect the action and GitHub before intervening. An uncertain write is never sent again. Use one Personal installation per key. Another writer can still create an issue between the last check and publication.
 
 Copy the `pinb_` item ID to `item_id` before acknowledging the receipt. Continue with `--cursor` and the same filters if the response includes a `next_cursor`.
 

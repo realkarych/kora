@@ -6,7 +6,7 @@ Personal graphs default to an [offline simulation](execution.md#personal-extensi
 
 ## Personal live publication
 
-Set `KORA_PERSONAL_PUBLISHERS` on the Personal service to the path of a private JSON file. The [binding loader](../src/kora/plugins/publisher/live.py) requires a regular file owned by the service user, mode `0600`, with one link. Keep it outside workspaces. It accepts a `targets` array of up to 64 entries with unique target names. Each entry holds a `target` and `secret`. Use a fine-grained GitHub token or a signing key with an `app` containing `app_id`, `client_id` and `installation_id`. Telegram uses a bot token. The service owns the credentials for the lifetime of the bindings. Graphs supply logical names only.
+Set `KORA_PERSONAL_PUBLISHERS` on the Personal service to the path of a private JSON file. The [binding loader](../src/kora/plugins/publisher/live.py) requires a regular file owned by the service user, mode `0600`, with one link. Keep it outside workspaces. It accepts a `targets` array of up to 64 entries with unique target names. Each entry holds a `target` and one credential source. For `secret`, use a fine-grained GitHub token or a signing key with an `app` containing `app_id`, `client_id` and `installation_id`. Telegram uses a bot token. Configured secrets live for the lifetime of the bindings. Graphs supply logical names only.
 
 Use `mode="live"` and a target with `personal_direct=true` and `require_approval=false`. A missing binding fails explicitly. Live GitLab and Confluence requests fail with `unsupported_live_provider`.
 
@@ -17,6 +17,14 @@ Use `mode="live"` and a target with `personal_direct=true` and `require_approval
 The [worker](../src/kora/standalone/personal_worker.py) runs the publisher after sealing the attempt and starting heartbeat supervision. The [store](../src/kora/engine/publication_store.py) reserves the action and deduplication key under the active claim before any network request. Each write runs outside the database transaction. Recovered reservations allow read-only reconciliation. A branch alone never authorizes a new PR on recovery.
 
 Set `notify_inbox=True` to keep a [Personal Inbox](interfaces.md#personal-inbox) receipt for a confirmed publication or reuse. For a newly confirmed issue, `notify_mentions` queues one separate comment for up to eight installation-allowed logins. The outbox checks the comment marker before posting and retries independently of publication. A confirmed comment establishes that GitHub accepted the mentions. Kora cannot observe a recipient's notification settings or delivery to their device.
+
+### GitHub CLI credentials in Personal
+
+An explicit `gh` object in the private entry selects an existing GitHub.com login for that target. The entry must omit `secret` and `app`. Require the literal `hostname` value `github.com`, a `user` login, an absolute `executable` path to a trusted installation of `gh` and the exact `operations` for the target. Use `["issues"]` for issues, include `"mentions"` if the target allows notification recipients, or use `["drafts"]` for GitHub drafts. These restrict Kora's actions. The operator remains responsible for the scope of the GitHub login. Team and graph inputs cannot select this source.
+
+The [Personal service](../src/kora/standalone/personal_github.py) pins the resolved executable and its file identity at activation. Require a regular executable owned by the service user or root, without set-ID bits or group or other write access. Check again before execution. Use only [`gh auth token --hostname github.com --user LOGIN`](https://cli.github.com/manual/gh_auth_token) in a fresh process with no shell, no input, discarded stderr and a fixed working directory. Supply the service account's home and a minimal [environment](https://cli.github.com/manual/gh_help_environment) with prompting, updates and telemetry disabled. Inherited tokens, alternate config directories, proxies and debug settings have no effect. Never log in, switch users, refresh credentials or fall back to another source.
+
+Allow five seconds within the GitHub deadline and at most 128 bytes of stdout. Require a successful exit and one recognized OAuth or fine-grained token. Retire the credential with the operation. The service passes it directly into the existing verified HTTPS exchange. This keeps response budgets, redirect refusal and the same credential throughout preflight and execution. Each lookup, issue write, mention, branch publication and draft request checks the operation grant, exact login and numeric user ID, repository ID and full name. Drafts retain the configured base branch, commit and head checks. A failed check blocks that operation. No CLI output, credentials or local authorization settings enter a graph, sandbox, persisted receipt or diagnostic.
 
 ## Choosing a destination
 
@@ -68,7 +76,23 @@ A confirmed lookup requires exactly one open draft at the checked head with the 
 
 ## Personal GitHub deduplication
 
-Use a static `dedup_key` or an input path such as `inputs.data.key`. The namespace, graph and destination scope the key across runs and graph versions. On a verified match, `on_existing="reuse"` returns the existing reference, `"skip"` records a skipped action and `"fail"` refuses publication. A local match requires confirmation from GitHub. An unresolved reservation blocks another creation. The [issue adapter](../src/kora/plugins/publisher/github_issue.py) checks up to ten pages of 100 repository issues and pull requests within the transport limits. It skips pull requests and requires a unique match from the configured account. Ambiguous markers, malformed pagination or incomplete history leave the outcome unknown and prevent creation. A same-run match must retain the title, body and labels. A prior run can have different labels if its intent and deduplication markers are intact.
+Use a static `dedup_key` or an input path such as `inputs.data.key`. The namespace, graph and destination scope the key across runs and graph versions. On a verified match, `on_existing="reuse"` returns the existing reference, `"skip"` records a skipped action and `"fail"` refuses publication. A local match requires confirmation from GitHub. An unresolved reservation blocks another creation.
+
+### GitHub Issue history
+
+Before creating an issue in Personal mode, the [issue publisher](../src/kora/plugins/publisher/github_issue.py) checks every visible open and closed issue twice, even without a deduplication key. The [history reader](../src/kora/plugins/publisher/github_history.py) uses two fixed GraphQL queries on `https://api.github.com/graphql`. Both select `repository.issues` in ascending creation order with renames disabled. This excludes pull requests. Search results, mutable labels, authors and local receipts cannot establish absence.
+
+Check the exact repository name and full numeric ID on each response. Require the GraphQL type `Issue` and read the raw body, full numeric ID, number and creation time of every row. Allow equal creation times. Follow opaque end cursors, require distinct issue IDs, numbers and cursors and reconcile the number of rows and continuation flags against one total count. Recheck the saved page starts in groups of up to four. Compare each ordered page including the raw bodies, identities and pagination by its canonical JSON digest. Discard each response after inspection. The digests and cursors live only for this operation.
+
+Allow up to 32 pages of 100 issues, then up to eight grouped requests. The [transport](../src/kora/plugins/vcs/git/github_http.py) limits each response to 1 MiB on the first pass and 4 MiB on the grouped pass. Both passes share 32 MiB including response headers. Each response has a 32 KiB header ceiling. The ordinary REST allowance stays at 4 MiB per exchange and 1 MiB per response body. The existing 45-second operation deadline includes authentication, preflight, both passes, candidate verification and any create. Earlier worker cutoffs still apply. Large issues or a slow host can exhaust a budget below 3,200 issues.
+
+The GraphQL POSTs are read-only and require HTTP 200 without errors. Use the same verified origin and scoped credential as REST. A GitHub App needs metadata read and issues read for lookup or issues write for publication. Never send the signing assertion to GraphQL. A malformed, changed, incomplete or over-budget traversal, any GraphQL error, ambiguous markers or an unverifiable match gives `unknown` and prevents creation.
+
+Count every issue containing the current intent marker or the scoped key marker, including copies by another author. For exactly one candidate, fetch that issue by number over REST. Require the same full numeric ID, number and body, the configured account's numeric ID and the exact issue link. Reject pull requests. A current intent must retain its exact title, body and label set. A different intent can match during fresh discovery or explicit cross-run lookup only. It must end with one valid intent line and the exact key line, without competing markers. Its labels can differ. After a lost reply or restart, reconciling a reserved creation requires the current intent. A key alone cannot confirm that write or queue a mention.
+
+Only a fresh reservation with two complete, agreeing reads and no match may create once. Recheck the stop signal and deadline before writing. A lookup can never create. Coordinate writers for a key through one Personal store and keep issue visibility stable. These reads and the final GitHub write are separate operations. A concurrent external write after the last observation, an already removed marker or a previously transferred or deleted issue can escape detection.
+
+### GitHub drafts
 
 The [draft adapter](../src/kora/plugins/publisher/github_pr.py) checks the reserved branch, repositories, base branch, opener and key marker on a single open draft. Only an explicit cross-run lookup can report a different commit. A deduplicated receipt keeps the current candidate in `bound_commit_sha` and the existing draft's head in `observed_head_sha`. Creation and ordinary readback still require the checked head.
 
@@ -78,6 +102,8 @@ Run the following with both database fixtures available.
 
 ```sh
 KORA_TEST_DATABASES=sqlite,postgresql uv run --no-sync pytest \
+  tests/plugins/publisher tests/plugins/vcs/test_github_transport.py \
+  tests/api/test_personal_publication.py tests/api/test_infra_graphs_e2e.py \
   tests/engine/test_custom_publishers.py tests/api/test_custom_publisher_actions.py \
   tests/team_authorization/test_custom_publication.py tests/team_authorization/test_team_preflight.py \
   tests/team_authorization/test_repair_publication.py tests/team_authorization/test_local_repair.py \

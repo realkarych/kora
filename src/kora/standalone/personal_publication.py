@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 
 from kora.db.attempt_patches import read_patch_chunk, read_patches
@@ -16,6 +17,7 @@ from kora.ir.vcs_ref import VcsRef, VcsRefValidationError, parse_vcs_ref
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.action_status import DryRunAction, DryRunReceipt, PublicationAction
 from kora.models.worker_claims import WorkerClaim
+from kora.plugins.publisher.github_issue import GitHubIssue
 from kora.plugins.publisher.github_pr import GitHubPR
 from kora.plugins.publisher.offline import Simulation
 from kora.plugins.vcs.git.personal import WorktreeError
@@ -470,6 +472,17 @@ class PersonalPublications:
     ) -> JsonObject:
         intent = saved.intent
         _guard(stop, deadline)
+        if isinstance(publisher, GitHubIssue):
+            check = partial(_guard, stop, deadline)
+            if not fresh or saved.prior:
+                reply = await publisher.lookup_readonly(prior=saved.prior, check=check)
+                return await self._finish(rid, saved, reply, prior=saved.prior)
+            reply = await publisher.publish_once(check=check)
+            prior = reply.status == "observed" and saved.key is not None
+            if reply.status == "unknown" and publisher.attempted.is_set():
+                check()
+                reply = await publisher.lookup_readonly(check=check)
+            return await self._finish(rid, saved, reply, prior=prior)
         if not fresh or saved.prior:
             if saved.prior and isinstance(publisher, GitHubPR) and intent.dedup_key:
                 found = await publisher.find_existing_by_dedup_key(intent.dedup_key)
@@ -642,7 +655,9 @@ class PersonalPublications:
         ):
             return
         if isinstance(intent.target, GitHubIssueTarget):
-            reply = await issue_publisher(saved, self.outbox.bindings).lookup_readonly()
+            reply = await issue_publisher(saved, self.outbox.bindings).lookup_readonly(
+                prior=saved.prior
+            )
         elif binding.reconcile:
             reply = await binding.reconcile(intent, saved.prior)
         else:
