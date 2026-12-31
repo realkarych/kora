@@ -373,7 +373,10 @@ async def test_human_result_shows_only_known_failure_reasons(reason: str) -> Non
     ("reason", "expected"),
     [
         ("config_error", b"Configuration or client authentication failed."),
-        ("harness_error", b"The agent client failed or refused the turn."),
+        (
+            "harness_error",
+            b"The agent client could not start, failed, or refused the turn.",
+        ),
     ],
 )
 async def test_human_result_explains_config_and_harness_failures(

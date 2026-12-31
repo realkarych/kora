@@ -284,17 +284,21 @@ def mcp_update(
     *,
     thread_id: str = THREAD_ID,
     environment: str | None = None,
+    plugin_id: str | None = None,
 ) -> bytes:
+    params: dict[str, object] = {
+        "threadId": thread_id,
+        "name": name,
+        "environmentId": environment,
+        "status": status,
+        "error": PRIVATE_CANARY if status == "failed" else None,
+    }
+    if plugin_id is not None:
+        params["pluginId"] = plugin_id
     return frame(
         {
             "method": "mcpServer/startupStatus/updated",
-            "params": {
-                "threadId": thread_id,
-                "name": name,
-                "environmentId": environment,
-                "status": status,
-                "error": PRIVATE_CANARY if status == "failed" else None,
-            },
+            "params": params,
         }
     )
 
@@ -309,7 +313,7 @@ def server_status(
     if "owner" not in disabled:
         servers["owner"] = {
             "name": "owner",
-            "pluginId": "extra" if fault == "plugin" else None,
+            "pluginId": "extra@local" if fault == "plugin" else None,
             "environmentId": "remote" if fault == "remote" else "local",
             "runtimeStatus": "starting" if fault == "unstable" else "connected",
             "tools": {"echo": {"name": "echo"}},
@@ -418,7 +422,36 @@ async def startup(
     ):
         return
     assert await request(connection, "plugin/installed") == {"cwds": []}
-    await respond({"marketplaces": []})
+    if fault == "plugin":
+        summary = {
+            "id": "extra@local",
+            "name": "extra",
+            "enabled": True,
+            "installed": True,
+        }
+        await respond(
+            {
+                "marketplaces": [
+                    {"name": "local", "path": "/market", "plugins": [summary]}
+                ]
+            }
+        )
+        assert await request(connection, "plugin/read") == {
+            "pluginName": "extra",
+            "marketplacePath": "/market",
+        }
+        await respond(
+            {
+                "plugin": {
+                    "marketplaceName": "local",
+                    "marketplacePath": "/market",
+                    "summary": summary,
+                    "mcpServers": ["owner"],
+                }
+            }
+        )
+    else:
+        await respond({"marketplaces": []})
     if coding.skills:
         assert await request(connection, "skills/extraRoots/set") == {
             "extraRoots": [str(path.parent) for path in coding.skills]
@@ -433,7 +466,7 @@ async def startup(
                 "name": "review",
                 "path": str(path),
                 "enabled": fault != "skill",
-                "pluginId": "extra" if fault == "plugin" else None,
+                "pluginId": "extra@local" if fault == "plugin" else None,
             }
             for path in coding.skills
         ]
@@ -461,9 +494,14 @@ async def startup(
         "useSearchMcp": False,
     }
     if coding.mcp:
+        owner_plugin = "extra@local" if fault == "plugin" else None
         await connection.send(
-            mcp_update("owner", "starting"),
-            mcp_update("owner", "failed" if fault == "required" else "ready"),
+            mcp_update("owner", "starting", plugin_id=owner_plugin),
+            mcp_update(
+                "owner",
+                "failed" if fault == "required" else "ready",
+                plugin_id=owner_plugin,
+            ),
             mcp_update("optional", "starting"),
         )
     await respond(thread(fault))
@@ -1127,7 +1165,7 @@ async def test_personal_plugin_skill_and_discovered_local_mcp_tool() -> None:
         mcp=True,
         mcp_servers=("owner", "optional"),
     )
-    plugin = {"pluginId": "extra", "environmentId": "local"}
+    plugin = {"pluginId": "extra@local", "environmentId": "local"}
     async with wire() as connection:
         task = start(connection, PersonalUsageSink(), coding=coding)
         await startup(connection, coding, fault="plugin")

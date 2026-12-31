@@ -428,7 +428,7 @@ async def read_claude_turn(
                 not team
                 and stream.session is None
                 and len(line) <= 4096
-                and _login_required(line.decode("utf-8", errors="replace"))
+                and _anchored_login_required(line.decode("utf-8", errors="replace"))
             ):
                 _require(await reader.read(1) == b"")
                 raise PersonalTurnError("claude_authentication_failed")

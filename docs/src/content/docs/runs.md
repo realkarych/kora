@@ -63,6 +63,8 @@ On `node.waiting`, the optional `reason` tells you what Kora recorded **when the
 
 Read newer events for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
 
+Upgrade the Kora service, CLI, Python client and Console together when moving to a release that emits these wait reasons. Older strict clients reject `node.waiting` events containing `concurrency_limit` or `execution_recovery` until upgraded.
+
 For `missing_message_id`, open the failed step. For `Merge`, find the input named by `coverage`. Compare its IDs with the combined IDs from the other inputs. Check the run parameters and any preceding outputs you can access. A dependent step marked `upstream_failed` may have no attempt of its own.
 
 CEL can fail while evaluating a branch, before an attempt exists. A `node.failed` event with `cel_bound_exceeded` can therefore have no `attempt_id`. Check the run status and the node’s `reason` even when the last attempt succeeded. With `--json`, `trace` describes the selected attempt. Use `events` to inspect the run.

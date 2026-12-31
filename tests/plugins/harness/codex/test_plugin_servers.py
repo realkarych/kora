@@ -394,3 +394,73 @@ async def test_explicitly_disabled_plugins_do_not_trigger_discovery() -> None:
 
         assert start["config"] == {"features.apps": False}
         assert result.thread_id == THREAD_ID
+
+
+@pytest.mark.asyncio
+async def test_plugin_origin_required_mcp_refused_without_discovered_plugin() -> None:
+    workspace = replace(WORKSPACE, mcp=True, mcp_servers=("owner",))
+    config = configuration(SCRATCH)
+    config["mcp_servers"] = {
+        "owner": {"command": "/usr/bin/env", "enabled": True, "required": True}
+    }
+    origins: dict[str, object] = {
+        "mcp_servers.owner.command": {"name": {"type": "plugin"}}
+    }
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(
+            start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+        )
+        await request(connection, "config/read")
+        await connection.send(reply(1, {"config": config, "origins": origins}))
+        await request(connection, "plugin/installed")
+        await connection.send(reply(2, {"marketplaces": []}))
+
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.asyncio
+async def test_user_origin_required_mcp_survives_same_named_plugin_server() -> None:
+    workspace = replace(WORKSPACE, mcp=True, mcp_servers=("shared",))
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(
+            start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+        )
+        await configure(connection, origin="user")
+        await discover(connection)
+        await connection.send(reply(3, {"plugin": detail()}))
+
+        start = await request(connection, "thread/start")
+        await connection.send(
+            mcp_update("shared", "starting"),
+            mcp_update("shared", "ready"),
+            reply(4, thread(WORK)),
+        )
+        await request(connection, "mcpServerStatus/list")
+        await connection.send(
+            reply(
+                5,
+                {
+                    "data": [
+                        {
+                            "name": "shared",
+                            "runtimeStatus": "connected",
+                            "tools": {"echo": {"name": "echo"}},
+                        }
+                    ],
+                    "nextCursor": None,
+                },
+            )
+        )
+        result = await task
+
+        assert start["config"] == {
+            f"plugins.{PLUGIN}.mcp_servers.extension.enabled": False,
+            f"plugins.{PLUGIN}.mcp_servers.shared.enabled": False,
+        }
+        assert result.thread_id == THREAD_ID

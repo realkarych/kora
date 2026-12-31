@@ -140,6 +140,10 @@ def probe_capabilities(
                 or server.get("disabled") is True
             ):
                 continue
+            if harness == "codex" and name == "codex_apps":
+                if server.get("required") is True:
+                    unavailable.add(name)
+                continue
             if server.get("required") is True:
                 unavailable.add(name)
             servers.add(name)

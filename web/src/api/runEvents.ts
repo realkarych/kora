@@ -14,13 +14,15 @@ const serverCodePattern = /^(?:API|IR|DSL|RT|POL)[0-9]{3}$/u
 const pageKeys = ['graph', 'graph_version_id', 'graph_version_number', 'items', 'observed_at', 'next_cursor'] satisfies (keyof ListRunEventsResponse)[]
 const rowKeys = ['id', 'kind', 'at', 'actor', 'run_id', 'node_instance_id', 'attempt_id'] satisfies (keyof RunEvent)[]
 const detailKeys = ['node_path', 'selected_targets', 'reason'] satisfies (keyof RunEvent)[]
-const failureReasons = new Set<string>([
-  'harness_error', 'command_failed', 'timeout', 'events_exhausted', 'budget_exhausted', 'artifact_invalid',
-  'attempt_failed', 'approval_rejected', 'approval_expired', 'candidate_moved', 'wait_expired', 'stalled',
-  'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
-  'cel_bound_exceeded', 'cancelled', 'config_error', 'worker_shutdown', 'nonzero_exit', 'invalid_topic', 'unknown_message_id',
-  'duplicate_message_id', 'missing_message_id', 'unknown_candidate_id', 'duplicate_candidate_id', 'manual_source_verification',
-] satisfies Exclude<NonNullable<RunEvent['reason']>, AdmissionWaitReason>[])
+const failureReasons = new Set<string>(Object.keys({
+  harness_error: true, command_failed: true, timeout: true, events_exhausted: true, budget_exhausted: true,
+  artifact_invalid: true, attempt_failed: true, approval_rejected: true, approval_expired: true,
+  candidate_moved: true, wait_expired: true, stalled: true, provider_limited: true, protected_path_modified: true,
+  secret_leak: true, integrity_error: true, infrastructure: true, cel_bound_exceeded: true, cancelled: true,
+  config_error: true, worker_shutdown: true, workspace_unavailable: true, nonzero_exit: true, invalid_topic: true,
+  unknown_message_id: true, duplicate_message_id: true, missing_message_id: true, unknown_candidate_id: true,
+  duplicate_candidate_id: true, manual_source_verification: true,
+} satisfies Record<Exclude<NonNullable<RunEvent['reason']>, AdmissionWaitReason>, true>))
 const systemActorKeys = ['kind', 'component']
 const tokenActorKeys = ['kind', 'owner', 'token_id']
 

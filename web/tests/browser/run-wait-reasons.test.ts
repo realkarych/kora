@@ -111,3 +111,19 @@ await test('a misplaced reason or private wait data rejects the entire page', as
     assert.deepEqual(result, { kind: 'client-error', code: 'CLT003', reason: 'schema', requestId: null })
   }
 })
+
+await test('a page with both admission waits and workspace_unavailable Git failures parses cleanly', async () => {
+  const waited = { ...wait, reason: 'concurrency_limit' } as const
+  const gitFailed: RunEvent = {
+    ...wait, id: 'event_' + '6'.repeat(26), kind: 'node.failed',
+    node_path: 'checkout', node_instance_id: 'node_' + '7'.repeat(26),
+    reason: 'workspace_unavailable',
+  }
+
+  const result = await read([gitFailed, waited])
+
+  assert(result.kind === 'page')
+  assert.deepEqual(result.page.items, [gitFailed, waited])
+  assert.equal(failureReason(gitFailed, result.page.items), 'workspace_unavailable')
+  assert.equal(failureReason(waited, result.page.items), null)
+})

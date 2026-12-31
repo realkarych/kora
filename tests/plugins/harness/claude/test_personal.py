@@ -621,3 +621,72 @@ async def test_structured_output_retry_with_login_phrase_keeps_usage_and_result_
     coverage = sink.ledger.coverage(result_seen=True)
     assert not coverage.attribution_gap
     assert not coverage.observation_gap
+
+
+@pytest.mark.asyncio
+async def test_pre_init_json_with_login_phrase_parses_normally(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "Please run " / "login"
+    root.parent.mkdir()
+    workspace = AgentWorkspace.scratch(root, "/bin")
+    sink = ClaudeUsageSink()
+    events: list[JsonObject] = [
+        {
+            "type": "system",
+            "subtype": "init",
+            "session_id": "session",
+            "claude_code_version": CLAUDE_VERSION,
+            "model": MODEL,
+            "apiKeySource": "none",
+            "permissionMode": "dontAsk",
+            "cwd": str(workspace.root),
+            "tools": ["StructuredOutput"],
+            "mcp_servers": [],
+        },
+        {
+            "type": "assistant",
+            "session_id": "session",
+            "message": {
+                "id": "msg_1",
+                "role": "assistant",
+                "model": MODEL,
+                "content": [{"type": "text", "text": "done"}],
+                "usage": {
+                    "input_tokens": 5,
+                    "output_tokens": 3,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                },
+            },
+        },
+        {
+            "type": "result",
+            "session_id": "session",
+            "subtype": "success",
+            "terminal_reason": "completed",
+            "is_error": False,
+            "num_turns": 1,
+            "structured_output": {"summary": "ok"},
+            "modelUsage": {
+                MODEL: {
+                    "inputTokens": 5,
+                    "outputTokens": 3,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                }
+            },
+            "permission_denials": [],
+        },
+    ]
+    reader = asyncio.StreamReader(limit=FRAME_BYTES)
+    for event in events:
+        reader.feed_data(json.dumps(event).encode() + b"\n")
+    reader.feed_eof()
+
+    result = await read_claude_turn(
+        reader, sink, SCHEMA, workspace, read_only=True, team=False
+    )
+
+    assert result.output is not None
+    assert result.output.value == {"summary": "ok"}

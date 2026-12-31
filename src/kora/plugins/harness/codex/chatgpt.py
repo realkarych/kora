@@ -655,6 +655,10 @@ async def start_chatgpt_thread(
                 mcp.plugin_ids[name] = identity
             else:
                 overrides[f"plugins.{identity}.mcp_servers.{name}.enabled"] = False
+    if any(
+        server.plugin and name not in mcp.plugin_ids for name, server in servers.items()
+    ):
+        raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     del config, response, origins
     skills = await _skills(call, cwd, workspace.skills, plugins=plugins)
     call.observe = mcp.observe

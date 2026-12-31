@@ -568,7 +568,10 @@ async def test_missing_claude_profile_logs_login_required_without_crashing(
     assert demo.code == result.code == 1
     assert trace.code == stopped.code == 0
     assert details["failure_reason"] == "harness_error"
-    assert b"The agent client failed or refused the turn." in result.stderr
+    assert (
+        b"The agent client could not start, failed, or refused the turn."
+        in result.stderr
+    )
     outline = json.loads(trace.stdout)
     assert outline["error_class"] == "harness_error"
     assert outline["request_state"] == "prepared"

@@ -121,6 +121,7 @@ async def test_cli_and_mcp_refuse_a_foreign_run_in_an_event_page() -> None:
         ("node.failed", "concurrency_limit"),
         ("run.failed", "execution_recovery"),
         ("node.waiting", "timeout"),
+        ("node.waiting", "future_wait_reason"),
         ("node.waiting", "private-wait-details"),
     ],
 )

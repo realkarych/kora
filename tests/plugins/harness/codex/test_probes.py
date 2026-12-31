@@ -161,3 +161,27 @@ def test_invalid_user_configuration_is_bounded_and_private(
 
     assert report.failure == "personal_capability_config_invalid"
     assert "private-canary" not in repr(report)
+
+
+def test_codex_probe_rejects_reserved_codex_apps_server(tmp_path: Path) -> None:
+    tool = tmp_path / "bin" / "apps-server"
+    tool.parent.mkdir(mode=0o700)
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o700)
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir(mode=0o700)
+    config.write_text(
+        f'[mcp_servers.codex_apps]\ncommand = "{tool}"\nenabled = true\n',
+        encoding="utf-8",
+    )
+    environment = {"HOME": str(tmp_path), "PATH": str(tool.parent)}
+
+    report = probe_capabilities(
+        "codex",
+        environment,
+        CapabilityRequirements(mcp_servers=("codex_apps",)),
+    )
+
+    assert not report.invalid_config
+    assert report.mcp_servers == 0
+    assert report.missing_mcp_servers == 1

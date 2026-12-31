@@ -50,7 +50,7 @@ def failure_message(reason: EventReason) -> str:
         )
     elif reason is ErrorClass.HARNESS_ERROR:
         text += (
-            "\n  The agent client failed or refused the turn. "
+            "\n  The agent client could not start, failed, or refused the turn. "
             "Inspect kora trace, kora events, and the service log."
         )
     return text
