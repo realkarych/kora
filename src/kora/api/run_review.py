@@ -64,7 +64,11 @@ from kora.api.run_result_route import (
     RunResultUnavailable,
 )
 from kora.db import run_reviews as store
-from kora.db.connection import DatabaseSnapshotRejected, DatabaseWriterRejected
+from kora.db.connection import (
+    WRITER_ENTRY_NATIVE_ERRORS,
+    DatabaseSnapshotRejected,
+    DatabaseWriterRejected,
+)
 from kora.db.maintenance import NativeReadUnavailable
 from kora.db.retention import RetentionSnapshotError
 from kora.db.run_event_reads import run_event_scope
@@ -150,6 +154,17 @@ def _encode(entry: ReviewEntry) -> str:
     if len(document.encode()) > REVIEW_BYTES:
         raise Refused()
     return document
+
+
+def _cancel_comparison(report: BenchmarkReport, reason: str) -> BenchmarkReport:
+    return BenchmarkReport.model_validate(
+        {
+            **report.model_dump(),
+            "state": "cancelled",
+            "recommendation": None,
+            "reason": reason,
+        }
+    )
 
 
 def _command_digest(actor: str, command: ReviewCommand) -> str:
@@ -283,6 +298,18 @@ class Action:
                 access.now,
             ):
                 raise Refused()
+
+    async def store_failure(self, entry: ReviewEntry, *, previous: ReviewEntry) -> None:
+        try:
+            await self.store_entry(entry, previous=previous)
+        except (
+            Refused,
+            SessionRefused,
+            DatabaseSnapshotRejected,
+            DatabaseWriterRejected,
+            *WRITER_ENTRY_NATIVE_ERRORS,
+        ):
+            return
 
     async def assess(self, operation: Assess) -> ReviewEntry:
         access = self.access
@@ -433,8 +460,19 @@ class Action:
                 before = prepared.inputs[recording.baseline_run_id]
                 after = prepared.inputs[recording.candidate_run_id]
                 expected = pair.example.expected
-                baseline = await access.read_result(before.source, before.sample)
-                candidate = await access.read_result(after.source, after.sample)
+                try:
+                    baseline = await access.read_result(before.source, before.sample)
+                    candidate = await access.read_result(after.source, after.sample)
+                except RunResultUnavailable:
+                    if isinstance(operation, Matrix) and current.comparison:
+                        comparison = _cancel_comparison(
+                            current.comparison, "result_unavailable"
+                        )
+                        failed = ReviewEntry.model_validate(
+                            {**current.model_dump(), "comparison": comparison}
+                        )
+                        await self.store_failure(failed, previous=current)
+                    raise
                 if verification and pair == operation.cases[0]:
                     verification.observe(recording.baseline_run_id, baseline)
                     verification.observe(recording.candidate_run_id, candidate)
@@ -633,6 +671,7 @@ class Action:
                 access.deadline - 0.5,
                 asyncio.get_running_loop().time() + request.limits.timeout_seconds,
             )
+            settled: list[Observation | BaseException] = []
             try:
                 async with asyncio.timeout_at(deadline):
                     for offset in range(0, len(prepared.cells), width):
@@ -678,8 +717,18 @@ class Action:
                             routes.inflight.pop(identity, None)
                             for task in tasks:
                                 task.cancel()
-                            await asyncio.gather(*tasks, return_exceptions=True)
+                            settled = await asyncio.gather(
+                                *tasks, return_exceptions=True
+                            )
                 return current
+            except RunResultUnavailable:
+                observations.extend(
+                    result
+                    for result in settled
+                    if isinstance(result, Observation) and result not in observations
+                )
+                await self.store_failure(checkpoint("failed"), previous=current)
+                raise
             except TimeoutError:
                 final = checkpoint("timeout")
             except (ValueError, OSError, httpx.HTTPError):
@@ -710,14 +759,7 @@ class Action:
                 and comparison
                 and comparison.state == "running"
             ):
-                comparison = BenchmarkReport.model_validate(
-                    {
-                        **comparison.model_dump(),
-                        "state": "cancelled",
-                        "recommendation": None,
-                        "reason": "stopped",
-                    }
-                )
+                comparison = _cancel_comparison(comparison, "stopped")
             else:
                 raise Refused()
             cancelled = ReviewEntry.model_validate(

@@ -5,7 +5,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import func, insert, select
+from sqlalchemy import Update, event, func, insert, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from kora.api.application import create_application
 from kora.api.benchmark_provider import (
@@ -16,7 +17,7 @@ from kora.api.benchmark_provider import (
 )
 from kora.api.exchange import ApiExchange
 from kora.api.graph_deployment_worker import DeploymentPreparer
-from kora.api.run_result_route import RunResultRoute
+from kora.api.run_result_route import RunResultRoute, RunResultUnavailable
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
@@ -29,6 +30,7 @@ from kora.db.tables import (
     notification_delivery,
     run,
     run_inputs,
+    run_review,
     trigger_binding,
     wait,
 )
@@ -88,7 +90,7 @@ class Harness:
     calls: list[Inference] = field(default_factory=list[Inference])
     blocked: asyncio.Event | None = None
     started: asyncio.Event = field(default_factory=asyncio.Event)
-    fail: bool = False
+    failure: type[OSError | RunResultUnavailable] | None = None
 
     async def infer(self, request: Inference) -> InferenceReply:
         self.calls.append(request)
@@ -96,8 +98,8 @@ class Harness:
             self.started.set()
             if self.blocked:
                 await self.blocked.wait()
-            if self.fail:
-                raise OSError()
+            if self.failure:
+                raise self.failure()
         correct = (request.profile.name == "first") == (request.data["job"] == "one")
         return InferenceReply(
             request_digest=request.digest,
@@ -273,6 +275,285 @@ async def send(
     return await client.post(
         path, json={"key": key, "operation": operation}, headers=HEADERS
     )
+
+
+async def recorded_operation(
+    client: httpx.AsyncClient, path: str, saved: Saved, *, parallel: int = 1
+) -> JsonObject:
+    identity = saved.request.cases[0].baseline_run_id
+    (case,) = await examples(client, (identity,), labels=("get_upstream_log",))
+    matrix = recorded_matrix(saved, case)
+    matrix["limits"] = {"max_parallel": parallel}
+    preview = await send(client, path, "plan", matrix)
+    assert preview.status_code == 200, preview.text
+    return {
+        **matrix,
+        "action": "matrix_run",
+        "plan_digest": preview.json()["entry"]["matrix"]["plan_digest"],
+        "accept_unknown_or_over": True,
+    }
+
+
+async def paired_operation(
+    client: httpx.AsyncClient, path: str, saved: Saved
+) -> JsonObject:
+    pairs = saved.request.cases
+    cases = await examples(
+        client,
+        tuple(pair.baseline_run_id for pair in pairs),
+        labels=("get_upstream_log",) * len(pairs),
+    )
+    plan: JsonObject = {
+        "action": "preview",
+        "cases": [
+            {
+                "example": case.model_dump(mode="json"),
+                "candidate_run_id": pair.candidate_run_id,
+            }
+            for case, pair in zip(cases, pairs, strict=True)
+        ],
+    }
+    preview = await send(client, path, "plan", plan)
+    assert preview.status_code == 200, preview.text
+    return {
+        **plan,
+        "action": "benchmark",
+        "plan_digest": preview.json()["entry"]["comparison"]["plan_digest"],
+        "accept_unknown_or_over": True,
+    }
+
+
+@dataclass
+class UnavailableRecording:
+    saved: Saved
+    run_id: str
+    blocked: asyncio.Event | None = None
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    tasks: list[asyncio.Task[object]] = field(
+        default_factory=list[asyncio.Task[object]]
+    )
+
+    async def read(self, namespace: str, identity: str) -> RunResult | None:
+        task = asyncio.current_task()
+        assert task is not None
+        self.tasks.append(task)
+        result = await self.saved.read(namespace, identity)
+        if "run_" + identity == self.run_id:
+            self.started.set()
+            if self.blocked:
+                await self.blocked.wait()
+            raise RunResultUnavailable()
+        return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("parallel", "unavailable", "outcomes"),
+    [
+        pytest.param(1, 0, ["incomplete", "incomplete"], id="first"),
+        pytest.param(1, 1, ["pass", "incomplete"], id="partial"),
+        pytest.param(2, 0, ["incomplete", "fail"], id="parallel-first"),
+        pytest.param(2, 1, ["pass", "incomplete"], id="parallel-second"),
+    ],
+)
+async def test_unavailable_recording_closes_matrix_and_replays_checkpoint(
+    database: Database,
+    api_capture: Capture,
+    parallel: int,
+    unavailable: int,
+    outcomes: list[str],
+) -> None:
+    saved = await recorded(database)
+    pair = saved.request.cases[0]
+    path = PATH.format(run=pair.baseline_run_id)
+    recordings = [pair.baseline_run_id, pair.candidate_run_id]
+    completed = len(outcomes) - outcomes.count("incomplete")
+    reader = UnavailableRecording(saved, recordings[unavailable])
+    async with client_for(saved.app(api_capture, reader=reader.read)) as client:
+        operation = await recorded_operation(client, path, saved, parallel=parallel)
+
+        response = await send(client, path, "job", operation)
+        history = await client.get(path, headers=HEADERS)
+    async with client_for(saved.app(api_capture)) as reopened:
+        replay = await send(reopened, path, "job", operation)
+        changed = await send(reopened, path, "job", {**operation, "soft_usd": "1"})
+
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "API011"
+    assert saved.reads == recordings[: completed + 1]
+    assert all(task.done() for task in reader.tasks)
+    assert history.status_code == replay.status_code == 200
+    assert history.json()["entries"] == [replay.json()["entry"]]
+    assert changed.status_code == 409
+    assert changed.json()["error"]["code"] == "API004"
+    report = replay.json()["entry"]["matrix"]
+    assert report["state"] == "failed"
+    assert report["completed"] == completed
+    assert [row["outcome"] for row in report["rows"]] == outcomes
+    assert report["scores"][0]["passed"] == outcomes.count("pass")
+
+
+@pytest.mark.asyncio
+async def test_unavailable_recording_closes_paired_comparison(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database, 2)
+    first, second = saved.request.cases
+    path = PATH.format(run=first.baseline_run_id)
+    reader = UnavailableRecording(saved, second.baseline_run_id)
+    async with client_for(saved.app(api_capture, reader=reader.read)) as client:
+        operation = await paired_operation(client, path, saved)
+
+        response = await send(client, path, "job", operation)
+        replay = await send(client, path, "job", operation)
+
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "API011"
+    assert saved.reads == [
+        first.baseline_run_id,
+        first.candidate_run_id,
+        second.baseline_run_id,
+    ]
+    report = replay.json()["entry"]["comparison"]
+    assert report["state"] == "cancelled"
+    assert report["reason"] == "result_unavailable"
+    assert report["recommendation"] is None
+    assert [row["change"] for row in report["cases"]] == ["regressed", "unpaired"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["matrix", "comparison"])
+async def test_stop_on_another_instance_wins_over_unavailable_recording(
+    database: Database, api_capture: Capture, kind: str
+) -> None:
+    saved = await recorded(database)
+    pair = saved.request.cases[0]
+    path = PATH.format(run=pair.baseline_run_id)
+    release = asyncio.Event()
+    reader = UnavailableRecording(saved, pair.candidate_run_id, blocked=release)
+    async with (
+        client_for(saved.app(api_capture, reader=reader.read)) as client,
+        client_for(saved.app(api_capture)) as other,
+    ):
+        operation = (
+            await recorded_operation(client, path, saved)
+            if kind == "matrix"
+            else await paired_operation(client, path, saved)
+        )
+
+        pending = asyncio.create_task(send(client, path, "job", operation))
+        try:
+            await asyncio.wait_for(reader.started.wait(), 3)
+            stopped = await send(
+                other, path, "stop", {"action": "stop", "benchmark_key": "job"}
+            )
+        finally:
+            release.set()
+        response = await pending
+        replay = await send(other, path, "job", operation)
+
+    assert stopped.status_code == 200, stopped.text
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "API011"
+    assert saved.reads == [pair.baseline_run_id, pair.candidate_run_id]
+    report = replay.json()["entry"][kind]
+    assert report == stopped.json()["entry"][kind]
+    assert report["state"] == "cancelled"
+    if kind == "matrix":
+        assert report["completed"] == 1
+    else:
+        assert report["reason"] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_failed_checkpoint_write_preserves_unavailable_error(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    reader = UnavailableRecording(saved, identity)
+    engine = database.writer_engine.sync_engine
+    writes = 0
+
+    def reject(connection: object, statement: object, *args: object) -> None:
+        nonlocal writes
+        if isinstance(statement, Update) and statement.table is run_review:
+            writes += 1
+            raise SQLAlchemyError("checkpoint write refused")
+
+    async with client_for(saved.app(api_capture, reader=reader.read)) as client:
+        operation = await recorded_operation(client, path, saved)
+        event.listen(engine, "after_execute", reject)
+
+        try:
+            response = await send(client, path, "job", operation)
+        finally:
+            event.remove(engine, "after_execute", reject)
+        stopped = await send(
+            client, path, "stop", {"action": "stop", "benchmark_key": "job"}
+        )
+
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "API011"
+    assert saved.reads == [identity]
+    assert writes == 1
+    assert stopped.status_code == 200, stopped.text
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_unavailable_matrix_cli_and_mcp_errors(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    reader = UnavailableRecording(saved, identity)
+    command = ["eval", "review", identity, "--namespace", "default"]
+    async with (
+        running_app(saved.app(api_capture, reader=reader.read)) as origin,
+        httpx.AsyncClient(base_url=origin, trust_env=False) as client,
+    ):
+        operation = await recorded_operation(client, path, saved)
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+
+        try:
+            cli = await kora(
+                [*command, "--action", "--json"],
+                {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
+                stdin=canonical_bytes({"key": "cli", "operation": operation}),
+            )
+            mcp = await session.request(
+                "tools/call",
+                {
+                    "name": "kora_run_review",
+                    "arguments": {
+                        "namespace": "default",
+                        "run_id": identity,
+                        "command": {"key": "mcp", "operation": operation},
+                    },
+                },
+            )
+        finally:
+            code, stderr = await session.close()
+        history = await client.get(path, headers=HEADERS)
+
+    assert code == 0, stderr
+    assert cli.code == 1
+    assert child(mcp, "result")["isError"] is True
+    assert (
+        json.loads(cli.stdout)["error"]["code"]
+        == child(mcp, "result", "structuredContent", "error")["code"]
+        == "API011"
+    )
+    assert saved.reads == [identity, identity]
+    assert {e["key"]: e["matrix"]["state"] for e in history.json()["entries"]} == {
+        "cli": "failed",
+        "mcp": "failed",
+    }
 
 
 @pytest.mark.asyncio
@@ -512,12 +793,19 @@ async def test_preflight_and_mode_refusals(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stop", [True, False])
+@pytest.mark.parametrize(
+    ("failure", "status"), [(None, 409), (OSError, 200), (RunResultUnavailable, 503)]
+)
 async def test_partial_results_do_not_restart_or_publish(
-    database: Database, api_capture: Capture, preparer: DeploymentPreparer, stop: bool
+    database: Database,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    failure: type[OSError | RunResultUnavailable] | None,
+    status: int,
 ) -> None:
     ids = await deploy(database, api_capture, preparer)
-    provider = Harness(blocked=asyncio.Event() if stop else None, fail=not stop)
+    stop = failure is None
+    provider = Harness(blocked=asyncio.Event() if stop else None, failure=failure)
     path = PATH.format(run=ids[0])
     async with client_for(live_app(database, api_capture, provider)) as client:
         request = live(await examples(client, ids), provider)
@@ -560,7 +848,9 @@ async def test_partial_results_do_not_restart_or_publish(
         ]
 
     assert effects == [0] * 6
-    assert initial.status_code == (409 if stop else 200)
+    assert initial.status_code == status
+    if failure is RunResultUnavailable:
+        assert initial.json()["error"]["code"] == "API011"
     assert report["state"] == ("cancelled" if stop else "failed")
     assert report["completed"] == 2
     assert all(
