@@ -167,11 +167,13 @@ export async function liveRunChecks() {
   })
 
   await journey('disabled', async (page, diagnostics) => {
-    const path = origin + root + 'runs/' + saved.run_id + '/events'
+    const runPath = origin + root + 'runs/' + saved.run_id
+    const path = runPath + '/events'
+    const listed = () => page.waitForEvent('requestfinished', request => request.url() === runPath + '/patches')
     const latest = events(saved.run_id, false)
     await page.route(path + '?limit=20', route => route.fulfill({ json: { ...latest, next_cursor: 'older' } }))
     await page.route(path + '?limit=20&cursor=older', route => route.abort('connectionfailed'))
-    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    await Promise.all([listed(), page.goto(origin + '/console/runs/default/' + saved.run_id)])
 
     await page.getByRole('button', { name: 'Earlier events' }).press('Enter')
     await page.getByRole('button', { name: 'Retry page' }).waitFor()
@@ -180,8 +182,8 @@ export async function liveRunChecks() {
       'CLT001 Connection interrupted while loading events. Choose Retry page to check again.')
     const reload = page.getByRole('button', { name: 'Reload latest' })
     await page.route(path + '?limit=20', route => route.fulfill({ json: events(saved.run_id, true) }))
-    await page.route(origin + root + 'runs/' + saved.run_id + '/result', route => route.fulfill({ json: saved }))
-    await reload.press('Enter')
+    await page.route(runPath + '/result', route => route.fulfill({ json: saved }))
+    await Promise.all([listed(), reload.press('Enter')])
     await page.getByRole('table', { name: 'Feedback report' }).waitFor()
     await page.route(path + '?limit=20', route => route.abort('connectionfailed'))
 

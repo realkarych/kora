@@ -347,6 +347,8 @@ The [completion tests](../tests/team_authorization/test_patch_wire.py) use a sin
 
 Compare the patch with the file next to the worker's real Git worktree. Check both storage choices, an empty file, the 8 MiB boundary, an earlier successful step on a failed run, mismatched attempt and commit, and refusal before artifact staging. Compare several pages through HTTPS, SDK and CLI and the same last page through operating MCP. Check no overwrite, file mode, response integrity, revocation during a read, and expiry before and after cleanup. The [browser tests](../web/tests/browser/run-patches-api.test.ts) and [run inspection](../web/tests/browser/run-inspection.ts) cover explicit download, cancellation and session changes. No external provider or repository is required.
 
+In the [history error check](../web/tests/browser/live-run.ts), finish each patch listing before requesting the earlier or latest events. The [cancellation check](../web/tests/browser/run-patches.ts) holds the listing open during each action. Verify that the browser cancels that request, reports the separate connection failure for events and shows no stale patch controls.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.

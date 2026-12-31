@@ -251,6 +251,43 @@ async function checkAttempt() {
   })
 }
 
+async function checkHistoryCancellation() {
+  for (const action of ['Earlier events', 'Reload latest']) {
+    await journey('disabled', async (page, diagnostics) => {
+      const earlier = action === 'Earlier events'
+      const latest = path + '/events?limit=20'
+      const target = earlier ? latest + '&cursor=older' : latest
+      const first = earlier ? { ...events(run, false), next_cursor: 'older' } : history
+      const release = new AbortController()
+      await page.route(latest, route => route.fulfill({ json: first }), { times: 1 })
+      await page.route(path + '/result', route => route.fulfill({ json: saved }))
+      await page.route(endpoint, async route => {
+        if (!release.signal.aborted) await once(release.signal, 'abort')
+        await route.fulfill({ json: envelope })
+      })
+      const [listing] = await Promise.all([page.waitForRequest(endpoint), page.goto(url)])
+      if (!earlier) await page.getByRole('table', { name: 'Feedback report' }).waitFor()
+      await page.route(target, route => route.abort('connectionfailed'))
+
+      try {
+        const [cancelled, failed] = await Promise.all([
+          page.waitForEvent('requestfailed', request => request === listing),
+          page.waitForEvent('requestfailed', request => request.url() === target),
+          page.getByRole('button', { name: action }).press('Enter'),
+        ])
+        await page.getByRole('button', { name: 'Retry page' }).waitFor()
+
+        assert.equal(cancelled.failure()?.errorText, 'net::ERR_ABORTED')
+        assert.equal(failed.failure()?.errorText, 'net::ERR_CONNECTION_FAILED')
+      } finally {
+        release.abort()
+      }
+      assert.equal(await page.locator('.run-patches').count(), 0)
+      assert.deepEqual(diagnostics.events.map(item => item.kind).sort(), ['console', 'requestfailed', 'requestfailed'])
+    })
+  }
+}
+
 async function checkCancellation() {
   await journey('disabled', async (page, diagnostics) => {
     const release = new AbortController()
@@ -385,6 +422,7 @@ export async function checkRunPatches(output: string) {
   await checkDownload(output)
   await checkAttempt()
   await checkAccess()
+  await checkHistoryCancellation()
   await checkCancellation()
   await checkUpdates()
 }
