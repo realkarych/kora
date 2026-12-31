@@ -5,6 +5,11 @@ export type ClientOptions = {
 };
 
 /**
+ * AdmissionWaitReason
+ */
+export type AdmissionWaitReason = 'concurrency_limit' | 'execution_recovery';
+
+/**
  * ApiError
  */
 export type ApiError = {
@@ -369,8 +374,10 @@ export type RunEvent = {
     node_path?: string | null;
     /**
      * Reason
+     *
+     * On node.waiting, concurrency_limit or execution_recovery records why the wait started. The cause may have changed since then. A missing or null reason leaves the cause unknown.
      */
-    reason?: ErrorClass | ExecutionFailureReason | null;
+    reason?: ErrorClass | ExecutionFailureReason | AdmissionWaitReason | null;
     /**
      * Run Id
      */

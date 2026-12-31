@@ -115,6 +115,50 @@ async def test_cli_and_mcp_refuse_a_foreign_run_in_an_event_page() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("node.failed", "concurrency_limit"),
+        ("run.failed", "execution_recovery"),
+        ("node.waiting", "timeout"),
+        ("node.waiting", "private-wait-details"),
+    ],
+)
+async def test_cli_and_mcp_reject_reasons_outside_the_event_contract(
+    kind: str, reason: str
+) -> None:
+    run = "run_" + "1" * 26
+    at = "2026-12-18T09:00:00.000000Z"
+    page: JsonObject = {
+        "graph": "pipeline",
+        "graph_version_id": "gv_" + "2" * 26,
+        "graph_version_number": 1,
+        "items": [
+            {
+                "id": "event_" + "3" * 26,
+                "kind": kind,
+                "at": at,
+                "actor": {"kind": "system", "component": "scheduler"},
+                "run_id": run,
+                "node_instance_id": "node_" + "4" * 26,
+                "attempt_id": None,
+                "reason": reason,
+            }
+        ],
+        "next_cursor": None,
+        "observed_at": at,
+    }
+
+    await assert_invalid_read(
+        page,
+        ["events", run, "--json"],
+        "kora_runs",
+        {"mode": "events", "namespace": "default", "run_id": run},
+        private=reason,
+    )
+
+
+@pytest.mark.asyncio
 async def test_clients_refuse_another_versions_schema() -> None:
     version = "gv_" + "1" * 26
     other = "gv_" + "2" * 26

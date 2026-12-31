@@ -1,3 +1,4 @@
+from enum import StrEnum
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictInt, StrictStr, model_validator
@@ -42,6 +43,11 @@ EventNodePath = Annotated[
 ]
 
 
+class AdmissionWaitReason(StrEnum):
+    CONCURRENCY_LIMIT = "concurrency_limit"
+    EXECUTION_RECOVERY = "execution_recovery"
+
+
 class RunEvent(WireRecord):
     id: EventIdentity
     kind: Annotated[StrictStr, Field(min_length=1, max_length=255)]
@@ -52,12 +58,37 @@ class RunEvent(WireRecord):
     attempt_id: AttemptIdentity | None
     node_path: EventNodePath | None = None
     selected_targets: EventTargets | None = None
-    reason: EventReason | None = None
+    reason: EventReason | AdmissionWaitReason | None = Field(
+        default=None,
+        description=(
+            "On node.waiting, concurrency_limit or execution_recovery records "
+            "why the wait started. The cause may have changed since then. "
+            "A missing or null reason leaves the cause unknown."
+        ),
+    )
+
+    @property
+    def can_report_wait_reason(self) -> bool:
+        return (
+            self.kind == "node.waiting"
+            and self.node_instance_id is not None
+            and self.attempt_id is None
+            and isinstance(self.actor, SystemEventActor)
+        )
+
+    @property
+    def failure_reason(self) -> EventReason | None:
+        return None if isinstance(self.reason, AdmissionWaitReason) else self.reason
 
     @model_validator(mode="after")
-    def check_selection(self) -> Self:
+    def check_details(self) -> Self:
         if self.selected_targets is not None and self.kind != "branch.selected":
             raise ValueError("Only branch selections have targets.")
+        if isinstance(self.reason, AdmissionWaitReason):
+            if not self.can_report_wait_reason:
+                raise ValueError("Only scheduler node waits have admission reasons.")
+        elif self.kind == "node.waiting" and self.reason is not None:
+            raise ValueError("A node wait cannot have a failure reason.")
         return self
 
 

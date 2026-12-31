@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { topologyEnabled } from './useTopology'
 import { restoreFocus } from './runNavigation'
-import { eventReason, settled, settlement } from './runStates'
-import type { RunEvent } from './api/generated/run-events'
+import { eventReason, settled, settlement, waitReason } from './runStates'
+import type { AdmissionWaitReason, RunEvent } from './api/generated/run-events'
 import { subgraphStop } from './api/runEvents'
 
 const stopMessages = {
@@ -62,8 +62,13 @@ export function EventKind({ event }: { event: RunEvent }) {
   return <bdi>{displayText(event.kind)}</bdi>
 }
 
+export function RecordedWait({ reason }: { reason: AdmissionWaitReason }) {
+  return <span className="event-reason">Recorded when the wait started · <code>{reason}</code></span>
+}
+
 export function EventDetails({ event }: { event: RunEvent }) {
   const reason = eventReason(event)
+  const wait = waitReason(event)
   const stop = subgraphStop(event)
   return <>
     {event.node_path && <code className="step-path">{event.node_path}</code>}
@@ -78,7 +83,7 @@ export function EventDetails({ event }: { event: RunEvent }) {
     {reason === 'artifact_invalid' && event.node_path === 'quote_source' && <span className="event-reason">
       Kora could not verify the source or answer. Check the saved input and quote before trying again.
     </span>}
-    {reason && <span className="event-reason">Reason <code>{reason}</code></span>}
+    {wait ? <RecordedWait reason={wait} /> : reason && <span className="event-reason">Reason <code>{reason}</code></span>}
   </>
 }
 

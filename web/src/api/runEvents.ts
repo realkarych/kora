@@ -1,5 +1,5 @@
 import { listRunEvents } from './generated/run-events'
-import type { ApiError, ListRunEventsResponse, RunEvent } from './generated/run-events'
+import type { AdmissionWaitReason, ApiError, ListRunEventsResponse, RunEvent } from './generated/run-events'
 import { detachRunEventsBody, RunEventsFailure } from './runEventsBody'
 
 const deadlineMs = 15_000
@@ -14,13 +14,13 @@ const serverCodePattern = /^(?:API|IR|DSL|RT|POL)[0-9]{3}$/u
 const pageKeys = ['graph', 'graph_version_id', 'graph_version_number', 'items', 'observed_at', 'next_cursor'] satisfies (keyof ListRunEventsResponse)[]
 const rowKeys = ['id', 'kind', 'at', 'actor', 'run_id', 'node_instance_id', 'attempt_id'] satisfies (keyof RunEvent)[]
 const detailKeys = ['node_path', 'selected_targets', 'reason'] satisfies (keyof RunEvent)[]
-const reasons = new Set<string>([
+const failureReasons = new Set<string>([
   'harness_error', 'command_failed', 'timeout', 'events_exhausted', 'budget_exhausted', 'artifact_invalid',
   'attempt_failed', 'approval_rejected', 'approval_expired', 'candidate_moved', 'wait_expired', 'stalled',
   'provider_limited', 'protected_path_modified', 'secret_leak', 'integrity_error', 'infrastructure',
   'cel_bound_exceeded', 'cancelled', 'config_error', 'worker_shutdown', 'nonzero_exit', 'invalid_topic', 'unknown_message_id',
   'duplicate_message_id', 'missing_message_id', 'unknown_candidate_id', 'duplicate_candidate_id', 'manual_source_verification',
-] satisfies NonNullable<RunEvent['reason']>[])
+] satisfies Exclude<NonNullable<RunEvent['reason']>, AdmissionWaitReason>[])
 const systemActorKeys = ['kind', 'component']
 const tokenActorKeys = ['kind', 'owner', 'token_id']
 
@@ -162,16 +162,24 @@ export function subgraphStop(event: RunEvent) {
   if (kind === 'subgraph.exhausted' || kind === 'subgraph.retry_denied' || kind === 'subgraph.sibling_failed') return kind
 }
 
+export function isAdmissionWaitReason(reason: unknown): reason is AdmissionWaitReason {
+  return reason === 'concurrency_limit' || reason === 'execution_recovery'
+}
+
 function eventRow(value: unknown, run: string): value is RunEvent {
   if (!isRecord(value) || !hasExactKeys(value, [...rowKeys, ...detailKeys.filter(key => Object.hasOwn(value, key))])) return false
   const { id, kind, at, actor, run_id, node_instance_id, attempt_id, node_path, selected_targets, reason } = value
-  if (node_path != null && !nodePath(node_path)) return false
-  if (reason != null && (typeof reason !== 'string' || !reasons.has(reason))) return false
+  if (!eventActor(actor) || (node_path != null && !nodePath(node_path))) return false
+  if (reason != null) {
+    if (kind === 'node.waiting') {
+      if (!isAdmissionWaitReason(reason) || node_instance_id === null || attempt_id !== null || actor.kind !== 'system') return false
+    } else if (typeof reason !== 'string' || !failureReasons.has(reason)) return false
+  }
   if (selected_targets != null && (kind !== 'branch.selected' || !Array.isArray(selected_targets)
     || selected_targets.length > 64 || !selected_targets.every((target: unknown) => target === '$fail_attempt'
       || (typeof target === 'string' && exactMatch(namespacePattern, target))))) return false
   return prefixedId(id, 'event_') && run_id === run && boundedText(kind, 255) && !kind.includes('\0')
-    && instant(at) && eventActor(actor)
+    && instant(at)
     && (node_instance_id === null || prefixedId(node_instance_id, 'node_'))
     && (attempt_id === null || prefixedId(attempt_id, 'att_'))
 }

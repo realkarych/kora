@@ -39,7 +39,7 @@ from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
 from kora.api.run_event_route import RunEventRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database, DatabaseSettings
-from kora.db.tables import api_token
+from kora.db.tables import api_token, event
 from kora.db.tokens import REVOKED
 from kora.ir.json import parse_json_object
 from kora.models.console import LOGIN_LINK_PATH, LoginSelection, SessionSelection
@@ -787,6 +787,39 @@ def test_console_event_page_budget_starts_after_current_authority(
 
     with asyncio.Runner(loop_factory=lambda: loop) as runner:
         runner.run(exercise())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["concurrency_limit", "execution_recovery"])
+async def test_console_and_bearer_event_pages_preserve_only_the_wait_code(
+    console: ConsoleExercise, database: Database, reason: str
+) -> None:
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(event)
+            .where(event.c.run_id == console.selection.run_id.removeprefix("run_"))
+            .values(
+                kind="node.waiting",
+                attempt_id=None,
+                payload={
+                    "reason": reason,
+                    "blockers": {"ids": [console.alternate_run]},
+                    "limit": 839271,
+                },
+            )
+        )
+    await console.redeem(await console.issue())
+
+    bearer = await console.client.get(console.canonical_path, headers=AUTHORIZATION)
+    browser = await console.client.get(
+        "/console" + console.canonical_path, headers=SAME_ORIGIN
+    )
+
+    assert bearer.status_code == browser.status_code == 200
+    assert browser.json() == bearer.json()
+    assert [row["reason"] for row in browser.json()["items"]] == [None, reason]
+    assert console.alternate_run not in browser.text
+    assert "839271" not in browser.text
 
 
 @pytest.mark.asyncio

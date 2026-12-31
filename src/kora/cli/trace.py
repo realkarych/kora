@@ -50,8 +50,8 @@ class RunContext:
             lines.append(
                 f"Node {self.failure.node_path or '?'} failed without an attempt."
             )
-            if self.failure.reason is not None:
-                lines.append(failure_message(self.failure.reason))
+            if self.failure.failure_reason is not None:
+                lines.append(failure_message(self.failure.failure_reason))
         return lines
 
 
@@ -102,7 +102,7 @@ async def _discover(
                 "reason": "no_attempt",
                 "run_id": target.run_id,
                 "node_path": context.failure.node_path,
-                "failure_reason": context.failure.reason,
+                "failure_reason": context.failure.failure_reason,
             },
         )
     invalid_argument(

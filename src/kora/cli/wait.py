@@ -145,11 +145,11 @@ def _same_node(first: RunEvent, second: RunEvent) -> bool:
 
 
 def _node_reason(node: RunEvent, attempts: tuple[RunEvent, ...]) -> EventReason | None:
-    if node.reason is not None:
-        return node.reason
+    if node.failure_reason is not None:
+        return node.failure_reason
     for attempt in attempts:
-        if attempt.reason is not None and _same_node(node, attempt):
-            return attempt.reason
+        if attempt.failure_reason is not None and _same_node(node, attempt):
+            return attempt.failure_reason
     return None
 
 
@@ -170,7 +170,7 @@ def _recovered_attempt(attempt: RunEvent, events: tuple[RunEvent, ...]) -> bool:
 def _report_terminal(
     terminal: RunEvent, events: tuple[RunEvent, ...], reported: EventReason | None
 ) -> None:
-    reason = reported or terminal.reason
+    reason = reported or terminal.failure_reason
     node_kind, attempt_kind = (
         ("node.failed", "attempt.failed")
         if terminal.kind == "run.failed"
@@ -215,23 +215,24 @@ def _report_terminal(
         for event in attempt_events:
             if _recovered_attempt(event, events):
                 continue
+            event_reason = event.failure_reason
             if reason is not None:
-                if event.reason == reason:
+                if event_reason == reason:
                     chosen = event
-                    chosen_reason = event.reason
+                    chosen_reason = event_reason
                     break
-                if event.reason is None and fallback is None:
+                if event_reason is None and fallback is None:
                     fallback = event
             else:
-                if event.reason is not None:
+                if event_reason is not None:
                     chosen = event
-                    chosen_reason = event.reason
+                    chosen_reason = event_reason
                     break
                 if fallback is None:
                     fallback = event
         if chosen is None and fallback is not None:
             chosen = fallback
-            chosen_reason = fallback.reason
+            chosen_reason = fallback.failure_reason
     if reason is None:
         reason = chosen_reason
     path = terminal.node_path or (chosen.node_path if chosen else None)

@@ -2480,6 +2480,7 @@ async function navigationJourney(): Promise<void> {
       const waiting = otherRows.find(item => item.kind === 'node.waiting')
       const queued = canonicalRows.find(item => item.kind === 'node.queued')
       assert(waiting && queued && waiting.attempt_id === null)
+      assert.equal(waiting.reason, 'concurrency_limit')
       const other = string(waiting.run_id)
       assert(other !== run && waiting.node_instance_id !== queued.node_instance_id)
       await page.evaluate(async () => { await document.fonts.ready })
@@ -2527,7 +2528,10 @@ async function navigationJourney(): Promise<void> {
         stage('forward-to-wait')
         await navigationRead(page, () => page.evaluate(() => { history.forward() }), other, otherRows)
         assert.equal(await panel.locator('.inspected-id').textContent(), waiting.node_instance_id)
-        assert.deepEqual(await panel.locator('li:has(.source-marker) code').allTextContents(), eventCodes(waiting))
+        const selected = panel.locator('li:has(.source-marker)')
+        assert.deepEqual(await selected.locator('code').allTextContents(),
+          [string(waiting.node_path), 'concurrency_limit', string(waiting.id)])
+        assert.equal(await selected.locator('.event-reason').innerText(), 'Recorded when the wait started · concurrency_limit')
         assert.equal(await page.evaluate(() => scrollY), offset)
       })
       let back = true

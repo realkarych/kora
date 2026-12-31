@@ -4,13 +4,13 @@ import type { GraphDefinition } from './api/graphTopology'
 import { readAuthMode } from './api/currentSession'
 import type { RunEvent } from './api/generated/run-events'
 import GraphCanvas, { NodeKind, NodeStatus, type Overlay } from './GraphCanvas'
-import { HistoryTime } from './EventInspector'
+import { HistoryTime, RecordedWait } from './EventInspector'
 import { CopyId } from './RunIdentity'
 import Icon from './Icon'
 import { edgeKey, graphLayout, type Edge, type Layout, type Position } from './graphLayout'
 import { bodyChoices, kinds, stepEvidence } from './stepEvidence'
 import { inView, restoreFocus, type GraphPosition, type Viewport } from './runNavigation'
-import { failureReason } from './runStates'
+import { failureReason, waitReason } from './runStates'
 import './runGraph.css'
 
 type Props = {
@@ -76,10 +76,11 @@ function Overview({ list, item, layout, evidence, choose, historical, finished, 
   const decided = choice?.selected_targets?.includes(node.id)
   const others = incoming.filter(edge => edge !== route)
   const reason = latest && failureReason(latest, data.events)
+  const wait = waitReason(latest)
   const [authMode] = useState(readAuthMode)
   const unexplainedWait = !historical && !finished && !data?.review
     && (node.kind === 'agent' || node.kind === 'command') && latest?.kind === 'node.waiting'
-    && latest.attempt_id === null && !reason
+    && latest.attempt_id === null && !wait
   const waitEvent = unexplainedWait && data?.events.find(event => event.id > latest.id && event.kind.startsWith('wait.'))
   const [readable, setReadable] = useState(true)
   useLayoutEffect(() => {
@@ -129,6 +130,11 @@ function Overview({ list, item, layout, evidence, choose, historical, finished, 
     </div>
     <div className="step-outcome">
       {!readable && <NodeStatus data={data} />}
+      {wait && <>
+        <RecordedWait reason={wait} />
+        <p>{wait === 'concurrency_limit' ? 'A concurrency limit was reached.' : 'An earlier attempt required recovery.'}
+          {' '}Check newer events for progress.</p>
+      </>}
       {reason && reason !== 'artifact_invalid' && <code>{reason}</code>}
       {waitEvent && waitEvent.kind === 'wait.opened' && <p>This step opened an event wait. Check Events for a signal or timeout.</p>}
       {unexplainedWait && !waitEvent && authMode === 'local' && <p>Personal runs one attempt at a time across runs. Another step may be using the worker.

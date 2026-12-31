@@ -767,6 +767,30 @@ async function checkLongJoin(output: string) {
 }
 
 export async function runTopologyChecks(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const details = page.locator('.step-overview')
+    const entries = page.getByRole('list', { name: 'Run events' })
+    const root = { nodes: [{ id: 'assemble', kind: 'command', body: null }], edges: [] }
+    await page.route(version, route => route.fulfill({ json: { ...topology, root } }))
+    for (const [reason, explanation] of [
+      ['concurrency_limit', 'A concurrency limit was reached.'],
+      ['execution_recovery', 'An earlier attempt required recovery.'],
+    ] as const) {
+      const items = [{ ...row(3, 'node.waiting', 'assemble', 1), reason }, row(1, 'run.started')]
+      const label = 'Recorded when the wait started · ' + reason
+      await page.route(pagePath, route => route.fulfill({ json: { ...history, items } }))
+
+      await page.goto(url)
+      await details.waitFor()
+
+      assert.equal(await entries.locator('.event-reason').innerText(), label)
+      assert.equal(await details.locator('.event-reason').innerText(), label)
+      assert((await details.innerText()).includes(explanation))
+      assert.doesNotMatch(await details.innerText(), /Another step may be using the worker/u)
+      assert.doesNotMatch(await page.locator('#map-assemble').innerText(), /reason unknown|review/u)
+    }
+    diagnostics.check()
+  }, true, true)
   for (const personal of [true, false]) {
     await journey('disabled', async (page, diagnostics) => {
       const items = [{ ...row(3, 'node.waiting', 'assemble', 1), reason: null },

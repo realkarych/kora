@@ -595,6 +595,12 @@ async def test_failed_result_through_operating_clients(
             "artifact_invalid",
         ),
         ("failed", {"reason": CANARY}, None),
+        ("failed", {"reason": "concurrency_limit"}, None),
+        (
+            "failed",
+            {"reason": "execution_recovery", "error_class": "timeout"},
+            "timeout",
+        ),
         ("failed", {"reason": "nonzero_exit", "padding": "x" * 20000}, None),
         ("cancelled", {"reason": CANARY}, "cancelled"),
     ],

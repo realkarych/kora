@@ -199,7 +199,13 @@ def _summary(
             fields.append(f"node={event.node_path}")
         if event.selected_targets is not None:
             fields.append("targets=" + (", ".join(event.selected_targets) or "[]"))
-        if event.reason is not None:
+        if event.kind == "node.waiting":
+            fields.append(
+                f"reason={event.reason} (recorded when the wait started)"
+                if event.reason is not None
+                else "reason=unknown"
+            )
+        elif event.reason is not None:
             fields.append(f"reason={event.reason}")
         lines.append(" ".join(fields))
     if result.response.next_cursor is not None:

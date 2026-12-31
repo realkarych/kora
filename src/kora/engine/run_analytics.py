@@ -49,7 +49,9 @@ class JournalEvent(Protocol):
     node_path: str | None
     attempt_id: str | None
     selected_targets: tuple[str, ...] | None
-    reason: EventReason | None
+
+    @property
+    def failure_reason(self) -> EventReason | None: ...
 
 
 class AttemptLedger(Protocol):
@@ -378,7 +380,7 @@ def _step(
             Attempt(
                 identity,
                 ATTEMPT_END[finish.kind] if finish else None,
-                finish.reason if finish else None,
+                finish.failure_reason if finish else None,
                 queue,
                 _work(active, waits) if active else None,
                 _spend(saved.cost if saved else None),
@@ -394,7 +396,7 @@ def _step(
     return Step(
         path,
         STEP_END[terminal.kind] if terminal else None,
-        terminal.reason if terminal else None,
+        terminal.failure_reason if terminal else None,
         tuple(attempts),
         tuple(waits),
         int(response is not None and response.kind == "approval.responded"),
@@ -505,7 +507,7 @@ def _run(journal: RunJournal) -> Run:
         journal.task_id,
         journal.origin,
         RUN_END[terminal.kind] if terminal else None,
-        terminal.reason if terminal else None,
+        terminal.failure_reason if terminal else None,
         elapsed[1] - elapsed[0] if elapsed else None,
         partial or elapsed is None or any(step.partial for step in steps.values()),
         steps,

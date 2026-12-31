@@ -55,7 +55,13 @@ Read two things from that output.
 
 Copy an `att_` ID from `kora events` into `att_id` and pass `--attempt` to pin a retry or subgraph round. `--view prompt` shows what Kora prepared (the harness may add instructions) and `kora inputs` shows the run parameters. Only `dispatched` confirms the request was sent.
 
-A `node.waiting` event with null `reason` and `attempt_id` leaves the cause unknown. All runs on one Personal service share one execution slot. Several runs can show `running` while one attempt is executing. Read the events again for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
+On `node.waiting`, the optional `reason` tells you what Kora recorded **when the wait started**. The cause may have changed since then. The same codes appear in `kora events`, the Console and operating MCP (`kora_runs` with `mode="events"`).
+
+- `concurrency_limit` means a concurrency limit had been reached. All runs on one Personal service share one execution slot.
+- `execution_recovery` means an earlier attempt in this run required recovery.
+- If `reason` is missing or null, the cause is unknown from this event. Look for `approval.requested` or `wait.opened` on the same step.
+
+Read newer events for the same run. A waiting step can return to `node.ready`. Look for `attempt.claimed` to see when the worker took the attempt. Starting a new run can repeat effects.
 
 For `missing_message_id`, open the failed step. For `Merge`, find the input named by `coverage`. Compare its IDs with the combined IDs from the other inputs. Check the run parameters and any preceding outputs you can access. A dependent step marked `upstream_failed` may have no attempt of its own.
 

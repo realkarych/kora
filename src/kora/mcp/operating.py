@@ -181,6 +181,10 @@ TRIGGER_DESCRIPTION = (
     "API error object. API003 validation failures do not consume the idempotency key."
 )
 RESULT_HINT = 'Read events with kora_runs using mode="events", namespace and run_id.'
+WAIT_HINT = (
+    "On node.waiting, reason was recorded when the wait started and may have "
+    "changed. A missing or null reason leaves the cause unknown."
+)
 TRIGGER_OPTIONS = frozenset(
     {
         "graph_version",
@@ -374,6 +378,7 @@ class OperatingTools:
                         "Graph, target, status and time filters apply only to list. "
                         "With only run_id, call kora_session to discover namespace. "
                         "Events are finite pages. Omit follow and poll for updates. "
+                        f"{WAIT_HINT} "
                         "Check kora_cost for unsettled attempts to verify closure."
                     ),
                     input_schema=runs_schema(),
@@ -1357,6 +1362,11 @@ class OperatingTools:
             return tool_result(cast("JsonObject", error.envelope()), is_error=True)
         self.finished(tool, "ok", "none")
         response = tool_result(result.document)
+        if isinstance(result, ListedRunEvents) and any(
+            item.kind == "node.waiting" and item.reason is not None
+            for item in result.response.items
+        ):
+            response.content.append(types.TextContent(text=WAIT_HINT))
         if isinstance(
             result, RunCancellationPreview
         ) and result.response.run_status in (
