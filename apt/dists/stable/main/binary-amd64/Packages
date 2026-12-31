@@ -1,12 +1,12 @@
 Package: kora
-Version: 0.1.3
+Version: 0.2.0
 Architecture: amd64
 Maintainer: Kora maintainers <realkarych@users.noreply.github.com>
-Installed-Size: 178507
+Installed-Size: 178819
 Depends: libc6 (>= 2.36), libstdc++6
-Filename: pool/main/k/kora/kora_0.1.3_amd64.deb
-Size: 47163356
-SHA256: 91c871bc3a98a40ee3b2608bfbeb715e463ed5c5bbc1cce5f25ab99d09771094
+Filename: pool/main/k/kora/kora_0.2.0_amd64.deb
+Size: 47220284
+SHA256: cb5c4dd006e85cc5b02c253d1f03f8743e979198827230b88795081602be6604
 Section: devel
 Priority: optional
 Homepage: https://github.com/realkarych/kora
