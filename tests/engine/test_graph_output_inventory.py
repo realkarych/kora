@@ -144,7 +144,7 @@ def test_claim_inventory_checks_shared_sources_once() -> None:
     assert counts == [1, 1, 2, 2]
 
 
-def test_restoring_mixed_outputs_decodes_shared_sources_once_per_read() -> None:
+def test_restoring_mixed_outputs_reads_source_records_once_per_inventory_read() -> None:
     arguments = inventory_arguments(mixed_document())
     text = complete_inventory(arguments)
     saved = entries(text)
