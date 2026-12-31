@@ -665,10 +665,7 @@ class Action:
                     ):
                         raise Refused()
                     digest = benchmark.comparison.plan_digest
-                    if (
-                        isinstance(operation, GraphDraft)
-                        and digest != prepared.preview.plan_digest
-                    ):
+                    if digest != prepared.preview.plan_digest:
                         prepared = prepared.legacy_approval(operation.soft_usd)
                     if prepared is None or digest != prepared.preview.plan_digest:
                         raise Refused()

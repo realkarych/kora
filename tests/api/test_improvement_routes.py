@@ -2,6 +2,7 @@ import json
 from copy import deepcopy
 from datetime import timedelta
 from hashlib import sha256
+from typing import Literal
 
 import httpx
 import pytest
@@ -280,20 +281,28 @@ async def four_attempt_approval(
     client: httpx.AsyncClient,
     saved: Saved,
     *,
-    pending: bool = False,
+    pending: Literal["benchmark", "graph_draft", "handoff"] = "graph_draft",
     change: str = "none",
-) -> tuple[JsonObject, JsonObject, JsonObject]:
+) -> tuple[JsonObject, JsonObject | None, JsonObject]:
     proposal, benchmark, draft, _ = await commands(client, saved)
     request = Propose.model_validate(proposal["operation"])
     identity = request.cases[0].example.run_id
     path = PATH.format(run=identity)
-    proposed = await client.post(path, json=proposal, headers=HEADERS)
-    assert proposed.status_code == 200, proposed.text
-    previous = child(proposed.json(), "entry")
-    if change == "identity":
-        child(previous, "proposal")["candidate"] = saved.request.baseline_version_id
-    entries = [(proposal, previous, "proposal")]
-    if not pending:
+    entries: list[tuple[JsonObject, JsonObject, str]] = []
+    previous = None
+    if pending == "handoff":
+        operation = child(draft, "operation")
+        operation["action"] = "handoff"
+        del operation["proposal_key"]
+    else:
+        proposed = await client.post(path, json=proposal, headers=HEADERS)
+        assert proposed.status_code == 200, proposed.text
+        entry = child(proposed.json(), "entry")
+        previous = child(entry, "proposal")
+        if change == "identity":
+            previous["candidate"] = saved.request.baseline_version_id
+        entries.append((proposal, entry, "proposal"))
+    if pending != "benchmark":
         verified = await client.post(path, json=benchmark, headers=HEADERS)
         assert verified.status_code == 200, verified.text
         report = child(verified.json(), "entry")
@@ -302,7 +311,7 @@ async def four_attempt_approval(
             child(report, "comparison")["reason"] = "regression"
         entries.append((benchmark, report, "comparison"))
     digest = await four_attempt_digest(saved, request)
-    if pending:
+    if pending == "benchmark":
         child(benchmark, "operation")["plan_digest"] = digest
     async with saved.database.transaction() as writer:
         for command, entry, field in entries:
@@ -323,7 +332,7 @@ async def four_attempt_approval(
                     document=document.model_dump_json(), request_digest=request_digest
                 )
             )
-    return draft, child(previous, "proposal"), benchmark
+    return draft, previous, benchmark
 
 
 async def add_control_attempts(saved: Saved, count: int) -> None:
@@ -345,7 +354,7 @@ async def test_four_attempt_proposal_can_run_its_pending_benchmark(
     path = PATH.format(run=saved.request.cases[0].baseline_run_id)
     async with client_for(saved.app(api_capture)) as client:
         draft, proposal, benchmark = await four_attempt_approval(
-            client, saved, pending=True
+            client, saved, pending="benchmark"
         )
     async with client_for(saved.app(api_capture)) as client:
         digest = deepcopy(benchmark)
@@ -365,6 +374,7 @@ async def test_four_attempt_proposal_can_run_its_pending_benchmark(
         assert response.status_code == 409, response.text
     assert verified.status_code == 200, verified.text
     assert verified.content == replay.content
+    assert proposal is not None
     report = verified.json()["entry"]["comparison"]
     assert report["state"] == "finished"
     assert report["plan_digest"] == proposal["plan_digest"]
@@ -384,7 +394,9 @@ async def test_pending_four_attempt_benchmark_requires_cost_acceptance(
         await writer.execute(update(attempt).values(started_at=START, lease_epoch=1))
     path = PATH.format(run=saved.request.cases[0].baseline_run_id)
     async with client_for(saved.app(api_capture)) as client:
-        draft, _, benchmark = await four_attempt_approval(client, saved, pending=True)
+        draft, _, benchmark = await four_attempt_approval(
+            client, saved, pending="benchmark"
+        )
         unaccepted = deepcopy(benchmark)
         child(unaccepted, "operation")["accept_unknown_or_over"] = False
 
@@ -416,8 +428,9 @@ async def test_four_attempt_benchmark_requires_matching_proposal(
             )
         else:
             _, proposal, benchmark = await four_attempt_approval(
-                client, saved, pending=True, change=change
+                client, saved, pending="benchmark", change=change
             )
+            assert proposal is not None
             if change == "attempts":
                 await add_control_attempts(saved, 4)
             elif change == "rejected":
@@ -446,14 +459,20 @@ async def test_four_attempt_benchmark_requires_matching_proposal(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["graph_draft", "handoff"])
 @pytest.mark.parametrize("change", ["none", "budget", "report", "attempts"])
-async def test_graph_draft_replays_four_attempt_approval(
-    database: Database, api_capture: Capture, change: str
+async def test_replay_finished_four_attempt_benchmark(
+    database: Database,
+    api_capture: Capture,
+    action: Literal["graph_draft", "handoff"],
+    change: str,
 ) -> None:
     saved = await comparison(database)
     path = PATH.format(run=saved.request.cases[0].baseline_run_id)
     async with client_for(saved.app(api_capture)) as client:
-        draft, proposal, _ = await four_attempt_approval(client, saved, change=change)
+        draft, proposal, benchmark = await four_attempt_approval(
+            client, saved, pending=action, change=change
+        )
         if change == "budget":
             child(draft, "operation")["soft_usd"] = "1"
         elif change == "attempts":
@@ -463,7 +482,14 @@ async def test_graph_draft_replays_four_attempt_approval(
 
     if change == "none":
         assert response.status_code == 200, response.text
-        assert response.json()["entry"]["graph_draft"]["proposal"] == proposal
+        entry = response.json()["entry"]
+        assert entry["action"] == action
+        assert entry["benchmark_key"] == benchmark["key"]
+        if action == "handoff":
+            assert entry["graph_draft"] is None
+        else:
+            assert proposal is not None
+            assert entry["graph_draft"]["proposal"] == proposal
     else:
         assert response.status_code == 409, response.text
     assert database.units_in_flight() == 0
