@@ -10,6 +10,7 @@ from kora.engine.deadline_records import duration_us
 from kora.engine.expiry_context import ExpiryContext, bounded_json
 from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.run_promotion_read import (
+    SQLITE_RUN_RECORD_WIDTH,
     ManualPromotionHeader,
     PromotionReadLimits,
     promotion_receipt_match,
@@ -18,6 +19,8 @@ from kora.engine.run_promotion_read import (
 from kora.ir.scalars import Duration
 from kora.protocols.boundary import BoundaryModel
 from kora.protocols.identity_records import Identifier
+
+_SQLITE_ATTEMPT_WIDTH = sqlite_record_width(list(attempt.c))
 
 UNITS: dict[str, int] = {
     "ms": 1000,
@@ -33,7 +36,7 @@ async def admit_attempt_read(context: ExpiryContext, attempt_id: str) -> bool:
         return True
     return (
         await context.connection.scalar(
-            select(sqlite_record_width(list(attempt.c)) <= context.attempt_bytes).where(
+            select(_SQLITE_ATTEMPT_WIDTH <= context.attempt_bytes).where(
                 attempt.c.id == attempt_id
             )
         )
@@ -101,7 +104,7 @@ async def read_expiry_run_source(
     )
     if connection.dialect.name == SQLITE:
         admission = admission.where(func.typeof(fields.receipt_id) == "text")
-        fits = sqlite_record_width(list(run.c)) <= limits.parent_bytes
+        fits = SQLITE_RUN_RECORD_WIDTH <= limits.parent_bytes
         matches = case((fits, matches), else_=False)
     admitted = admission.cte().prefix_with("MATERIALIZED")
     statement = (

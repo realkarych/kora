@@ -68,6 +68,10 @@ def sqlite_record_width(columns: list[ColumnElement[object]]) -> ColumnElement[i
     )
 
 
+SQLITE_RUN_RECORD_WIDTH = sqlite_record_width(list(run.c))
+_SQLITE_RECEIPT_RECORD_WIDTH = sqlite_record_width(list(inbound_event.c))
+
+
 def _admitted_promotion(
     run_id: str, limits: PromotionReadLimits
 ) -> ColumnElement[bool]:
@@ -186,7 +190,7 @@ async def read_promotion_status(
 ) -> str | None:
     if connection.dialect.name == SQLITE:
         fits = await connection.scalar(
-            select(sqlite_record_width(list(run.c)) <= limits.parent_bytes).where(
+            select(SQLITE_RUN_RECORD_WIDTH <= limits.parent_bytes).where(
                 run.c.id == run_id
             )
         )
@@ -300,9 +304,9 @@ async def read_saved_manual_promotion_header(
         return None
     if connection.dialect.name == SQLITE:
         fits = await connection.scalar(
-            select(
-                sqlite_record_width(list(inbound_event.c)) <= limits.receipt_row_bytes
-            ).where(inbound_event.c.id == header.occurrence_key)
+            select(_SQLITE_RECEIPT_RECORD_WIDTH <= limits.receipt_row_bytes).where(
+                inbound_event.c.id == header.occurrence_key
+            )
         )
         if fits is not True:
             return None

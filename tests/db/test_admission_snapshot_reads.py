@@ -14,6 +14,7 @@ from kora.db.admission_snapshot_reads import (
 from kora.db.claim_snapshot_reads import PRICE_NATIVE_BYTES, acquire_claim_price
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, Dialect
+from kora.db.run_input_parent import sqlite_storage_width
 from kora.db.run_input_reads import RunInputBinding
 from kora.db.tables import node_instance, price_table, run
 from kora.db.types import PATH_LENGTH
@@ -24,6 +25,7 @@ from tests.db.test_expiry_query_work import query_plan
 from tests.db.test_graph_read_admission import executed_queries
 from tests.db.test_run_input_parent import open_sqlite
 from tests.engine.test_admission_initialization import initializer, rates
+from tests.support.call_observation import ObservedCalls, observing_calls
 
 ROW_BYTES = 32_768
 
@@ -416,3 +418,41 @@ async def test_admission_price_never_falls_back_from_invalid_selected_revision(
 
     assert selected == (None if invalid_identity else selected_id)
     assert len(queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_sqlite_candidate_reuses_only_the_width_expression(
+    tmp_path: Path,
+) -> None:
+    database = await open_sqlite(tmp_path, "UTF-8")
+    try:
+        expected = await candidate(database)
+        async with database.read_snapshot() as reader:
+            initial = await read_admission_candidate(
+                reader, expected.node_id, node_row=ROW_BYTES, run_row=ROW_BYTES
+            )
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(node_instance)
+                .where(node_instance.c.id == expected.node_id)
+                .values(status="ready")
+            )
+        calls = ObservedCalls()
+
+        async with database.read_snapshot() as reader:
+            with observing_calls(calls, read_admission_candidate.__code__):
+                refreshed = await read_admission_candidate(
+                    reader, expected.node_id, node_row=ROW_BYTES, run_row=ROW_BYTES
+                )
+                narrow = await read_admission_candidate(
+                    reader, expected.node_id, node_row=ROW_BYTES, run_row=1
+                )
+
+        assert initial == expected
+        assert refreshed is not None
+        assert refreshed.status == "ready"
+        assert narrow is None
+        assert sqlite_storage_width.__code__ not in calls.functions
+        assert database.units_in_flight() == 0
+    finally:
+        await database.close()

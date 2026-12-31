@@ -1,12 +1,43 @@
+from pathlib import Path
+
 import pytest
 from sqlalchemy import update
 
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import Database, Dialect
+from kora.db.run_input_parent import sqlite_storage_width
 from kora.db.tables import attempt
 from kora.db.worker_claims import claim_row
+from tests.db.test_grant_history_reads import row_allowance
 from tests.db.test_graph_read_admission import executed_queries
+from tests.db.test_run_input_parent import open_sqlite
 from tests.engine.test_grant_history import seed
+from tests.support.call_observation import ObservedCalls, observing_calls
+
+
+@pytest.mark.asyncio
+async def test_claim_row_reuses_width_expression_with_exact_byte_limit(
+    tmp_path: Path,
+) -> None:
+    database = await open_sqlite(tmp_path, "UTF-16le")
+    try:
+        scope = await seed(database)
+        match = attempt.c.id == scope.attempt_id
+        width = await row_allowance(database, attempt)
+        calls = ObservedCalls()
+
+        async with database.read_transaction() as reader:
+            with observing_calls(calls, claim_row.__code__):
+                row = await claim_row(reader, attempt, match, ("id",), width)
+                with pytest.raises(ClaimSourcesRejected):
+                    await claim_row(reader, attempt, match, ("id",), width - 1)
+
+        assert row is not None
+        assert row["id"] == scope.attempt_id
+        assert sqlite_storage_width.__code__ not in calls.functions
+        assert database.units_in_flight() == 0
+    finally:
+        await database.close()
 
 
 @pytest.mark.asyncio

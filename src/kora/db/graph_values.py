@@ -1,5 +1,6 @@
+import json
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, cast
 
 from kora.db.graph_value_json import (
     GraphValueFailure,
@@ -9,6 +10,7 @@ from kora.db.graph_value_json import (
     render_object,
 )
 from kora.db.types import JsonObject, JsonValue
+from kora.ir.vcs_ref_json import finite_float, refuse_constant, unique_object
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,33 @@ class LegacyGraphValues:
 
 
 StoredGraphValues: TypeAlias = DecodedGraphValues | LegacyGraphValues
+
+
+def _canonical_float(token: str) -> float:
+    value = finite_float(token)
+    if repr(value) != token:
+        raise ValueError("noncanonical number")
+    return value
+
+
+def canonical_graph_object(text: str) -> JsonObject | None:
+    if not text.isascii() or "\x7f" in text:
+        return None
+    try:
+        value: object = json.loads(
+            text,
+            object_pairs_hook=unique_object,
+            parse_float=_canonical_float,
+            parse_constant=refuse_constant,
+        )
+        if (
+            type(value) is dict
+            and json.dumps(value, allow_nan=False, separators=(",", ":")) == text
+        ):
+            return cast(JsonObject, value)
+    except (ValueError, RecursionError):
+        return None
+    return None
 
 
 def prepare_graph_values(
@@ -66,6 +95,12 @@ def read_graph_values(
     budget.reserve(len(ir) + len(execution_contract))
     if not ir.isascii() or not execution_contract.isascii():
         raise GraphValueRejected(GraphValueFailure.INVALID)
+    graph = canonical_graph_object(ir)
+    if graph is not None:
+        contract = canonical_graph_object(execution_contract)
+        if contract is not None:
+            return DecodedGraphValues(graph, contract)
+        del graph
     decoded = DecodedGraphValues(
         ObjectReader(ir).object(), ObjectReader(execution_contract).object()
     )

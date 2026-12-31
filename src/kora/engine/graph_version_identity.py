@@ -1,4 +1,5 @@
 import hashlib
+import json
 from dataclasses import dataclass
 from typing import Never
 
@@ -151,11 +152,21 @@ def graph_version_read_hash_bytes(max_encoded_bytes: int) -> int:
     return 2 * graph_version_hash_bytes(max_encoded_bytes, 0)
 
 
+def _sorted_value(value: object, size: int) -> str:
+    try:
+        text = json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    except (RecursionError, ValueError):
+        return render_object(value, TextBudget(size), sort_keys=True)
+    if len(text) != size:
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return text
+
+
 def _canonical_digests(
     pair: EncodedGraphValues,
     max_hash_bytes: int,
     *,
-    identity: tuple[object, object] | None,
+    identity: tuple[object, object] | DecodedGraphValues | None,
 ) -> GraphVersionDigests:
     if (
         graph_version_hash_bytes(len(pair.ir), len(pair.execution_contract))
@@ -165,7 +176,10 @@ def _canonical_digests(
 
     ir = pair.ir
     contract = pair.execution_contract
-    if identity is not None:
+    if isinstance(identity, DecodedGraphValues):
+        ir = _sorted_value(identity.ir, len(ir))
+        contract = _sorted_value(identity.execution_contract, len(contract))
+    elif identity is not None:
         ir = render_deployment_ir(identity[0], len(ir))
         contract = render_object(identity[1], TextBudget(len(contract)), sort_keys=True)
     deployment = hashlib.sha256(DEPLOYMENT_START)
@@ -281,9 +295,7 @@ def _checked_graph_version_identity(
     )
     if not isinstance(values, DecodedGraphValues):
         raise GraphValueRejected(GraphValueFailure.VERSION)
-    digests = _canonical_digests(
-        pair, limits.max_hash_bytes, identity=(values.ir, values.execution_contract)
-    )
+    digests = _canonical_digests(pair, limits.max_hash_bytes, identity=values)
     if digests != stored:
         if digests.execution_contract_digest != stored.execution_contract_digest:
             raise GraphValueRejected(GraphValueFailure.INVALID)

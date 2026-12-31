@@ -15,14 +15,12 @@ from kora.engine.graph_output_policy import (
 from kora.engine.graph_output_sources import (
     GraphOutputSource,
     graph_output_source,
-    output_path,
 )
 from kora.engine.graph_output_values import (
     CheckedInventorySources,
-    OutputInputs,
+    DecodedOutputInputs,
     admit_output_inputs,
     general_closure,
-    read_output_source_records,
     read_output_text,
     saved_array,
 )
@@ -147,24 +145,13 @@ def effective_text(
     )
 
 
-def derive_output(
-    inputs: OutputInputs,
-    policy: JsonObject,
-    *,
-    checked: CheckedInventorySources | None = None,
-) -> tuple[str, list[JsonObject]]:
-    records = read_output_source_records(
-        inputs.ir_text, inputs.types_text, checked=checked
-    )
-    selected = output_path(saved_array(inputs.path_text))
+def derive_output(inputs: DecodedOutputInputs, policy: JsonObject) -> str:
     roots = {
         cast(str, record["name"]): cast(JsonObject, record["schema"])
-        for record in records
+        for record in inputs.records
     }
-    source = graph_output_source(ObjectReader(inputs.ir_text).object(), selected, roots)
-    return effective_text(
-        source, records, TextBudget(inputs.remaining), policy
-    ), records
+    source = graph_output_source(inputs.raw, inputs.path, roots)
+    return effective_text(source, inputs.records, TextBudget(inputs.remaining), policy)
 
 
 def prepared_output(
@@ -221,8 +208,9 @@ def build_graph_output_contract(
     inputs = admit_output_inputs(
         ir_text, type_contracts, path, TextBudget(max_encoded_bytes)
     )
-    text, records = derive_output(inputs, binding.policy())
-    return prepared_output(ir_text, records, text, max_encoded_bytes, binding)
+    decoded = inputs.decode()
+    text = derive_output(decoded, binding.policy())
+    return prepared_output(ir_text, decoded.records, text, max_encoded_bytes, binding)
 
 
 def read_graph_output_contract(
@@ -238,7 +226,8 @@ def read_graph_output_contract(
     inputs = admit_output_inputs(ir_text, type_contracts, path, budget)
     text = read_output_text(value, digest, budget)
     policy = read_output_policy(ObjectReader(text).object().get("schema_validation"))
-    expected, records = derive_output(inputs, policy)
+    decoded = inputs.decode()
+    expected = derive_output(decoded, policy)
     if text != expected:
         raise GraphValueRejected(GraphValueFailure.INVALID)
-    return prepared_output(ir_text, records, text, max_encoded_bytes)
+    return prepared_output(ir_text, decoded.records, text, max_encoded_bytes)

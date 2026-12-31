@@ -9,7 +9,15 @@ from sqlalchemy.sql.elements import ColumnElement
 from kora.db.grant_history_v1 import TIP_FIELDS, VERIFIED_PREFIX
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_parent import sqlite_storage_width
-from kora.db.tables import attempt, attempt_dispatcher, node_instance, run
+from kora.db.tables import (
+    attempt,
+    attempt_dispatcher,
+    attempt_first_claim_basis,
+    node_instance,
+    run,
+    worker,
+    worker_incarnation,
+)
 from kora.db.types import POSTGRESQL, SQLITE
 
 
@@ -89,20 +97,39 @@ class RawGrant:
     prefix: HistoryPosition | None
 
 
+def _row_width(
+    owner: Table, replaced: tuple[str, ...], added: int
+) -> ColumnElement[int]:
+    return sum(
+        (
+            sqlite_storage_width(field)
+            for field in owner.c
+            if field.name not in replaced
+        ),
+        literal(9 * (len(owner.c) + 1) + added),
+    )
+
+
+_SQLITE_READ_WIDTHS = {
+    owner: _row_width(owner, (), 0)
+    for owner in (
+        run,
+        node_instance,
+        attempt,
+        attempt_dispatcher,
+        attempt_first_claim_basis,
+        worker,
+        worker_incarnation,
+    )
+}
+
+
 def row_fits(
     owner: Table, maximum: int, replaced: tuple[str, ...] = (), added: int = 0
 ) -> ColumnElement[bool]:
-    return (
-        sum(
-            (
-                sqlite_storage_width(field)
-                for field in owner.c
-                if field.name not in replaced
-            ),
-            literal(9 * (len(owner.c) + 1) + added),
-        )
-        <= maximum
-    )
+    if not replaced and not added and owner in _SQLITE_READ_WIDTHS:
+        return _SQLITE_READ_WIDTHS[owner] <= maximum
+    return _row_width(owner, replaced, added) <= maximum
 
 
 async def verify_history_scope(

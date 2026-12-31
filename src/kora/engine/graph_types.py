@@ -12,6 +12,7 @@ from kora.db.graph_value_json import (
     TextBudget,
     render_object,
 )
+from kora.db.graph_values import canonical_graph_object
 from kora.engine.graph_type_references import array_text, reference_text
 from kora.ir.agent_session import agent_session_revision_descriptor
 from kora.ir.command_result import command_result_revision_descriptor
@@ -42,6 +43,9 @@ def read_document_object(text: str, budget: TextBudget) -> JsonObject:
     budget.reserve(len(text))
     if not text.isascii():
         raise GraphValueRejected(GraphValueFailure.INVALID)
+    canonical = canonical_graph_object(text)
+    if canonical is not None:
+        return canonical
     raw = ObjectReader(text).object()
     if render_object(raw, TextBudget(len(text))) != text:
         raise GraphValueRejected(GraphValueFailure.INVALID)

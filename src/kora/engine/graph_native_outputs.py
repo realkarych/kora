@@ -3,21 +3,18 @@ from typing import cast
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
-    ObjectReader,
     TextBudget,
     render_object,
 )
 from kora.engine.graph_native_sources import VIEW_BYTES, agent_session_checker
-from kora.engine.graph_output_sources import object_at, output_path
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_output_values import (
     CheckedInventorySources,
+    DecodedOutputInputs,
     GraphOutputContract,
-    OutputInputs,
     admit_output_inputs,
     general_closure,
-    read_output_source_records,
     read_output_text,
-    saved_array,
 )
 from kora.ir.json import JsonObject
 from kora.ir.output_schemas import is_native_output_role
@@ -38,18 +35,9 @@ def native_output_type(raw: JsonObject, path: list[str]) -> str:
     return name
 
 
-def derive_native_output(
-    inputs: OutputInputs,
-    saved_size: int = 0,
-    *,
-    checked: CheckedInventorySources | None = None,
-) -> str:
-    records = read_output_source_records(
-        inputs.ir_text, inputs.types_text, checked=checked
-    )
-    path = output_path(saved_array(inputs.path_text))
-    name = native_output_type(ObjectReader(inputs.ir_text).object(), path)
-    by_name = {cast(str, record["name"]): record for record in records}
+def derive_native_output(inputs: DecodedOutputInputs, saved_size: int = 0) -> str:
+    name = native_output_type(inputs.raw, inputs.path)
+    by_name = {cast(str, record["name"]): record for record in inputs.records}
     if name not in by_name or by_name[name]["builtin_revision"] != "1":
         raise GraphValueRejected(GraphValueFailure.VERSION)
     budget = TextBudget(inputs.remaining)
@@ -87,7 +75,7 @@ def build_graph_native_output_contract(
     inputs = admit_output_inputs(
         ir_text, type_contracts, path, TextBudget(max_encoded_bytes)
     )
-    text = derive_native_output(inputs, checked=checked)
+    text = derive_native_output(inputs.decode(checked))
     return GraphOutputContract.from_text(text)
 
 
@@ -103,7 +91,7 @@ def read_graph_native_output_contract(
     budget = TextBudget(max_encoded_bytes)
     inputs = admit_output_inputs(ir_text, type_contracts, path, budget)
     text = read_output_text(value, digest, budget)
-    expected = derive_native_output(inputs, len(text))
+    expected = derive_native_output(inputs.decode(), len(text))
     if text != expected:
         raise GraphValueRejected(GraphValueFailure.INVALID)
     return GraphOutputContract(text, digest)

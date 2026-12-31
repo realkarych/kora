@@ -26,7 +26,10 @@ from kora.engine.graph_output_inventory import (
     read_graph_output_inventory,
 )
 from kora.engine.graph_output_policy import GraphOutputRefusal
-from kora.engine.graph_output_values import GraphOutputContract
+from kora.engine.graph_output_values import (
+    GraphOutputContract,
+    read_output_source_records,
+)
 from kora.engine.graph_outputs import build_graph_output_contract
 from kora.engine.graph_schema_preparation import prepare_installed_graph_schema
 from kora.ir.json import JsonObject
@@ -139,6 +142,20 @@ def test_claim_inventory_checks_shared_sources_once() -> None:
     assert len(saved) == 4
     assert restored == text
     assert counts == [1, 1, 2, 2]
+
+
+def test_restoring_mixed_outputs_decodes_shared_sources_once_per_read() -> None:
+    arguments = inventory_arguments(mixed_document())
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    owners = (read_output_source_records.__code__,)
+
+    with observe_calls(owners) as counts:
+        first = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+        second = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+
+    assert first == second == text
+    assert counts == [2]
 
 
 def test_saved_inventory_preserves_late_policy_refusal_before_digest_comparison() -> (

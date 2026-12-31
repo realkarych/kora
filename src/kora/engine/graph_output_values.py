@@ -10,6 +10,7 @@ from kora.db.graph_value_json import (
     render_object,
 )
 from kora.db.types import DIGEST_LENGTH
+from kora.engine.graph_output_sources import output_path
 from kora.engine.graph_type_references import array_text
 from kora.engine.graph_types import read_document, read_graph_type_contracts
 from kora.ir.json import JsonObject, JsonValue
@@ -46,11 +47,30 @@ def read_output_text(value: object, digest: str, budget: TextBudget) -> str:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class DecodedOutputInputs:
+    raw: JsonObject
+    records: list[JsonObject]
+    path: list[str]
+    remaining: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class OutputInputs:
     ir_text: str
     types_text: str
     path_text: str
     remaining: int
+
+    def decode(
+        self, checked: "CheckedInventorySources | None" = None
+    ) -> DecodedOutputInputs:
+        records = read_output_source_records(
+            self.ir_text, self.types_text, checked=checked
+        )
+        path = output_path(saved_array(self.path_text))
+        return DecodedOutputInputs(
+            ObjectReader(self.ir_text).object(), records, path, self.remaining
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False, init=False)

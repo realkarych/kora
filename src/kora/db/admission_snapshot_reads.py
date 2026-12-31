@@ -23,12 +23,20 @@ from kora.db.claim_sources_v1 import SQLITE_KEY
 from kora.db.dependency_reads import BodyIteration
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_locator_v1 import SQLITE_RUN_KEY
-from kora.db.run_input_parent import SQLITE_MAX_PARENT_ALLOWANCE, sqlite_storage_width
+from kora.db.run_input_parent import (
+    SQLITE_MAX_PARENT_ALLOWANCE,
+    SQLITE_RUN_WIDTH,
+    sqlite_storage_width,
+)
 from kora.db.run_input_reads import RunInputBinding
 from kora.db.tables import node_instance, price_table, run
 from kora.db.types import IDENTIFIER_LENGTH, PATH_LENGTH, POSTGRESQL, SQLITE
 
 InitialAdmissionStatus = Literal["pending", "ready", "waiting"]
+_SQLITE_NODE_WIDTH = sum(
+    (sqlite_storage_width(column(field.name)) for field in node_instance.c),
+    literal(9 * (len(node_instance.c) + 1)),
+)
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -92,10 +100,7 @@ def _owner_statement(
     key = column("id", Text())
     predicate = key == identity
     if dialect == SQLITE:
-        width = sum(
-            (sqlite_storage_width(column(field.name)) for field in owner.c),
-            literal(9 * (len(owner.c) + 1)),
-        )
+        width = _SQLITE_NODE_WIDTH if node else SQLITE_RUN_WIDTH
         valid = case((width <= allowance, valid), else_=False)
         source = (
             text("main.node_instance INDEXED BY ix_claim_node_locator")

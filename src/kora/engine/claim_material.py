@@ -12,6 +12,7 @@ from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_retry_policies import INTERPRETATION, PERSONAL_RETRIES
+from kora.engine.graph_types import read_document_object
 from kora.engine.locks import COMPONENT
 from kora.engine.readiness import ExportSource, branch_groups, branch_targets
 from kora.engine.run_input_reads import ReadRunInput
@@ -21,7 +22,6 @@ from kora.engine.team_execution import AGENT_FIELDS, TeamExecution
 from kora.ir.config import BranchConfig
 from kora.ir.cost import PriceRevision
 from kora.ir.graph_json import (
-    ObjectReader,
     TextBudget,
     integer_value,
     render_object,
@@ -199,8 +199,12 @@ def select_claim_node(
     bindings: JsonObject,
     body: BodyIteration | None = None,
 ) -> SelectedClaimNode:
-    raw = ObjectReader(checked.canonical_ir).object()
-    saved = ObjectReader(checked.canonical_contract).object()
+    raw = read_document_object(
+        checked.canonical_ir, TextBudget(len(checked.canonical_ir))
+    )
+    saved = read_document_object(
+        checked.canonical_contract, TextBudget(len(checked.canonical_contract))
+    )
     graph = cast(JsonObject, raw["graph"])
     graph, prefix = claim_scope(graph, body)
     if body is not None:
