@@ -33,6 +33,9 @@ POPULATED: dict[type[BaseModel], dict[str, object]] = {
         "over": "items",
         "max_parallel": 1,
         "skip_failures": False,
+        "max_items": 64,
+        "key": "id",
+        "state_key": "seen",
     },
     SubgraphNodeConfig: {"body": "body", "x-label": {"ready": False}},
     Retry: {

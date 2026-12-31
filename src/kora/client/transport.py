@@ -265,6 +265,8 @@ RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 FAILURE_REASON = TypeAdapter(EventReason | None)
 INBOX_RESPONSE_BYTES: int = 2 * 1024 * 1024
+ROTATION_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/rotation"
+STATE_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/state"
 PERSONAL_INBOX_PATH: str = "/api/v1/namespaces/{ns}/personal-inbox"
 PERSONAL_ACK_PATH: str = "/api/v1/namespaces/{ns}/personal-inbox/{item}/ack"
 BOUND_INBOX_PATH: str = "/api/v1/namespaces/{ns}/inbox/bound"
@@ -492,6 +494,13 @@ class GraphListing:
     """Page of launchable graphs and their current default versions."""
 
     response: LaunchableGraphs
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True)
+class GraphState:
+    """Durable graph rotation or state snapshot."""
+
     document: JsonObject
 
 
@@ -1574,6 +1583,44 @@ class KoraClient:
             decode,
             response_limit=GRAPH_RESPONSE_BYTES,
             query=tuple((key, value) for key, value in values if value is not None),
+        )
+
+    async def get_rotation(
+        self, namespace: NamespaceName, graph: GraphName
+    ) -> GraphState:
+        """Read a graph's current rotation cursor and next scheduled target."""
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphState:
+            if value.get("graph") != graph:
+                raise ValueError("The graph identity did not match.")
+            return GraphState(value)
+
+        return await self._request_json(
+            "GET",
+            ROTATION_PATH.format(ns=namespace, graph=graph),
+            decode,
+            response_limit=GRAPH_RESPONSE_BYTES,
+        )
+
+    async def get_graph_state(
+        self, namespace: NamespaceName, graph: GraphName
+    ) -> GraphState:
+        """Read a graph's durable state entries across accepted runs."""
+        if not all(NAMESPACE.fullmatch(name) for name in (namespace, graph)):
+            raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
+
+        def decode(value: JsonObject) -> GraphState:
+            if value.get("graph") != graph:
+                raise ValueError("The graph identity did not match.")
+            return GraphState(value)
+
+        return await self._request_json(
+            "GET",
+            STATE_PATH.format(ns=namespace, graph=graph),
+            decode,
+            response_limit=GRAPH_RESPONSE_BYTES,
         )
 
     async def get_launchable_graph(

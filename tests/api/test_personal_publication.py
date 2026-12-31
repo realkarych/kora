@@ -272,10 +272,13 @@ class Tracker(Host):
 
 @contextmanager
 def fixture(
-    root: Path, target: Destination, capture: Capture
+    root: Path,
+    target: Destination,
+    capture: Capture,
+    tracker: type[Tracker] = Tracker,
 ) -> Generator[tuple[Tracker, Binding]]:
     authority = create_authority(root)
-    host = Tracker(root)
+    host = tracker(root)
     with github_host(host, root / "server.pem") as server:
         binding = live_binding(
             target,

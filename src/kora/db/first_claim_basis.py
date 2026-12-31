@@ -42,6 +42,7 @@ from kora.db.run_event_page_v1 import (
 from kora.db.run_list_v1 import RUN_LIST_REVISION
 from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
 from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.db.tables import attempt_first_claim_basis as basis
 from kora.db.tables import event
 from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
@@ -59,6 +60,7 @@ EXPERIMENT_REVISIONS = (
     ATTEMPT_PATCHES_REVISION,
     RUNTIME_FOUNDATIONS_REVISION,
     PERSONAL_PUBLICATION_REVISION,
+    STATE_ROTATION_REVISION,
 )
 EVALUATION_REVISIONS = (EVALUATIONS_REVISION, *EXPERIMENT_REVISIONS)
 TEAM_REVISIONS = (

@@ -21,10 +21,16 @@ class Scheduler:
     def __init__(self, tick: Tick) -> None:
         self._tick = tick
         self.triggers: Callable[[], Awaitable[bool]] | None = None
+        self.on_change: Callable[[], None] | None = None
         self._stopped = asyncio.Event()
+        self._wake = asyncio.Event()
+
+    def wake(self) -> None:
+        self._wake.set()
 
     def stop(self) -> None:
         self._stopped.set()
+        self._wake.set()
 
     async def recover(self) -> None:
         try:
@@ -38,13 +44,19 @@ class Scheduler:
         emit(LIFECYCLE, "started")
         try:
             while not self._stopped.is_set():
+                self._wake.clear()
                 fired = self.triggers is not None and await self.triggers()
-                if not await self._tick(self._stopped.is_set) and not fired:
-                    try:
-                        async with asyncio.timeout(1.0):
-                            await self._stopped.wait()
-                    except TimeoutError:
-                        continue
+                if await self._tick(self._stopped.is_set) or fired:
+                    if self.on_change is not None:
+                        self.on_change()
+                    continue
+                if self._stopped.is_set() or self._wake.is_set():
+                    continue
+                try:
+                    async with asyncio.timeout(1.0):
+                        await self._wake.wait()
+                except TimeoutError:
+                    continue
         except (RuntimeError, SQLAlchemyError):
             raise_safe(SchedulerFailure())
         finally:

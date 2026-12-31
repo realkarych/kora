@@ -12,10 +12,13 @@ from kora.ir.agent_workspace import (
     project_name,
     repository_grant,
 )
+from kora.ir.json import JsonObject, JsonValue
+from kora.ir.transforms import project
 from kora.ir.vcs_ref import VcsRef
 from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, InvalidImage, check_image
 from kora.plugins.harness.coding_media import SKILL_BYTES as SKILL_BYTES
+from kora.plugins.harness.media_staging import MEDIA_TYPES, stage_media
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.vcs.git.personal import (
     PersonalRepository,
@@ -78,10 +81,131 @@ def _verify_file(path: Path, blob: bytes) -> None:
             raise WorktreeError()
 
 
+def _names(value: JsonValue) -> tuple[str, ...]:
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise WorktreeError()
+    return tuple(str(name) for name in value)
+
+
+def local_file(root: Path | None, name: JsonValue) -> Path:
+    if (
+        root is None
+        or not root.is_absolute()
+        or not isinstance(name, str)
+        or not name.isprintable()
+        or len(name) > 512
+        or "\\" in name
+        or any(part.lower() in {"", ".", "..", ".git"} for part in name.split("/"))
+    ):
+        raise WorktreeError()
+    source = root.resolve(strict=True) / name
+    if source.resolve(strict=True) != source or not source.is_file():
+        raise WorktreeError()
+    return source
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class PersonalRepositories:
     repositories: tuple[PersonalRepository, ...] = ()
     search_path: str = os.defpath
+
+    media_root: Path | None = None
+    skills_root: Path | None = None
+
+    def discover(self, directories: JsonValue, extensions: list[str]) -> JsonObject:
+        if (
+            self.media_root is None
+            or not self.media_root.is_absolute()
+            or not isinstance(directories, list)
+            or len(directories) > 32
+            or not set(extensions) <= MEDIA_TYPES.keys()
+        ):
+            raise WorktreeError()
+        root = self.media_root.resolve(strict=True)
+        found: dict[str, JsonValue] = {}
+        remaining = 4096
+        for channel in directories:
+            if (
+                not isinstance(channel, str)
+                or not project_name(channel)
+                or channel.startswith(".")
+            ):
+                raise WorktreeError()
+            directory = root / channel
+            if directory.resolve(strict=True) != directory:
+                raise WorktreeError()
+            for file in directory.iterdir():
+                remaining -= 1
+                if remaining < 0:
+                    raise WorktreeError()
+                if file.name.startswith(".") or file.suffix.lower() not in extensions:
+                    continue
+                if not file.is_file() or file.is_symlink():
+                    continue
+                key = file.relative_to(root).as_posix()
+                if len(key) > 256 or len(found) >= 512:
+                    raise WorktreeError()
+                local_file(root, key)
+                found[key] = {"id": key, "file": key, "channel": channel}
+        return {"items": [found[key] for key in sorted(found)]}
+
+    def local_skills(self, names: tuple[str, ...]) -> tuple[Path, ...]:
+        remaining = SKILL_BYTES
+        paths: list[Path] = []
+        for name in names:
+            path = local_file(self.skills_root, name)
+            with path.open("rb") as source:
+                data = source.read(remaining + 1)
+            remaining -= len(data)
+            if remaining < 0 or not data.decode().strip() or b"\0" in data:
+                raise WorktreeError()
+            paths.append(path)
+        return tuple(paths)
+
+    def attachments(
+        self,
+        config: JsonObject,
+        inputs: JsonObject,
+        workspace: AgentWorkspace | None,
+        root: Path,
+    ) -> AgentWorkspace:
+        if workspace is None:
+            workspace = AgentWorkspace.scratch(
+                root / "workspace",
+                self.search_path,
+                mcp=config.get("mcp") is True,
+                skills=self.local_skills(_names(config.get("skills", []))),
+            )
+            if workspace.skills and self.skills_root is not None:
+                workspace = replace(
+                    workspace, skills_root=self.skills_root.resolve(strict=True)
+                )
+            images = tuple(
+                local_file(self.media_root, name)
+                for name in _names(config.get("images", []))
+            )
+            if images:
+                image_dir = root / "images"
+                image_dir.mkdir(mode=0o700)
+                workspace = replace(
+                    workspace,
+                    images_root=image_dir.resolve(strict=True),
+                    images=stage_media(
+                        images, image_dir, max_total_bytes=MAX_IMAGE_BYTES
+                    ),
+                )
+        sources = tuple(
+            local_file(
+                self.media_root,
+                project(inputs, name[7:]) if name.startswith("inputs.") else name,
+            )
+            for name in _names(config.get("media", []))
+        )
+        return replace(
+            workspace,
+            media=stage_media(sources, root),
+            mcp_servers=_names(config.get("required_mcp", [])),
+        )
 
     @property
     def projects(self) -> tuple[RepositoryGrant, ...]:

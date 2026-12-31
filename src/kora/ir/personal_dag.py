@@ -62,6 +62,7 @@ DEFAULT_RETRY = (
 )
 RETRYABLE = (*DEFAULT_RETRY, ErrorClass.COMMAND_FAILED)
 MAX_NODES = 32
+MAX_EXPANDED_NODES = MAX_NODES + 2 * 65
 MAX_PORTS = 32
 FAIL_ATTEMPT = "$fail_attempt"
 RULES = ("all_success", "none_failed_min_one_success", "one_success")
@@ -436,6 +437,8 @@ def check_operation_types(
             except InvalidTransform as error:
                 raise InvalidProjectField(field, str(error)) from None
         return
+    if op in ("rank", "scatter", "collect"):
+        return
     if spec.get("mode") == "winner":
         for value in schemas.values():
             if value.get("type") == "object" or "properties" in value:
@@ -534,7 +537,10 @@ def _validate_node(
         return None
     if not isinstance(node, AgentNode | CommandNode | BranchNode):
         raise InvalidTransform("Use agents, built-in transforms and branches.")
-    if node.inputs is MISSING or not 1 <= len(node.inputs) <= MAX_PORTS:
+    collector = is_builtin(node, "collect")
+    if node.inputs is MISSING or not 1 <= len(node.inputs) <= (
+        65 if collector else MAX_PORTS
+    ):
         raise InvalidTransform("Declare 1 to 32 named inputs.")
     if node.trigger_rule is not MISSING and node.trigger_rule not in RULES:
         raise InvalidTransform("Unsupported personal trigger rule.")
@@ -721,7 +727,7 @@ def _validate_node(
                 raise InvalidTransform(
                     "The ordered ports must match the declared inputs."
                 )
-            if op != "project" and any(
+            if op not in ("project", "collect") and any(
                 ref.optional is True for ref in node.inputs.values()
             ):
                 raise InvalidTransform("Merge and compare require every input.")
@@ -748,12 +754,94 @@ def _validate_node(
     return None
 
 
+def is_builtin(node: Node, op: str) -> bool:
+    return isinstance(node, CommandNode) and node.config.cmd[:2] == (BUILTIN, op)
+
+
+def mapped_nodes(graph: Graph | Subgraph) -> dict[str, str]:
+    mapped: dict[str, str] = {}
+    collectors: set[str] = set()
+    for name, node in graph.nodes.items():
+        if not is_builtin(node, "scatter"):
+            continue
+        _, ports, spec = builtin_operation(
+            node.config.model_dump(mode="json", by_alias=True)
+        )
+        owner = str(spec["wrapper"])
+        count = spec["limit"]
+        collector = graph.nodes.get(owner)
+        if (
+            not isinstance(graph, Graph)
+            or not isinstance(count, int)
+            or name != owner + "__batch"
+            or collector is None
+            or not is_builtin(collector, "collect")
+            or collector.inputs is MISSING
+            or node.inputs is MISSING
+            or ports != ["items"]
+        ):
+            raise InvalidTransform("Bind a bounded fan out to its collector.")
+        _, _, options = builtin_operation(
+            collector.config.model_dump(mode="json", by_alias=True)
+        )
+        if (
+            options != {"limit": count, "skip_failures": spec["skip_failures"]}
+            or collector.trigger_rule
+            != (
+                "one_success"
+                if spec["skip_failures"]
+                else "none_failed_min_one_success"
+            )
+            or "batch" not in collector.inputs
+            or collector.inputs["batch"].from_ != name
+        ):
+            raise InvalidTransform("Preserve the mapped collection policy.")
+        collectors.add(owner)
+        for index in range(count):
+            field = f"item{index}"
+            path = f"{owner}__{field}"
+            child = graph.nodes.get(path)
+            link = collector.inputs.get(field)
+            if (
+                not isinstance(child, AgentNode | CommandNode)
+                or child.inputs is MISSING
+                or link is None
+                or link.from_ != path
+                or link.optional is not True
+                or link.path is not MISSING
+                or any(
+                    ref.from_ != name
+                    or ref.path is MISSING
+                    or ref.path.split(".")[0] != field
+                    for ref in child.inputs.values()
+                )
+            ):
+                raise InvalidTransform("Bind each item to its own slot.")
+            mapped[path] = owner
+    if collectors != {
+        name for name, node in graph.nodes.items() if is_builtin(node, "collect")
+    }:
+        raise InvalidTransform("Each collector needs a fan out.")
+    return mapped
+
+
+def _declared_node_count(graph: Graph | Subgraph) -> int:
+    mapped = mapped_nodes(graph)
+    count = len(graph.nodes) - len(mapped) - len(set(mapped.values()))
+    if count > MAX_NODES or len(graph.nodes) > MAX_EXPANDED_NODES:
+        raise InvalidTransform("Declare at most 32 nodes.")
+    return count
+
+
 def dag_issue(
     graph: Graph, *, replay_skipped: frozenset[str] = frozenset()
 ) -> DagIssue | None:
     definitions = {} if graph.subgraphs is MISSING else graph.subgraphs
     used: set[str] = set()
-    total = len(graph.nodes)
+    try:
+        total = _declared_node_count(graph)
+    except InvalidTransform as error:
+        return DagIssue(min(graph.nodes), str(error))
     for name, node in graph.nodes.items():
         if not isinstance(node, SubgraphNode):
             continue
@@ -776,7 +864,12 @@ def dag_issue(
             return DagIssue(
                 name, "Declare one body output and retry attempt_failed up to 3 times."
             )
-        total += len(body.nodes) * body.retry.max_attempts
+        try:
+            total += _declared_node_count(body) * body.retry.max_attempts
+        except InvalidTransform as error:
+            return DagIssue(
+                name, str(error), body_node=(node.config.body, min(body.nodes))
+            )
         if total > MAX_NODES:
             return DagIssue(name, "Declare at most 32 nodes across all iterations.")
         port, export = next(iter(body.outputs.items()))
@@ -827,8 +920,6 @@ def _scope_issue(
     replay_skipped: frozenset[str] = frozenset(),
 ) -> DagIssue | None:
     name = min(graph.nodes)
-    if len(graph.nodes) > MAX_NODES:
-        return DagIssue(name, "Declare at most 32 nodes.")
     controlled: dict[str, str] = {}
     try:
         branches = 0
@@ -972,8 +1063,13 @@ def _route_issue(
             )
     for name in sorted(graph.nodes):
         inputs = graph.nodes[name].inputs
-        if inputs is not MISSING and any(
-            ref.optional is True and ref.from_ in guaranteed for ref in inputs.values()
+        if (
+            not is_builtin(graph.nodes[name], "collect")
+            and inputs is not MISSING
+            and any(
+                ref.optional is True and ref.from_ in guaranteed
+                for ref in inputs.values()
+            )
         ):
             return DagIssue(
                 name, "Use optional only for branch alternatives at a join."

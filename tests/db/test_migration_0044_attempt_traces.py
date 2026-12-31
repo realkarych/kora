@@ -23,7 +23,7 @@ from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
-from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.db.tables import attempt, attempt_trace, node_instance, run
 from kora.db.team_authentication import TeamDirectory
 from kora.db.team_authorization_schema import (
@@ -164,8 +164,8 @@ async def test_fresh_schema_enforces_one_bounded_trace_per_attempt(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             None,
-            PERSONAL_PUBLICATION_REVISION,
-            49,
+            STATE_ROTATION_REVISION,
+            50,
         )
         assert initial == []
         assert saved.attempt_id == first
@@ -219,14 +219,14 @@ async def test_0043_upgrade_preserves_attempts_and_never_invents_evidence(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         EXPERIMENTS_REVISION,
-        PERSONAL_PUBLICATION_REVISION,
-        6,
+        STATE_ROTATION_REVISION,
+        7,
     )
     assert (
         repeated.from_revision
         == repeated.to_revision
         == revision
-        == PERSONAL_PUBLICATION_REVISION
+        == STATE_ROTATION_REVISION
     )
     assert repeated.steps == 0
     assert ready
@@ -340,8 +340,8 @@ async def test_interrupted_0044_rolls_back_before_retry(
 
     assert revision == EXPERIMENTS_REVISION
     assert not exists
-    assert retry.steps == 6
-    assert retry.to_revision == PERSONAL_PUBLICATION_REVISION
+    assert retry.steps == 7
+    assert retry.to_revision == STATE_ROTATION_REVISION
 
 
 async def recorded_turn(pilot: Pilot) -> str:

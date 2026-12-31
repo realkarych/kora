@@ -105,7 +105,7 @@ from kora.ir.json import (
     parse_value,
 )
 from kora.ir.personal_dag import (
-    MAX_NODES,
+    MAX_EXPANDED_NODES,
     dag_issue,
     general_graph,
     legacy_parameter,
@@ -313,7 +313,7 @@ async def _targets(
                 else ("succeeded",)
             ),
         )
-        .limit(MAX_NODES + 1 if team_namespace is None or local_team else 2)
+        .limit(MAX_EXPANDED_NODES + 1 if team_namespace is None or local_team else 2)
     )
     if (team_namespace is not None and not local_team) or not include_body:
         statement = statement.where(node.top_level.is_(True))
@@ -329,7 +329,7 @@ async def _targets(
             .exists()
         )
     matches = (await connection.execute(statement)).mappings().all()
-    limit = MAX_NODES if team_namespace is None or local_team else 1
+    limit = MAX_EXPANDED_NODES if team_namespace is None or local_team else 1
     if len(matches) > limit:
         raise AgentRecordsRefused()
     return tuple(matches)
@@ -1621,14 +1621,14 @@ async def _dag_owners(
                     node.current_attempt_id,
                 )
                 .where(node.run_id == run_id)
-                .limit(MAX_NODES + 1)
+                .limit(MAX_EXPANDED_NODES + 1)
             )
         )
         .mappings()
         .all()
     )
     owners = {required_text(row["node_path"]): row for row in states}
-    if len(owners) != len(states) or len(states) > MAX_NODES:
+    if len(owners) != len(states) or len(states) > MAX_EXPANDED_NODES:
         raise AgentRecordsRefused()
     return owners
 
@@ -1855,7 +1855,12 @@ def _summary_references(
     refs: list[SummaryReference] = []
     for entry in item.inputs:
         if entry.producer == "$params" or (
-            entry.optional and status[entry.producer] == "skipped"
+            entry.optional
+            and (
+                status[entry.producer] == "skipped"
+                or item.collect_skips
+                and status[entry.producer] == "failed"
+            )
         ):
             continue
         alias = aliases.get(entry.producer)
@@ -1969,6 +1974,12 @@ async def _dag_records(
         prior = (
             body is not None and body.number < owners[body.wrapper]["subgraph_attempt"]
         )
+        if (
+            state == "failed"
+            and item.mapped is not None
+            and nodes[item.mapped].collect_skips
+        ):
+            continue
         if state == "skipped" and name in rejected_targets:
             continue
         if name != active and state not in ("succeeded", "skipped"):

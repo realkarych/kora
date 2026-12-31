@@ -10,6 +10,7 @@ from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.personal_dag import builtin_operation, personal_extension
 from kora.ir.personal_extensions import (
+    Discovery,
     Module,
     PersonalExtension,
     valid_extension_output,
@@ -35,6 +36,10 @@ from kora.standalone.feedback_report import (
     worker_report,
 )
 from kora.standalone.report_process import LEGACY_FEEDBACK_REVISION, report_revision
+
+PRIOR_BUILTIN_REVISION = (
+    "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
+)
 
 
 def selection_parameter_issue(payload: bytes) -> ParameterIssue | None:
@@ -198,10 +203,20 @@ class ReportRequest:
         return canonical_bytes(self._worker_input())
 
     def verify_saved(self, value: JsonObject, revision: str) -> None:
-        if revision != self.revision and (
-            revision != LEGACY_FEEDBACK_REVISION or not self.supports_legacy_report
-        ):
-            raise FeedbackInvalid()
+        if revision != self.revision:
+            legacy = (
+                revision == LEGACY_FEEDBACK_REVISION and self.supports_legacy_report
+            )
+            if (
+                revision == PRIOR_BUILTIN_REVISION
+                and self.builtin
+                and self.source.config is not None
+                and self.command is None
+            ):
+                op, _, _ = builtin_operation(self.source.config)
+                legacy = op in ("project", "merge", "compare", "publish", "wait")
+            if not legacy:
+                raise FeedbackInvalid()
         self.verify(value)
 
     def verify(self, value: JsonObject) -> None:
@@ -239,7 +254,7 @@ class ReportRequest:
         spec = self.extension
         if spec is not None:
             if not valid_extension_output(spec, value) or (
-                not isinstance(spec, Module)
+                not isinstance(spec, Module | Discovery)
                 and (self.resolved is None or not same_descriptor(value, self.resolved))
             ):
                 raise FeedbackInvalid()

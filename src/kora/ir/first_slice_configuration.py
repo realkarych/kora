@@ -3,7 +3,11 @@ from dataclasses import dataclass
 from pydantic import MISSING
 
 from kora.ir.agent_chain import agent_chain, literal_agent_config
-from kora.ir.agent_workspace import repository_request, requires_repository
+from kora.ir.agent_workspace import (
+    local_options,
+    repository_request,
+    requires_repository,
+)
 from kora.ir.candidate_selection import candidate_selection_graph, draft_vcs_channel
 from kora.ir.checked_review import ROUTE, checked_review
 from kora.ir.config import NodeLimits, Retry
@@ -194,7 +198,12 @@ class ConfigurationChecks:
         for field, enabled, message in (
             (
                 "skills",
-                config.skills is not MISSING and bool(config.skills),
+                config.skills is not MISSING
+                and bool(config.skills)
+                and not (
+                    config.workspace.repo == "local"
+                    and local_options(config.model_dump(mode="json"))
+                ),
                 "Declared skills are unavailable in the first slice.",
             ),
             (

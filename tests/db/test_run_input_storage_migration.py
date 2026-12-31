@@ -23,7 +23,7 @@ from tests.support.databases import sqlite_settings
 
 PREDECESSOR = "0019"
 REVISION = "0020"
-HEAD_REVISION = "personal_publication_0049"
+HEAD_REVISION = "state_rotation_fan_out_0050"
 SENTINEL = "kora.run-inputs.v1"
 ADD_INPUT_ENCODING = "ALTER TABLE run ADD COLUMN input_encoding_version INTEGER"
 RUN_IDENTIFIER = re.compile(r"\b(?:run|run_inputs)\b", re.IGNORECASE)
@@ -195,7 +195,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
         assert (report.from_revision, report.to_revision, report.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            30,
+            31,
         )
         assert (repeated.from_revision, repeated.to_revision, repeated.steps) == (
             HEAD_REVISION,
@@ -248,7 +248,13 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             dedup_table,
             inbox_table,
             notification_table,
-        ) = scoped[-15:]
+            rotation_table,
+            state_table,
+            item_table,
+        ) = scoped[-18:]
+        assert rotation_table.startswith("CREATE TABLE graph_rotation_state (")
+        assert state_table.startswith("CREATE TABLE graph_state_entry (")
+        assert item_table.startswith("CREATE TABLE fan_out_item (")
         assert action_table.startswith("CREATE TABLE personal_publication_action (")
         assert dedup_table.startswith("CREATE TABLE publication_dedup (")
         assert inbox_table.startswith("CREATE TABLE personal_inbox_item (")
@@ -278,7 +284,7 @@ async def test_run_input_migration_adds_only_empty_native_storage(
             assert after_index.startswith(
                 "SELECT EXISTS ( SELECT 1 FROM pg_catalog.pg_index"
             )
-        index_statements = scoped[2:-15]
+        index_statements = scoped[2:-18]
         if database.dialect is Dialect.POSTGRESQL:
             assert index_statements[0] == (
                 "SELECT indisvalid, indrelid = 'run'::regclass, indnkeyatts, "
@@ -489,7 +495,7 @@ async def test_run_input_migration_conflict_is_atomic_and_content_free(
             )
         )
         assert recovered.code == 0
-        assert recovered.stdout == b"personal_publication_0049\n"
+        assert recovered.stdout == b"state_rotation_fan_out_0050\n"
         assert recovered_revision == HEAD_REVISION
         assert events(recovered).count("db.migration.finished") == 1
     finally:
@@ -550,7 +556,7 @@ async def test_run_input_migration_interruption_releases_native_resources(
         assert (recovered.from_revision, recovered.to_revision, recovered.steps) == (
             PREDECESSOR,
             HEAD_REVISION,
-            30,
+            31,
         )
         observation.assert_released()
     finally:

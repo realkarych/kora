@@ -60,6 +60,53 @@ def validate_spec(op: str, spec: Object, ports: list[str]) -> None:
             if not names.issubset(ports) or len(names) != len(paths):
                 raise InvalidTransform("Use distinct declared input ports.")
         return
+    if op in ("scatter", "collect", "rank"):
+        limit = spec.get("limit")
+        if type(limit) is not int or not 1 <= limit <= 64:
+            raise InvalidTransform("Use a limit from 1 to 64.")
+        if op == "rank":
+            if ports != ["items"] or spec.keys() - {
+                "limit",
+                "score",
+                "dedup_by",
+                "flatten",
+            }:
+                raise InvalidTransform("Declare one list to rank.")
+            for key in spec.keys() - {"limit"}:
+                path_text(spec[key])
+            return
+        if op == "collect":
+            if (
+                spec.keys() != {"limit", "skip_failures"}
+                or type(spec["skip_failures"]) is not bool
+                or ports != ["batch", *(f"item{i}" for i in range(limit))]
+            ):
+                raise InvalidTransform("Collect the complete mapped batch.")
+            return
+        if ports != ["items"] or spec.keys() != {
+            "limit",
+            "wrapper",
+            "parallel",
+            "skip_failures",
+            "state_key",
+            "key",
+        }:
+            raise InvalidTransform("Use one mapped input and bounded fan out.")
+        parallel = spec["parallel"]
+        if (
+            type(parallel) is not int
+            or not 1 <= parallel <= 8
+            or type(spec["skip_failures"]) is not bool
+        ):
+            raise InvalidTransform(
+                "Use 1 to 8 concurrent items and a boolean failure policy."
+            )
+        for key in ("wrapper", "key", "state_key"):
+            if key == "state_key" and spec[key] is None:
+                continue
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", path_text(spec[key])):
+                raise InvalidTransform("Declare a bounded field name.")
+        return
     mode = spec.get("mode")
     if op == "merge":
         keys = {"field", "dedup_by", "coverage", "id", "group_count", "distinct_count"}
@@ -145,8 +192,57 @@ def _merge(inputs: Object, spec: Object, ports: list[str]) -> Object:
     return result
 
 
+def _batch(op: str, spec: Object, inputs: Object) -> Object:
+    limit = cast(int, spec["limit"])
+    if op == "collect":
+        batch = inputs.get("batch")
+        if not isinstance(batch, dict) or len(batch) > limit:
+            raise InvalidTransform("invalid_batch")
+        results = [
+            inputs[f"item{i}"] for i in range(len(batch)) if f"item{i}" in inputs
+        ]
+        if len(results) != len(batch) and (not spec["skip_failures"] or not results):
+            raise InvalidTransform("item_failure")
+        return {"items": results}
+    rows = _rows(inputs.get("items"))
+    if op == "scatter":
+        if len(rows) > limit:
+            raise InvalidTransform("fan_out_overflow")
+        if spec["state_key"] is not None:
+            key = path_text(spec["key"])
+            if any(
+                len(value) > 256 or not value.isprintable()
+                for value in _unique(rows, key)
+            ):
+                raise InvalidTransform("invalid_id")
+        return {f"item{i}": row for i, row in enumerate(rows)}
+    if "flatten" in spec:
+        rows = [
+            row
+            for group in rows
+            for row in _rows(project(group, path_text(spec["flatten"])))
+        ]
+
+    def score(row: Value) -> float:
+        value = project(row, path_text(spec["score"]))
+        if type(value) not in (int, float) or not math.isfinite(cast(float, value)):
+            raise InvalidTransform("invalid_score")
+        return cast(float, value)
+
+    if "score" in spec:
+        rows = sorted(rows, key=score, reverse=True)
+    if "dedup_by" in spec:
+        dedup: Object = {}
+        for item in rows:
+            dedup.setdefault(_id(item, path_text(spec["dedup_by"])), item)
+        rows = list(dedup.values())
+    return {"items": rows[:limit]}
+
+
 def transform(op: str, spec: Object, ports: list[str], inputs: Object) -> Object:
     validate_spec(op, spec, ports)
+    if op in ("scatter", "collect", "rank"):
+        return _batch(op, spec, inputs)
     if not inputs.keys() <= set(ports):
         raise InvalidTransform("unknown_input")
     if op == "project":
@@ -223,7 +319,7 @@ def _main() -> int:
             sort_keys=True,
             separators=(",", ":"),
         ).encode()
-        if len(output) > MAX_OUTPUT:
+        if len(output) > (MAX_BYTES if op == "collect" else MAX_OUTPUT):
             return 65
     except InvalidTransform as error:
         return {"missing_id": 69, "duplicate_id": 68, "unknown_id": 67}.get(

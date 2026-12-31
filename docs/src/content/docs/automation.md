@@ -72,3 +72,9 @@ kora schedule resume classify_support --json
 ```
 
 Confirm `"paused": false` and a future UTC timestamp in `next_fire_at`. For a complete weekly report walkthrough using CLI scheduling and MCP reads, see [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md).
+
+## Rotate the scope of scheduled runs
+
+In Personal, add `rotation=Rotation(targets=[RotationTarget(id="api", params={"path":"src/api"}), RotationTarget(id="cli", params={"path":"src/cli"})])` to `@graph`. Import both classes from `kora.graph`. Read the selected ID and parameters in `PARAMS` under `_rotation`. Each accepted automatic selection advances once. Retries, skipped triggers and preflight leave the cursor alone. Set `on_failure="hold"` to repeat the last target after a failed run.
+
+Inspect the next target with `kora rotation show component_hardening --json`. A manual `kora trigger component_hardening --rotation-target cli` selects a target without advancing the cursor.

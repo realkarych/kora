@@ -298,3 +298,15 @@ class Schema(Config):
     read_only: bool | MISSING = MISSING
     write_only: bool | MISSING = MISSING
     deprecated: bool | MISSING = MISSING
+
+
+@dataclass(frozen=True, slots=True)
+class RotationTarget(Config):
+    id: str
+    params: dict[str, JsonValue]
+
+
+@dataclass(frozen=True, slots=True)
+class Rotation(Config):
+    targets: list[RotationTarget]
+    on_failure: Literal["advance", "hold"] = "advance"

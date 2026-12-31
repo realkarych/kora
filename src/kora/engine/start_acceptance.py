@@ -17,6 +17,7 @@ from kora.db.connection import (
     DatabaseSnapshotRejected,
 )
 from kora.db.cron import DueCron
+from kora.db.graph_state import select_rotation
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.maintenance import NativeReadExpired, NativeReadUnavailable
@@ -40,6 +41,7 @@ from kora.engine.graph_snapshot import acquire_graph_snapshot
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT, TransitionLocks
 from kora.engine.promotion_admission import record_manual_promotion_admission
+from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.run_promotion_read import INPUT_SENTINEL
 from kora.engine.start_capacity import (
     CapacityOutcome,
@@ -902,11 +904,29 @@ async def accept_locked_start(
             await connection.execute(insert(run).values(**run_values))
         else:
             await GraphAccounts().insert_run(connection, run_values)
+        params = acceptance.request.parameter_bytes()
+        if facts.rotation is not None:
+            target = await select_rotation(
+                connection,
+                facts.namespace_id,
+                facts.pin.graph_id,
+                facts.rotation,
+                acceptance.request.rotation_target_id,
+                acceptance.run_id,
+                acceptance.at,
+            )
+            params = encode_run_input_value(
+                {
+                    **acceptance.request.parameters(),
+                    "_rotation": target.model_dump(mode="json"),
+                },
+                max_bytes=65536,
+            )
         await connection.execute(
             insert(run_inputs).values(
                 run_id=acceptance.run_id,
                 cel_projection=facts.projection,
-                params=acceptance.request.parameter_bytes(),
+                params=params,
             )
         )
         await connection.execute(insert(inbound_event).values(**receipt_values))

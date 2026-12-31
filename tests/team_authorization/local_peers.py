@@ -103,7 +103,7 @@ def _pi() -> str:
 
 def _codex(answer: str, ready: Path | None) -> str:
     usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
-    config = configuration(Path("@scratch"))
+    config = configuration(Path("@scratch"), team=True)
     config["model_provider"] = MODEL_PROVIDER
     config["model"] = "gpt-5.4"
     config["model_providers"] = {

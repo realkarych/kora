@@ -17,6 +17,8 @@ from kora.graph.authoring import (
     Export,
     Input,
     Review,
+    Rotation,
+    RotationTarget,
     StructuredOutput,
     VcsRef,
 )
@@ -49,11 +51,13 @@ from kora.harness import Harness
 from kora.ir.agent_workspace import (
     HarnessOptions,
     command_argv,
+    local_options,
     pinned_workspace,
     project_name,
 )
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
+from kora.ir.fan_out import list_command, list_schema, lower_fan_out
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
     FEEDBACK_RETRY_HINT,
@@ -85,7 +89,8 @@ from kora.ir.personal_extensions import EXTENSIONS
 from kora.ir.review import ReviewRule
 from kora.ir.scalars import Duration, Expression, HarnessName, NodeId
 from kora.ir.structured_output import same_descriptor
-from kora.ir.topology import BranchNode
+from kora.ir.topology import BranchNode, FanOutNode
+from kora.ir.topology import Rotation as RotationSpec
 from kora.ir.transforms import InvalidTransform, path_text
 from kora.policy import Retry, RetryOn, TriggerRule
 
@@ -388,6 +393,8 @@ def check_graph_statements(function: ast.FunctionDef, *, branching: bool) -> Non
                 "human_input",
                 "check",
                 "subgraph",
+                "fan_out",
+                "rank",
             ):
                 raise SourceRefusal(
                     "Unsupported node.* operation. Check the node method name.",
@@ -719,20 +726,20 @@ def branch_statement(
     )
 
 
-_WORKSPACE_FIELDS = ("repo", "rev", "images", "skills", "mcp")
+_WORKSPACE_FIELDS = ("repo", "rev", "images", "skills", "mcp", "media", "required_mcp")
 
 
 def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
     fields = {key: config[key] for key in _WORKSPACE_FIELDS if key in config}
     options = workspace_options(fields) if fields else {}
-    if (
-        "repo" not in options
-        and "rev" not in options
-        and options.get("images", []) == []
-        and options.get("skills", []) == []
-        and options.get("mcp", False) is False
-    ):
-        return {"workspace": {"repo": "local"}}
+    if "repo" not in options and "rev" not in options:
+        if not local_options(options):
+            raise SourceRefusal(
+                "Use safe relative local files and enable MCP for required servers.",
+                next(iter(fields.values())).lineno,
+            )
+        present = {key: value for key, value in options.items() if value}
+        return {"workspace": {"repo": "local"}, **present}
     options["workspace"] = {
         "repo": options.pop("repo", None),
         "rev": options.pop("rev", None),
@@ -775,9 +782,15 @@ def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
         )
     options: JsonObject = {}
     for key, item in fields(
-        value, set(), optional=("model", "effort", "temperature")
+        value, set(), optional=("model", "effort", "temperature", "disabled_features")
     ).items():
         if (
+            key == "disabled_features"
+            and isinstance(item, ast.List)
+            and name == "Codex"
+        ):
+            options[key] = [literal(feature, feature.lineno) for feature in item.elts]
+        elif (
             isinstance(item, ast.Attribute)
             and is_name(item.value, "harness")
             and item.attr in _HARNESS_CONSTANTS
@@ -1867,8 +1880,14 @@ def graph_syntax(
         bodies = [
             item for item in module.body[:-1] if isinstance(item, ast.FunctionDef)
         ]
-        if not bodies and _fixed_graph(
-            function, branching=branching, branch_imported="branch" in reserved_names
+        if (
+            not bodies
+            and not any(k.arg == "rotation" for k in decorator.keywords)
+            and _fixed_graph(
+                function,
+                branching=branching,
+                branch_imported="branch" in reserved_names,
+            )
         ):
             return parameter_graph(
                 function, decorator, reserved_names, models, branching=branching
@@ -1936,6 +1955,7 @@ class DagSyntax:
     nodes: dict[str, JsonObject]
     line: int
     subgraphs: JsonObject
+    rotation: RotationSpec | None
     assessment: ReviewRule | None
 
 
@@ -2135,6 +2155,28 @@ def _retry(value: ast.expr) -> JsonObject:
     return {"max_attempts": attempts, "retry_on": classes}
 
 
+def _rotation(value: ast.expr | None) -> RotationSpec | None:
+    if value is None:
+        return None
+    options = config_fields(value, Rotation)
+    targets = options.pop("targets")
+    if not isinstance(targets, ast.List):
+        raise SourceRefusal(
+            "Supply a literal list of rotation targets.", targets.lineno
+        )
+    spec = workspace_options(options) if options else {}
+    spec["targets"] = [
+        workspace_options(config_fields(target, RotationTarget))
+        for target in targets.elts
+    ]
+    try:
+        return RotationSpec.model_validate(spec)
+    except ValidationError:
+        raise SourceRefusal(
+            "Use 1 to 64 unique bounded targets and advance or hold.", value.lineno
+        ) from None
+
+
 def _dag(
     function: ast.FunctionDef,
     decorator: ast.Call,
@@ -2144,7 +2186,10 @@ def _dag(
     bodies: list[ast.FunctionDef],
 ) -> DagSyntax:
     graph = fields(
-        decorator, {"namespace", "runtime"}, "DSL016", optional=("params", "review")
+        decorator,
+        {"namespace", "runtime"},
+        "DSL016",
+        optional=("params", "review", "rotation"),
     )
     _fixed_choice(graph["runtime"], Runtime.LOCAL)
     params: JsonObject = (
@@ -2203,7 +2248,8 @@ def _dag(
         params,
         nodes,
         function.lineno,
-        subgraphs,
+        {k: v for k, v in subgraphs.items() if v is not None},
+        _rotation(graph.get("rotation")),
         _review_rule(graph),
     )
 
@@ -2594,6 +2640,102 @@ def _dag_nodes(
                 optional=("when", "then", "otherwise", "cases", "default"),
             )
             declaration["kind"] = "branch"
+        elif any(
+            is_node_call(call, method)
+            for method in ("fan_out", "rank", "state_filter", "discover")
+        ):
+            if definitions is None or not isinstance(call.func, ast.Attribute):
+                raise SourceRefusal("Use a list operation at graph scope.", call.lineno)
+            method = call.func.attr
+            required, optional = {
+                "fan_out": (
+                    {"items", "body"},
+                    ("max_parallel", "max_items", "skip_failures", "state_key", "key"),
+                ),
+                "rank": ({"items", "limit"}, ("score", "flatten", "dedup_by")),
+                "state_filter": ({"items", "state_key"}, ("key",)),
+                "discover": ({"items", "extensions"}, ()),
+            }[method]
+            config = fields(call, required, optional=optional)
+            items = _reference(config.pop("items"), names, imports)
+            if (
+                items.get("type") != "StructuredOutput"
+                or "optional" in items
+                or "path" not in items
+            ):
+                raise SourceRefusal("Select a required array field.", call.lineno)
+            port = default_port = "output"
+            schemas[name] = list_schema()
+            try:
+                if method == "fan_out":
+                    ref = config.pop("body")
+                    if (
+                        not isinstance(ref, ast.Name)
+                        or ref.id not in definitions
+                        or ref.id in subgraphs
+                    ):
+                        raise SourceRefusal(
+                            "Use one distinct @subgraph body per fan out.", call.lineno
+                        )
+                    body = definitions[ref.id]
+                    steps, locals_, _ = _dag_nodes(
+                        body.body[:-1],
+                        reserved,
+                        models,
+                        imports,
+                        {"type": "object"},
+                        None,
+                        subgraphs,
+                    )
+                    last = body.body[-1]
+                    if (
+                        not isinstance(last, ast.Return)
+                        or last.value is None
+                        or len(steps) != 1
+                    ):
+                        raise SourceRefusal(
+                            "Return the output of a single mapped step.", call.lineno
+                        )
+                    export = _reference(
+                        config_fields(last.value, Export)["source"], locals_, imports
+                    )
+                    options = workspace_options(config) if config else {}
+                    wrapper = FanOutNode.model_validate(
+                        {
+                            "kind": "fan_out",
+                            "config": {"body": ref.id, "over": "items", **options},
+                            "inputs": {
+                                "items": {**items, "type": "List[StructuredOutput]"}
+                            },
+                            "outputs": {
+                                "output": {
+                                    "type": "List[StructuredOutput]",
+                                    "collect": "result",
+                                }
+                            },
+                        }
+                    )
+                    generated = lower_fan_out(name, wrapper, steps, export)
+                    subgraphs[ref.id] = None
+                    if nodes.keys() & generated.keys():
+                        raise InvalidTransform(
+                            "Generated fan out names must be distinct."
+                        )
+                    nodes.update(generated)
+                else:
+                    spec = workspace_options(config)
+                    if method in ("state_filter", "discover"):
+                        spec.update({"kind": method, "output_schema": schemas[name]})
+                    nodes[name] = list_command(method, {"items": items}, spec)
+            except (ValidationError, InvalidTransform) as error:
+                raise SourceRefusal(
+                    "Check the bounded list operation."
+                    if isinstance(error, ValidationError)
+                    else str(error),
+                    call.lineno,
+                ) from None
+            names[cast(str, binding)] = _Binding(name, port, default_port)
+            continue
         elif is_node_call(call, "subgraph"):
             config = fields(call, {"body", "max_attempts"})
             ref = config["body"]

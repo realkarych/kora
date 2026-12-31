@@ -447,6 +447,8 @@ DEPLOYMENT_METHODS = {
     "/api/v1/namespaces/{ns}/launchable-graphs": "GET",
     "/api/v1/namespaces/{ns}/launchable-graphs/{graph}": "GET",
     "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology": "GET",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/rotation": "GET",
+    "/api/v1/namespaces/{ns}/graphs/{graph}/state": "GET",
 }
 
 

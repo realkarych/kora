@@ -9,6 +9,7 @@ from kora.db.tables import (
     approval_request,
     attempt,
     attempt_dispatcher,
+    fan_out_item,
     node_instance,
     run,
     wait,
@@ -469,6 +470,14 @@ async def finish_cancelled_run(
 ) -> None:
     context.require_capacity()
     now = normalise_timestamp(context.clock())
+    await context.connection.execute(
+        update(fan_out_item)
+        .where(
+            fan_out_item.c.run_id == context.run_id,
+            fan_out_item.c.status.in_(("pending", "running")),
+        )
+        .values(status="skipped", updated_at=now)
+    )
     reason = "timeout" if timeout else "cancel"
     status = "failed" if timeout else "cancelled"
     if timeout:

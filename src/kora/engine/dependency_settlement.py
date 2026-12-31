@@ -24,6 +24,7 @@ from kora.engine.dependency_rules import (
 )
 from kora.engine.expiry import observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
+from kora.engine.fan_out import item_decision
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.readiness import PreparedReadiness, ReadinessNode
@@ -147,9 +148,25 @@ async def read_dependencies(
                 return DependencyDecision(
                     DependencyOutcome.SKIPPED, "branch_not_selected"
                 )
-    if target.personal_dag and any(
-        entry.optional and states.get(entry.producer) in FAILURES
-        for entry in target.inputs
+    if target.mapped is not None and outcome is DependencyOutcome.SATISFIED:
+        batch = predecessors[0].batch
+        if batch is None:
+            return DependencyDecision(DependencyOutcome.REFUSED)
+        item = await item_decision(
+            connection, run_id, target.path, target.mapped, batch
+        )
+        if item is not DependencyOutcome.SATISFIED:
+            return DependencyDecision(
+                item,
+                "branch_not_selected" if item is DependencyOutcome.SKIPPED else None,
+            )
+    if (
+        target.personal_dag
+        and not target.collect_skips
+        and any(
+            entry.optional and states.get(entry.producer) in FAILURES
+            for entry in target.inputs
+        )
     ):
         return DependencyDecision(
             DependencyOutcome.UPSTREAM_FAILED, "required_input_unavailable"

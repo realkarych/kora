@@ -45,6 +45,9 @@ EXAMPLE = Path(__file__).resolve().parents[2] / "examples/ci-decision/graph.py"
 async def test_preflight_source_checks_the_intended_graph_without_a_run(
     storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
 ) -> None:
+    executable = storage_dir / "unused"
+    executable.write_bytes(b"recorded")
+    executable.chmod(0o700)
     async with personal(storage_dir, api_capture, preparer, []) as app:
         command = ("preflight", str(EXAMPLE))
 

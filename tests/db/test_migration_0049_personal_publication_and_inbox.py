@@ -6,8 +6,9 @@ from sqlalchemy.util import await_
 
 from kora.db.connection import Database, DatabaseSettings
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
-from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION, TABLES
+from kora.db.personal_publication_v1 import TABLES
 from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.db.team_authorization_schema import personal_publication_available
 from tests.db.cancel_cause_support import migration_lock_count
 from tests.db.closing import CONDITION_DEADLINE_SECONDS, ConnectionLedger
@@ -34,8 +35,8 @@ async def test_upgrade_from_runtime_foundations(
     assert valid
     assert (report.from_revision, report.to_revision, report.steps) == (
         RUNTIME_FOUNDATIONS_REVISION,
-        PERSONAL_PUBLICATION_REVISION,
-        1,
+        STATE_ROTATION_REVISION,
+        2,
     )
     assert rerun.steps == 0
     assert {name for name, _ in TABLES} <= set(names)
@@ -110,5 +111,5 @@ async def test_cancel_during_outbox_creation_rolls_back_all_tables(
     assert held == ledger.outstanding == migrating.units_in_flight() == 0
     assert revision == RUNTIME_FOUNDATIONS_REVISION
     assert absent
-    assert retry.steps == 1
-    assert retry.to_revision == PERSONAL_PUBLICATION_REVISION
+    assert retry.steps == 2
+    assert retry.to_revision == STATE_ROTATION_REVISION

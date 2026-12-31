@@ -18,12 +18,15 @@ class WorkerDispatch:
         registration: WorkerRegistration,
         identifiers: IdentifierGenerator,
         stop: asyncio.Event,
+        *,
+        wake: asyncio.Event | None = None,
     ) -> None:
         if not 1 <= registration.capacity <= MAX_SLOTS:
             raise AgentExecutionRefused()
         self.registration = registration
         self.identifiers = identifiers
         self.stop = stop
+        self._wake = wake
         self._lock = asyncio.Lock()
         self._registered = False
         self._draining = False
@@ -80,6 +83,8 @@ class WorkerDispatch:
                     raise AgentExecutionRefused()
                 self._registered = True
             while not self._draining and not self.stop.is_set():
+                if self._wake is not None:
+                    self._wake.clear()
                 response = await claims.claim_worker(
                     identity.name,
                     WorkerClaimRequest(
@@ -92,6 +97,17 @@ class WorkerDispatch:
                 )
                 if response.claim is not None:
                     return response.claim
+                if self._draining or self.stop.is_set():
+                    break
+                if self._wake is not None:
+                    if self._wake.is_set():
+                        continue
+                    try:
+                        async with asyncio.timeout(0.5):
+                            await self._wake.wait()
+                    except TimeoutError:
+                        continue
+                    continue
                 try:
                     async with asyncio.timeout(0.5):
                         await self.stop.wait()

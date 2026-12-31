@@ -6,6 +6,7 @@ from kora.db.tables import node_instance, run, worker
 from kora.db.worker_heartbeats import heartbeat_attempt as read_attempt
 from kora.engine.claim_context import ClaimNode, ClaimRun, ClaimWorker, claim_record
 from kora.engine.expiry_context import ExpiryContext
+from kora.engine.fan_out import cancelled_item
 from kora.engine.heartbeat_context import admit_heartbeat
 from kora.engine.worker_history import HistoryAccessRejected
 from kora.protocols.authentication import Principal
@@ -50,6 +51,8 @@ async def lock_heartbeat_worker(
     principal: Principal,
     limits: HistoryReadLimits,
     worker_bytes: int,
+    *,
+    personal_attempt: str | None = None,
 ) -> bool:
     admit_heartbeat(limits, worker_bytes, authority)
     cancelled = (
@@ -58,6 +61,8 @@ async def lock_heartbeat_worker(
         )
         == "cancelled"
     )
+    if not cancelled and personal_attempt is not None:
+        cancelled = await cancelled_item(authority, personal_attempt)
     if cancelled:
         await authority.locks.acquire_scopes(
             authority.capacity_scopes(principal.runtime)

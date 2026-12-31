@@ -17,8 +17,8 @@ from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgrade
 from kora.db.first_claim_catalog_v1 import FIRST_CLAIM_CATALOG_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
-from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.run_event_page_v1 import RUN_EVENT_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.db.tables import (
     graph_account_revision,
     metadata,
@@ -113,8 +113,8 @@ async def test_team_upgrade_preserves_history_and_never_invents_accounts(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         FIRST_CLAIM_CATALOG_REVISION,
-        PERSONAL_PUBLICATION_REVISION,
-        14,
+        STATE_ROTATION_REVISION,
+        15,
     )
     assert repeat.steps == 0
     await assert_upgraded(settings, before)
@@ -171,7 +171,7 @@ async def test_interrupted_team_upgrade_rolls_back_and_resumes(
     assert revision == FIRST_CLAIM_CATALOG_REVISION
     assert not available
     assert restored == before
-    assert resumed.steps == 14
+    assert resumed.steps == 15
     await assert_upgraded(settings, before)
 
 
@@ -197,9 +197,9 @@ async def test_personal_state_requires_explicit_upgrade_in_place(
     with pytest.raises(StartupRefused):
         await prepare_database(settings, True, clock)
     refused = sqlite_files(path)
-    await expect_upgrade(settings, FIRST_CLAIM_CATALOG_REVISION, 14)
+    await expect_upgrade(settings, FIRST_CLAIM_CATALOG_REVISION, 15)
     updated = sqlite_files(path)
-    await expect_upgrade(settings, PERSONAL_PUBLICATION_REVISION, 0)
+    await expect_upgrade(settings, STATE_ROTATION_REVISION, 0)
     unchanged = sqlite_files(path)
     same, present = prepare_directory(tmp_path)
     result = await prepare_database(same, present, clock)
@@ -375,7 +375,7 @@ async def test_team_grants_tokens_and_revision_bindings_survive_refused_downgrad
 
     with pytest.raises(
         RuntimeError,
-        match="^restore a compatible backup to downgrade personal publication$",
+        match="^restore a compatible backup to downgrade state rotation$",
     ):
         async with database.migration_connection() as migrator:
             await migrator.run_sync(

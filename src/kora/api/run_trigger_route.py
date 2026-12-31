@@ -252,12 +252,14 @@ async def _trigger(
             if body.graph_version is None
             else body.graph_version.removeprefix(GRAPH_VERSION_PREFIX),
             allow_unenforced_secrets=body.allow_unenforced_secrets,
+            rotation_target_id=body.rotation_target_id,
         )
     except StartRecordRejected:
         return request_rejection(RequestRejection.PARAMETERS, request_id=request_id)
     key = services.identifiers.new() if key is None else key
     deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
-    gate = pending.setdefault((namespace_id, graph_id, key), asyncio.Lock())
+    gate_key = "" if services.selection.personal else key
+    gate = pending.setdefault((namespace_id, graph_id, gate_key), asyncio.Lock())
     prepare = manual_start_preparation(services, start, key)
     acquired = False
 

@@ -19,6 +19,8 @@ from kora.engine.admission_snapshot import (
     AdmissionCandidateUnavailable,
     AdmissionDependencies,
     AdmissionSnapshotLimits,
+    PreparedGraphCache,
+    PreparedGraphCacheEntry,
     acquire_admission_snapshot,
 )
 from kora.engine.attempt_capacity import PreparedGraphCaps, prepare_graph_caps
@@ -187,20 +189,40 @@ def _prepare(
     reservation: AdmissionPreparationReservation,
     subgraphs: bool,
     body: BodyIteration | None,
+    graph_cache: PreparedGraphCache | None = None,
 ) -> PreparedAdmissionSnapshot:
-    checked = checked_admission_graph(acquired.graph, limits.snapshot)
-    cap_checked = (
-        checked
-        if acquired.cap_graph is acquired.graph
-        else checked_admission_graph(acquired.cap_graph, limits.snapshot)
-    )
     maximum = limits.snapshot.graph.resources.logical.ir_bytes
-    readiness = (
-        ordinary_readiness(checked, maximum, body)
-        if subgraphs
-        else prepare_readiness(checked, max_ir_bytes=maximum)
+    cached = (
+        None
+        if graph_cache is None or acquired.cap_graph is not acquired.graph
+        else graph_cache.get(acquired.graph, limits.snapshot.graph, subgraphs, body)
     )
-    caps = prepare_graph_caps(cap_checked, max_ir_bytes=maximum)
+    if cached is not None:
+        checked = cached.checked
+        cap_checked = checked
+        readiness = cached.readiness
+        caps = cached.caps
+    else:
+        checked = checked_admission_graph(acquired.graph, limits.snapshot)
+        cap_checked = (
+            checked
+            if acquired.cap_graph is acquired.graph
+            else checked_admission_graph(acquired.cap_graph, limits.snapshot)
+        )
+        readiness = (
+            ordinary_readiness(checked, maximum, body)
+            if subgraphs
+            else prepare_readiness(checked, max_ir_bytes=maximum)
+        )
+        caps = prepare_graph_caps(cap_checked, max_ir_bytes=maximum)
+        if graph_cache is not None and acquired.cap_graph is acquired.graph:
+            graph_cache.put(
+                acquired.graph,
+                limits.snapshot.graph,
+                subgraphs,
+                body,
+                PreparedGraphCacheEntry(checked, readiness, caps),
+            )
     decode_run_input_value(acquired.params, max_bytes=limits.snapshot.inputs.params)
     encoding = acquired.graph.physical.encoding
     policy = NamespacePolicyConfiguration.prepare(
@@ -235,6 +257,7 @@ async def prepare_admission_snapshot(
     subgraphs: bool = False,
     body: BodyIteration | None = None,
     dependencies: AdmissionDependencies | None = None,
+    graph_cache: PreparedGraphCache | None = None,
 ) -> PreparedAdmissionSnapshot:
     acquired: AcquiredAdmissionSnapshot | None = None
     prepared: PreparedAdmissionSnapshot | None = None
@@ -257,7 +280,16 @@ async def prepare_admission_snapshot(
             body=body,
             dependencies=dependencies,
         )
-        prepared = _prepare(acquired, limits, reservation, subgraphs, body)
+        prepared = _prepare(
+            acquired,
+            limits,
+            reservation,
+            subgraphs,
+            body,
+            graph_cache
+            if graph_cache is not None
+            else (None if dependencies is None else dependencies.graph_cache),
+        )
         await asyncio.sleep(0)
         require_snapshot_time(deadline)
         if dependencies is not None and body is None:

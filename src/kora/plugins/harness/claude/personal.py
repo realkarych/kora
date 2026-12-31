@@ -159,18 +159,20 @@ def claude_input(prompt: str, workspace: AgentWorkspace) -> bytes:
     content: list[JsonValue] = [{"type": "text", "text": prompt}]
     try:
         remaining = SKILL_BYTES
+        skills_root = workspace.skills_root or workspace.root
         for path in workspace.skills:
-            name = path.relative_to(workspace.root)
-            data = _read_file(workspace.root, path, remaining)
+            name = path.relative_to(skills_root)
+            data = _read_file(skills_root, path, remaining)
             remaining -= len(data)
             text = data.decode()
             if not text.strip() or "\0" in text:
                 raise PersonalTurnError("invalid_attachment")
             content.append({"type": "text", "text": f"Skill {name}\n{text}"})
         remaining = MAX_IMAGE_BYTES
+        images_root = workspace.images_root or workspace.root
         for path in workspace.images:
-            name = path.relative_to(workspace.root)
-            data = _read_file(workspace.root, path, remaining)
+            name = path.relative_to(images_root)
+            data = _read_file(images_root, path, remaining)
             remaining -= len(data)
             content.append(
                 {

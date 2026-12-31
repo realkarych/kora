@@ -1,4 +1,6 @@
+import json
 from collections.abc import Callable
+from hashlib import sha256
 from typing import cast
 
 from pydantic import ValidationError
@@ -31,6 +33,7 @@ DESCRIPTORS: dict[str, Callable[[], JsonObject]] = {
     "AgentSession": agent_session_revision_descriptor,
     "CommandResult": command_result_revision_descriptor,
 }
+_VALIDATED_BUILTINS: set[tuple[str, str, str, str]] = set()
 
 
 def read_document_object(text: str, budget: TextBudget) -> JsonObject:
@@ -64,6 +67,7 @@ def type_sources(
         raise GraphValueRejected(GraphValueFailure.INVALID)
     roots: dict[str, JsonObject] = {}
     descriptors: dict[str, JsonObject | None] = {}
+    builtin_keys: dict[str, tuple[str, str, str, str]] = {}
     for name, contract in document.type_contracts.items():
         if isinstance(contract, BuiltinTypeContract):
             definition = builtin_schema_definition(name, contract.builtin_revision)
@@ -75,15 +79,28 @@ def type_sources(
                 raise GraphValueRejected(GraphValueFailure.INVALID)
             roots[name] = definition.schema
             descriptors[name] = descriptor
+            builtin_keys[name] = (
+                name,
+                contract.builtin_revision,
+                definition.file_digest,
+                sha256(
+                    json.dumps(definition.schema, sort_keys=True).encode("utf-8")
+                ).hexdigest(),
+            )
         else:
             roots[name] = contract.schema_
             descriptors[name] = None
     references = SavedReferences(roots)
     keywords = KeywordValidation(invalid_schema)
     for name, root in roots.items():
+        key = builtin_keys.get(name)
+        if key is not None and key in _VALIDATED_BUILTINS:
+            continue
         validate_schema(
             root, contract_location(name), references, keywords, invalid_schema
         )
+        if key is not None:
+            _VALIDATED_BUILTINS.add(key)
     return roots, descriptors
 
 

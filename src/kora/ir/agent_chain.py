@@ -5,7 +5,9 @@ from pydantic import MISSING
 from kora.ir.agent_workspace import (
     AGENT_FIELDS,
     HARNESS_FIELDS,
+    LOCAL_FIELDS,
     PERSONAL_HARNESSES,
+    local_options,
     repository_request,
 )
 from kora.ir.json import JsonObject
@@ -37,7 +39,8 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
         and config.harness in PERSONAL_HARNESSES
         and (
             (
-                frozenset(raw) - HARNESS_FIELDS == AGENT_FIELDS
+                frozenset(raw) - HARNESS_FIELDS - LOCAL_FIELDS == AGENT_FIELDS
+                and local_options(raw)
                 and raw["workspace"] == {"repo": "local"}
             )
             or repository_request(raw) is not None

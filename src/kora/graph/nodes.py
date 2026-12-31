@@ -25,6 +25,7 @@ from kora.graph.references import (
     GitStep,
     Port,
     ReportStep,
+    Selection,
     SelectorStep,
     StructuredStep,
     SubgraphStep,
@@ -38,6 +39,50 @@ from kora.policy import Retry, TriggerRule
 
 class Nodes:
     """Step declarations available under node in a graph or a subgraph body."""
+
+    @staticmethod
+    def fan_out(
+        node_id: str,
+        /,
+        *,
+        items: Port | Selection,
+        body: SubgraphBody,
+        max_parallel: int = 1,
+        max_items: int = 64,
+        skip_failures: bool = False,
+        state_key: str | None = None,
+        key: str = "id",
+    ) -> TransformStep:
+        """Map a single-step body over the list. PARAMS inside the body is one item."""
+        static_only()
+
+    @staticmethod
+    def discover(
+        node_id: str, /, *, items: Port | Selection, extensions: list[str]
+    ) -> TransformStep:
+        """List matching media under the selected directories in the media root."""
+        static_only()
+
+    @staticmethod
+    def state_filter(
+        node_id: str, /, *, items: Port | Selection, state_key: str, key: str = "id"
+    ) -> TransformStep:
+        """Snapshot unseen items in source order."""
+        static_only()
+
+    @staticmethod
+    def rank(
+        node_id: str,
+        /,
+        *,
+        items: Port | Selection,
+        limit: int,
+        score: str | None = None,
+        flatten: str | None = None,
+        dedup_by: str | None = None,
+    ) -> TransformStep:
+        """Flatten, rank and deduplicate items before taking the first K."""
+        static_only()
 
     @staticmethod
     def step(
@@ -113,6 +158,8 @@ class Nodes:
         repo: str | MISSING = MISSING,
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
+        media: list[str] | MISSING = MISSING,
+        required_mcp: list[str] | MISSING = MISSING,
         skills: list[str] | MISSING = MISSING,
         mcp: bool | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
@@ -136,6 +183,8 @@ class Nodes:
         repo: str | MISSING = MISSING,
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
+        media: list[str] | MISSING = MISSING,
+        required_mcp: list[str] | MISSING = MISSING,
         skills: list[str] | MISSING = MISSING,
         mcp: bool | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
@@ -199,6 +248,8 @@ class Nodes:
         repo: str | MISSING = MISSING,
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
+        media: list[str] | MISSING = MISSING,
+        required_mcp: list[str] | MISSING = MISSING,
         skills: list[str] | MISSING = MISSING,
         mcp: bool | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,

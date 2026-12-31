@@ -8,7 +8,7 @@ from kora.db.graph_catalog import read_graph_entries
 from kora.db.graph_deployment_reads import StoredGraphVersion
 from kora.db.migrations import database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
-from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.db.tables import graph_default
 from kora.db.team_authorization_v1 import TEAM_AUTHORIZATION_REVISION
 from tests.db.seed import Seeder
@@ -59,8 +59,8 @@ async def test_old_graph_keeps_its_latest_version_and_accepted_run(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         TEAM_AUTHORIZATION_REVISION,
-        PERSONAL_PUBLICATION_REVISION,
-        13,
+        STATE_ROTATION_REVISION,
+        14,
     )
     assert ready
     assert current == history

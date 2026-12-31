@@ -40,7 +40,7 @@ from kora.ir.agent_workspace import (
 from kora.ir.checked_review import KINDS
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.document import GraphDocument
-from kora.ir.personal_dag import MAX_NODES
+from kora.ir.personal_dag import MAX_EXPANDED_NODES
 from kora.ir.topology import AgentNode, CommandNode
 
 MAX_PROMOTION_NODES = 4
@@ -63,7 +63,7 @@ async def _resolve_ref(
 def staging_node_limit(*, personal_codex: bool, checked_reviews: bool) -> int:
     if checked_reviews:
         return 0 if personal_codex else len(KINDS)
-    return MAX_NODES if personal_codex else MAX_PROMOTION_NODES
+    return MAX_EXPANDED_NODES if personal_codex else MAX_PROMOTION_NODES
 
 
 def recorded_inventory(nodes: dict[str, str]) -> bool:

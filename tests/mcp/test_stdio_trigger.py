@@ -395,6 +395,8 @@ async def test_mcp_trigger(
         "kora_launchable_graphs",
         "kora_schedule",
         "kora_webhook",
+        "kora_rotation_show",
+        "kora_state_show",
         "kora_personal_inbox",
         "kora_inbox",
         "kora_respond",

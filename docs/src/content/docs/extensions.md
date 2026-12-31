@@ -97,3 +97,11 @@ kora personal-inbox ack "$item_id" --json
 ```
 
 A live `github` target requires a nonempty `change` from a VcsRef. If you supply a command check, it must pass on that exact patch. Kora opens a draft PR and never merges it. A live `telegram` target sends the input's `text` within the configured UTF-8 byte limit. Unconfigured destinations fail. GitLab and Confluence support preview only. Reading results and actions never repeats a publication.
+
+## Process a bounded list in Personal
+
+Use `node.discover("files", items=select(PARAMS, "channels"), extensions=[".mp4"])` to list local files under named subdirectories of `KORA_MEDIA_ROOT`. Supply channel names as a JSON array. Each item includes its channel, relative file path and a stable ID equal to that path. Use immutable filenames. Pass the list to `node.state_filter("new_files", items=select(files.output, "items"), state_key="seen")`.
+
+Use `node.fan_out("read", items=select(new_files.output, "items"), body=inspect_file, max_items=10, max_parallel=2, skip_failures=True, state_key="seen")`. Define `inspect_file` as a single-step `@subgraph` that reads one item through `PARAMS` and returns an `Export` of its structured output. Limit the input with `node.rank` before mapping if overflow is expected. Kora rejects excess items and nested fan-out.
+
+Collection preserves input order. An empty list succeeds. Skipping failures requires at least one success for a nonempty list. Each success records its key, even for an empty answer. Failed items remain eligible. Inspect recent keys with `kora state show video_ideas --json`. Rank the result with `node.rank("top", items=select(read.output, "items"), flatten="ideas", score="score", dedup_by="key", limit=3)`. Use a separate publishing step with a stable deduplication key.

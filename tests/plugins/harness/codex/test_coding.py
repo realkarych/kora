@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sys
 import traceback
 from dataclasses import replace
@@ -104,10 +105,10 @@ def test_launch_gives_codex_only_the_profile_and_shell_a_private_home(
         "CODEX_HOME": str(HOME),
         "CODEX_SQLITE_HOME": str(root),
     }
-    assert {value for flag, value in pairs if flag == "--disable"} == DISABLED
+    assert {value for flag, value in pairs if flag == "--disable"} == set()
     assert {value for flag, value in pairs if flag == "--enable"} == ENABLED
     assert {
-        r'projects={"/fixture/work/dev \"tree\""={trust_level="trusted"}}',
+        r'projects={"/fixture/work/dev \"tree\""={trust_level="untrusted"}}',
         'model_provider="openai"',
         'sandbox_mode="workspace-write"',
         "sandbox_workspace_write.network_access=true",
@@ -161,7 +162,8 @@ def start(
 
 def configuration(fault: str) -> dict[str, object]:
     features = dict.fromkeys(DISABLED, False) | dict.fromkeys(ENABLED, True)
-    features["hooks"] = fault == "hooks"
+    features["hooks"] = True
+    features["plugins"] = True
     return {
         "config": {
             "model_provider": "openai",
@@ -209,7 +211,18 @@ def configuration(fault: str) -> dict[str, object]:
             },
         },
         "origins": {
-            "mcp_servers.owner.command": {"name": {"type": "user"}},
+            "mcp_servers.owner.command": {
+                "name": {"type": "plugin" if fault == "plugin" else "user"}
+            },
+            **(
+                {
+                    f"{fault.removeprefix('repo_')}.example.enabled": {
+                        "name": {"type": "project"}
+                    }
+                }
+                if fault.startswith("repo_")
+                else {}
+            ),
             "mcp_servers.owner.enabled_tools.0": {"name": {"type": "user"}},
             "mcp_servers.optional.url": {"name": {"type": "user"}},
             "mcp_servers.inactive.command": {"name": {"type": "user"}},
@@ -280,6 +293,7 @@ def server_status(
         servers["owner"] = {
             "name": "owner",
             "pluginId": "extra" if fault == "plugin" else None,
+            "environmentId": "remote" if fault == "remote" else "local",
             "runtimeStatus": "starting" if fault == "unstable" else "connected",
             "tools": {"echo": {"name": "echo"}},
         }
@@ -341,6 +355,10 @@ async def startup(
     if fault in (
         "env",
         "hooks",
+        "repo_plugins",
+        "repo_apps",
+        "repo_skills",
+        "missing_request",
         "notify",
         "roots",
         "wildcard",
@@ -359,7 +377,12 @@ async def startup(
             "forceReload": True,
         }
         skills = [
-            {"name": "review", "path": str(path), "enabled": fault != "skill"}
+            {
+                "name": "review",
+                "path": str(path),
+                "enabled": fault != "skill",
+                "pluginId": "extra" if fault == "plugin" else None,
+            }
             for path in coding.skills
         ]
         await respond({"data": [{"cwd": str(WORK), "skills": skills, "errors": []}]})
@@ -426,13 +449,18 @@ async def startup(
     else:
         assert await request(connection, "mcpServerStatus/list") == listing
         await respond({"data": list(servers.values()), "nextCursor": None})
-    if fault:
+    if fault and fault != "plugin":
         return
+    prompt = PROMPT
+    if coding.media:
+        prompt += "\n\nRead-only local attachments (JSON)\n" + json.dumps(
+            [{"path": str(path), "mime": "video/mp4"} for path in coding.media]
+        )
     assert await request(connection, "turn/start") == {
         "threadId": THREAD_ID,
         "outputSchema": SCHEMA,
         "input": [
-            {"type": "text", "text": PROMPT},
+            {"type": "text", "text": prompt},
             *({"type": "localImage", "path": str(path)} for path in coding.images),
             *(
                 {"type": "skill", "name": "review", "path": str(path)}
@@ -597,7 +625,12 @@ async def test_agent_uses_native_tools_and_only_the_terminal_answer(
         ("wrong_named_server", ChatGPTFailure.TOOLS),
         ("paged", ChatGPTFailure.TOOLS),
         ("unstable", ChatGPTFailure.TOOLS),
-        ("plugin", ChatGPTFailure.TOOLS),
+        ("remote", ChatGPTFailure.TOOLS),
+        ("repo_plugins", ChatGPTFailure.CONFIG),
+        ("repo_apps", ChatGPTFailure.CONFIG),
+        ("repo_skills", ChatGPTFailure.CONFIG),
+        ("unsupported_media", ChatGPTFailure.TOOLS),
+        ("missing_request", ChatGPTFailure.TOOLS),
     ],
 )
 @pytest.mark.asyncio
@@ -608,6 +641,11 @@ async def test_coding_fails_closed_before_sending_the_prompt(
         CODING,
         skills=(WORK / "skills" / "reviewer" / "SKILL.md",),
         mcp=fault != "owner",
+        disabled_features=("hooks",) if fault == "hooks" else (),
+        mcp_servers=("project",) if fault == "missing_request" else (),
+        media=(Path("/staged/private.unknown"),)
+        if fault == "unsupported_media"
+        else (),
     )
     async with wire() as connection:
         task = start(connection, PersonalUsageSink(), coding=coding)
@@ -765,7 +803,11 @@ async def test_native_mcp_calls_require_a_discovered_tool_on_that_server(
         (observed({**SLEEP, "durationMs": -1}), ChatGPTFailure.TOOLS),
         (observed({**SLEEP, "durationMs": True}), ChatGPTFailure.TOOLS),
         (observed({**SLEEP, "durationMs": 2**64}), ChatGPTFailure.TOOLS),
-        (observed({**SLEEP, "pluginId": PRIVATE_CANARY}), ChatGPTFailure.TOOLS),
+        (observed({**SLEEP, "pluginId": ""}), ChatGPTFailure.TOOLS),
+        (
+            observed({**SLEEP, "pluginId": "sample", "environmentId": "remote"}),
+            ChatGPTFailure.TOOLS,
+        ),
         (observed(SLEEP, thread_id="other"), ChatGPTFailure.TOOLS),
         (
             terminal_frame(terminal_params([SLEEP], thread=THREAD_ID, turn=TURN)),
@@ -917,3 +959,36 @@ async def test_coding_preflight_closes_without_launch(
     assert closure.evidence.runtime is not None
     assert closure.evidence.runtime.scope == EvidenceScope.NO_RUNNER_STARTED
     assert not sink.ledger.rows()
+
+
+@pytest.mark.asyncio
+async def test_personal_plugin_skill_and_discovered_local_mcp_tool() -> None:
+    coding = replace(
+        CODING,
+        skills=(WORK / "plugin/SKILL.md",),
+        media=(Path('/staged/a"b.mp4'), Path("/staged/video.MP4")),
+        mcp=True,
+        mcp_servers=("owner", "optional"),
+    )
+    plugin = {"pluginId": "extra", "environmentId": "local"}
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+        await startup(connection, coding, fault="plugin")
+
+        await connection.send(
+            observed({**plugin, "type": "plugin", "id": "plugin"}),
+            observed(
+                {
+                    **plugin,
+                    "type": "mcpToolCall",
+                    "id": "call",
+                    "server": "owner",
+                    "tool": "echo",
+                }
+            ),
+            ANSWER,
+        )
+        turn = await task
+
+    assert turn.model == "fixture"
+    assert not owned_tasks()

@@ -808,3 +808,14 @@ For Claude Code, Codex or Pi [Docker worker qualification](architecture.md#optin
 The Docker worker compares the worker incarnation with `runtime.incarnation_id` in the Docker configuration. If the worker incarnation is unset or differs, startup still reports `worker_runtime_unavailable`. The structured `team_worker_http.refused` diagnostic names `runtime.incarnation_id` in `mismatch` and omits both values.
 
 Container and Compose deployment assets for the decoupled stack live in [`deploy/team-server/`](../deploy/team-server/README.md).
+
+## Personal rotation and state
+
+Use authenticated GET requests under `/api/v1/namespaces/{ns}/graphs/{graph}`. The `/rotation` response includes the graph, ordered targets, current and next target IDs, last automatic run ID, selection count and update time. The `/state` response lists the 100 most recently updated keys, their last run IDs and timestamps, and `has_more`. Both require namespace result access. No mutation endpoint is exposed.
+
+| HTTP suffix | KoraClient | CLI | Operating MCP |
+| --- | --- | --- | --- |
+| `/rotation` | `get_rotation` | `rotation show` | `kora_rotation_show` |
+| `/state` | `get_graph_state` | `state show` | `kora_state_show` |
+
+Manual starts accept `rotation_target_id` or `--rotation-target`. The selector participates in receipt identity. Personal preflight checks installed executables, declared local files, required MCP entries and direct publisher bindings offline. It leaves runtime authentication, media decoding and remote permissions unverified.

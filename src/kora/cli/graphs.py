@@ -61,6 +61,7 @@ from kora.client.transport import (
     DeployedGraphVersion,
     GraphDefault,
     GraphPreflight,
+    GraphState,
     SavedRunResult,
     StagedCandidate,
     TriggeredRun,
@@ -108,6 +109,16 @@ DEPLOY_FINISHED: EventSpec = CATALOG.register(
         CLI_COMPONENT,
         Level.DEBUG,
         "kora deploy finished",
+        {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
+    )
+)
+
+GRAPH_STATE_FINISHED: EventSpec = CATALOG.register(
+    EventSpec(
+        "cli.graph_state.finished",
+        CLI_COMPONENT,
+        Level.DEBUG,
+        "personal graph state lookup finished",
         {"outcome": FieldKind.STRING, "code": FieldKind.STRING},
     )
 )
@@ -578,6 +589,7 @@ class TriggerOptions:
     idempotency_key: str | None
     allow_unenforced_secrets: bool
     parameters: tuple[str, ...] = ()
+    rotation_target_id: str | None = None
     wait: bool = False
     timeout: str | None = None
 
@@ -619,6 +631,7 @@ def trigger_command(
             params=params,
             graph_version=options.graph_version,
             allow_unenforced_secrets=options.allow_unenforced_secrets,
+            rotation_target_id=options.rotation_target_id,
         )
     except (NumericParameterError, ParameterSyntaxError) as error:
         invalid_argument(error.message, as_json, details=error.details)
@@ -683,6 +696,7 @@ def trigger_command(
                     params=params,
                     graph_version=deployed.response.graph_version_id,
                     allow_unenforced_secrets=options.allow_unenforced_secrets,
+                    rotation_target_id=options.rotation_target_id,
                 )
             inspect = f"kora launchable-graphs {safe_text(graph)}{follow_up}"
             if start.graph_version is not None:
@@ -742,4 +756,33 @@ def trigger_command(
         api_hints=hints,
         configuration_hint=configuration_hint,
         unknown_hint=f"Kora may already have accepted this start. {retry}",
+    )
+
+
+def graph_state_command(
+    environment: Mapping[str, str],
+    diagnostics: ProcessDiagnostics,
+    namespace: str | None,
+    graph: str,
+    as_json: bool,
+    *,
+    rotation: bool,
+) -> None:
+    async def call() -> GraphState:
+        settings = read_client_settings(environment, CLI_CREDENTIAL_VARIABLE)
+        selected = read_namespace(environment, namespace)
+        if not NAMESPACE.fullmatch(graph):
+            invalid_argument("invalid graph identifier", as_json)
+        async with settings.client(diagnostics) as client:
+            if rotation:
+                return await client.get_rotation(selected, graph)
+            return await client.get_graph_state(selected, graph)
+
+    report(
+        diagnostics,
+        GRAPH_STATE_FINISHED,
+        call,
+        as_json,
+        lambda result: json.dumps(result.document, indent=2),
+        lambda result: result.document,
     )

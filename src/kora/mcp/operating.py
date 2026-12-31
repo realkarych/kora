@@ -26,6 +26,7 @@ from kora.client.transport import (
     GraphDetails,
     GraphListing,
     GraphMap,
+    GraphState,
     InboxResult,
     ListedActions,
     ListedArtifactLineage,
@@ -164,6 +165,7 @@ TRIGGER_SCHEMA: dict[str, object] = {
             "type": "string",
             "description": "Key that makes a repeated start return the saved outcome.",
         },
+        "rotation_target_id": {"type": "string"},
         "allow_unenforced_secrets": {"type": "boolean"},
         "params": {
             "type": "object",
@@ -180,8 +182,19 @@ TRIGGER_DESCRIPTION = (
 )
 RESULT_HINT = 'Read events with kora_runs using mode="events", namespace and run_id.'
 TRIGGER_OPTIONS = frozenset(
-    {"graph_version", "idempotency_key", "allow_unenforced_secrets", "params"}
+    {
+        "graph_version",
+        "idempotency_key",
+        "allow_unenforced_secrets",
+        "params",
+        "rotation_target_id",
+    }
 )
+
+
+class StateArguments(WireRecord):
+    namespace: StrictStr
+    graph: StrictStr
 
 
 class PersonalInboxArguments(PersonalInboxQuery):
@@ -573,6 +586,16 @@ class OperatingTools:
                     input_schema=WebhookCommand.model_json_schema(),
                 ),
                 types.Tool(
+                    name="kora_rotation_show",
+                    description="Inspect Personal graph rotation.",
+                    input_schema=StateArguments.model_json_schema(),
+                ),
+                types.Tool(
+                    name="kora_state_show",
+                    description="Inspect Personal graph state.",
+                    input_schema=StateArguments.model_json_schema(),
+                ),
+                types.Tool(
                     name="kora_personal_inbox",
                     description="List Personal publication notifications. "
                     "Use mode=ack and item to mark one read.",
@@ -663,6 +686,8 @@ class OperatingTools:
             SESSION_TOOL: self._session,
             SCHEDULE_TOOL: self._schedule,
             WEBHOOK_TOOL: self._webhook,
+            "kora_rotation_show": self._rotation,
+            "kora_state_show": self._graph_state,
             "kora_personal_inbox": self._personal_inbox,
             BOUND_INBOX_TOOL: self._bound_inbox,
             BOUND_RESPOND_TOOL: self._bound_respond,
@@ -789,6 +814,24 @@ class OperatingTools:
                 self.client.inbox(reply.namespace, reply.item, answer=answer),
             )
         raise ValueError("Unknown inbox tool.")
+
+    async def _rotation(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            page = StateArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Pass a namespace and graph.")
+        return await self.invoke(
+            "kora_rotation_show", self.client.get_rotation(page.namespace, page.graph)
+        )
+
+    async def _graph_state(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            page = StateArguments.model_validate(arguments)
+        except ValidationError:
+            return usage_error("Pass a namespace and graph.")
+        return await self.invoke(
+            "kora_state_show", self.client.get_graph_state(page.namespace, page.graph)
+        )
 
     async def _personal_inbox(
         self, arguments: dict[str, object]
@@ -1246,6 +1289,7 @@ class OperatingTools:
                 {
                     "params": arguments.get("params", {}),
                     "graph_version": arguments.get("graph_version"),
+                    "rotation_target_id": arguments.get("rotation_target_id"),
                     "allow_unenforced_secrets": arguments.get(
                         "allow_unenforced_secrets", False
                     ),
@@ -1293,6 +1337,7 @@ class OperatingTools:
             | CandidateListing
             | GraphListing
             | GraphDetails
+            | GraphState
             | GraphMap
             | ScheduleResult
             | AdminResult

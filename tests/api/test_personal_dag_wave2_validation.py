@@ -192,6 +192,39 @@ def test_direct_ir_rechecks_body_policy(tmp_path: Path, policy: JsonObject) -> N
     assert not team.deployable
 
 
+def test_retry_budget_counts_one_declared_fan_out(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    definitions = LOOP.split("@graph(")[0].replace(
+        "branch, graph,", "branch, graph, select,"
+    )
+    path.write_text(
+        definitions
+        + """@subgraph
+def annotate():
+    note = node.agent("note", harness=Harness.CODEX, prompt="annotate",
+        inputs=[Input("item", PARAMS)], output_schema=Note)
+    return Export("result", note.summary)
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def workflow():
+    refined = node.subgraph("refine", body=refine_body, max_attempts=2)
+    notes = node.fan_out("notes", items=select(PARAMS, "items"),
+        body=annotate, max_items=64)
+    publish = node.agent("publish", harness=Harness.CODEX, prompt="publish",
+        inputs=[Input("note", refined.result), Input("notes", notes.output)],
+        output_schema=Note)
+"""
+    )
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph), compiled
+    document = GraphDocument.model_validate(compiled.document)
+
+    result = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+
+    assert result.deployable, result.diagnostics.errors
+
+
 def test_native_body_and_expanded_node_bound(tmp_path: Path) -> None:
     path = tmp_path / "graph.py"
     path.write_text(LOOP)

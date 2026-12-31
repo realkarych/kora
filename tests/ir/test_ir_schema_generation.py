@@ -448,8 +448,8 @@ def test_ir_schema_measurement_inventory_preserves_all_actions() -> None:
         sum(previous.samples.values()),
     ) == (359, 1227, 10668)
     for mode in ("validation", "serialization", "render_utf8"):
-        assert manifest[mode]["definitions"] == 55
-        assert manifest[mode]["references"] == 112
+        assert manifest[mode]["definitions"] == 57
+        assert manifest[mode]["references"] == 114
         assert "CriticalPair" in cast("list[str]", manifest[mode]["definition_names"])
         assert cast("int", manifest[mode]["bytes"]) > 65_000
 
