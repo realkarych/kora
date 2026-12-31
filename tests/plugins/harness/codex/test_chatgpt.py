@@ -214,15 +214,20 @@ async def prepare(connection: Wire, fault: str = "") -> None:
     await connection.send(reply(3, {"config": config}))
     if fault == "shell":
         return
+    assert await request(connection, "plugin/installed") == {"cwds": []}
+    await connection.send(reply(4, {"marketplaces": []}))
     params = await request(connection, "thread/start")
-    assert params["config"] == {"mcp_servers.personal.enabled": False}
+    assert params["config"] == {
+        "mcp_servers.personal.enabled": False,
+        "features.apps": False,
+    }
     assert params["environments"] == [local_environment(WORK)]
     assert "baseInstructions" not in params
     assert params["ephemeral"] is True
     assert PRIVATE_CANARY not in str(params)
     response = thread(WORK, network=fault != "network")
     response["thread"] = {**fields(response["thread"]), "cliVersion": "9.8.7"}
-    await connection.send(reply(4, response))
+    await connection.send(reply(5, response))
     if fault == "network":
         return
     listing = await request(connection, "mcpServerStatus/list")
@@ -234,7 +239,7 @@ async def prepare(connection: Wire, fault: str = "") -> None:
     }
     await connection.send(
         reply(
-            5,
+            6,
             {
                 "data": [] if fault == "missing" else [server],
                 "nextCursor": "more" if fault == "paged" else None,
@@ -248,7 +253,7 @@ async def begin(connection: Wire) -> None:
     params = await request(connection, "turn/start")
     assert params["threadId"] == THREAD_ID
     assert params["outputSchema"] == {"type": "object"}
-    await connection.send(reply(6, STARTED))
+    await connection.send(reply(7, STARTED))
 
 
 @pytest.mark.asyncio
@@ -350,7 +355,7 @@ async def test_interruption_joins_the_original_chatgpt_turn() -> None:
         stop.set()
         interrupt = await request(connection, "turn/interrupt")
         await connection.send(
-            reply(7, {}), completed(thread=THREAD_ID, status="interrupted")
+            reply(8, {}), completed(thread=THREAD_ID, status="interrupted")
         )
         turn = await task
 

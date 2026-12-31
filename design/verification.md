@@ -121,6 +121,12 @@ The [check](../tests/plugins/harness/codex/live_chatgpt.py) verifies a private c
 
 This exercises one native session outside CI. Use the installed check below for graph execution. The [wire tests](../tests/plugins/harness/codex/test_chatgpt.py) run without credentials or a model.
 
+On macOS with Codex 0.180.0, the [offline plugin check](../tests/plugins/harness/codex/installed_plugin.py) starts an app server in a temporary profile with network access blocked. It sends no turn. A local plugin command must create a marker in the control run, even after its marketplace changes or disappears. With MCP off or the plugin server ungranted, expect a disabled registration for the installed plugin, no registration for a missing marketplace and refusal before thread startup for a changed server list. The marker must remain absent after shutdown in every protected case.
+
+```sh
+KORA_TEST_CODEX_PLUGIN="$(command -v codex)" uv run --offline --no-sync pytest -q tests/plugins/harness/codex/installed_plugin.py
+```
+
 ### Pi with a ChatGPT subscription
 
 On an Apple silicon Mac, download `pi-darwin-arm64.tar.gz` from the [Pi 1.10.0 release](https://github.com/earendil-works/pi/releases/tag/v1.10.0). Verify and extract it in a new directory. The personal service also accepts other compatible builds, wrappers and symlinks.

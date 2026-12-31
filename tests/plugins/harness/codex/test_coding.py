@@ -417,6 +417,8 @@ async def startup(
         "endpoint",
     ):
         return
+    assert await request(connection, "plugin/installed") == {"cwds": []}
+    await respond({"marketplaces": []})
     if coding.skills:
         assert await request(connection, "skills/extraRoots/set") == {
             "extraRoots": [str(path.parent) for path in coding.skills]
@@ -450,7 +452,10 @@ async def startup(
         "sandbox": "workspace-write",
         "runtimeWorkspaceRoots": [str(WORK)],
         "environments": [LOCAL],
-        "config": {f"mcp_servers.{name}.enabled": False for name in disabled},
+        "config": {
+            **{f"mcp_servers.{name}.enabled": False for name in disabled},
+            **({} if coding.mcp else {"features.apps": False}),
+        },
         "dynamicTools": [],
         "selectedCapabilityRoots": [],
         "useSearchMcp": False,
@@ -1035,7 +1040,7 @@ async def test_stop_interrupts_the_original_turn_and_keeps_observed_usage(
         stop.set()
         interrupt = await request(connection, "turn/interrupt")
         await connection.send(
-            reply(7, {}), completed(thread=THREAD_ID, status="interrupted")
+            reply(8, {}), completed(thread=THREAD_ID, status="interrupted")
         )
         turn = await task
 

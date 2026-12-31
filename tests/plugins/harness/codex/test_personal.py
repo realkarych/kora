@@ -79,7 +79,10 @@ assert request("account/read") == {"refreshToken":False}
 send("account")
 request("config/read")
 send("config")
+assert request("plugin/installed") == {"cwds":[]}
+send("plugins")
 start = request("thread/start")
+assert start["config"] == {"features.apps":False}
 assert start["environments"] == [{
     "environmentId":"local","cwd":os.getcwd(),"runtimeWorkspaceRoots":[os.getcwd()]
 }]
@@ -168,9 +171,10 @@ def server(
             2, {"requiresOpenaiAuth": True, "account": {"type": "chatgpt"}}
         ),
         "config": reply(3, {"config": configuration(root / "scratch")}),
-        "thread": reply(4, thread(workspace)),
-        "tools": reply(5, {"data": [], "nextCursor": None}),
-        "turn": reply(6, STARTED)
+        "plugins": reply(4, {"marketplaces": []}),
+        "thread": reply(5, thread(workspace)),
+        "tools": reply(6, {"data": [], "nextCursor": None}),
+        "turn": reply(7, STARTED)
         + frame({"method": usage.method, "params": usage.params}).decode(),
         "answer": completed(
             thread=THREAD_ID, status="failed", error=detail(error_code)
@@ -179,7 +183,7 @@ def server(
         else terminal_frame(
             terminal_params([item(answer)], thread=THREAD_ID, turn=TURN)
         ).decode(),
-        "interrupt": reply(7, {})
+        "interrupt": reply(8, {})
         + completed(thread=THREAD_ID, status="interrupted").decode(),
     }
     if answer_frames is not None:
@@ -514,7 +518,19 @@ def test_only_personal_accepts_unconfigured_inactive_extension_rows(
     [
         {"runtimeStatus": "connected"},
         {"runtimeStatus": "starting"},
+        {"runtimeStatus": "authenticationRequired"},
+        {"runtimeStatus": "failed"},
         {"runtimeStatus": None},
+        {"serverInfo": {"name": "extension", "version": "1"}},
+        {"serverCapabilities": {"tools": {}}},
+        {
+            "name": "codex_apps",
+            "pluginId": None,
+            "runtimeStatus": "starting",
+            "tools": {
+                "app.read": {"name": "app.read", "annotations": {"readOnlyHint": True}}
+            },
+        },
         {"tools": {"read": {"name": "read"}}},
         {"tools": None},
         {"resources": [{"name": "file"}]},

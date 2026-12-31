@@ -1,5 +1,4 @@
 import asyncio
-import re
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -27,6 +26,11 @@ from kora.plugins.harness.codex.launch_configuration import (
     MODEL_PROVIDER,
     PROVIDER_KEY,
     CodexLaunchProfile,
+)
+from kora.plugins.harness.codex.plugin_servers import (
+    SERVER_LIMIT,
+    SERVER_NAME,
+    plugin_servers,
 )
 from kora.plugins.harness.codex.selected_startup import THREAD_ID, fields, single_entry
 from kora.plugins.harness.codex.terminal_result import (
@@ -74,9 +78,7 @@ _NATIVE_ITEMS = (
 )
 
 
-_SERVER = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _APPS_SERVER = "codex_apps"
-SERVER_LIMIT = 128
 
 
 class NativeItemRefused(ChatGPTRefused):
@@ -119,6 +121,8 @@ class StartupCall:
         _before_turn(notice, team=self.team)
         if self.observe is not None:
             self.observe(notice)
+        elif notice.method == "mcpServer/startupStatus/updated":
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
     async def __call__(
         self, method: str, params: dict[str, object]
@@ -209,7 +213,7 @@ def server_names(config: dict[str, object], provider: str = "openai") -> frozens
         config.get("model_provider") != provider
         or not isinstance(raw, dict)
         or len(servers) > SERVER_LIMIT
-        or any(not _SERVER.fullmatch(name) for name in servers)
+        or any(not SERVER_NAME.fullmatch(name) for name in servers)
     ):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
     return frozenset(servers)
@@ -310,7 +314,7 @@ def check_servers(
         plugin = server.get("pluginId")
         if (
             not isinstance(name, str)
-            or not _SERVER.fullmatch(name)
+            or not SERVER_NAME.fullmatch(name)
             or name in seen
             or not _allowed_plugin(plugin, enabled=plugins and not team)
             or server.get("environmentId") not in (None, "local")
@@ -592,11 +596,13 @@ async def _skills(
     return tuple((available[str(path)], path) for path in paths)
 
 
-async def _start_thread(
+async def start_chatgpt_thread(
     call: StartupCall,
     workspace: AgentWorkspace,
     scratch: Path,
     profile: CodexLaunchProfile | None,
+    *,
+    home: Path,
 ) -> ChatGPTThread:
     cwd = str(workspace.root)
     response = await call("config/read", {"cwd": cwd, "includeLayers": False})
@@ -632,18 +638,31 @@ async def _start_thread(
         if workspace.mcp is True
         else {}
     )
+    mcp = _McpStartup(servers, plugins=plugins)
+    overrides = {
+        f"mcp_servers.{name}.enabled": False for name in sorted(names - servers.keys())
+    }
+    if not call.team and not workspace.mcp:
+        overrides["features.apps"] = False
+    if plugins:
+        registrations = await plugin_servers(call, config.get("plugins", {}), home)
+        if len(names | registrations.servers.keys()) > SERVER_LIMIT:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        for identity in sorted(registrations.unavailable):
+            overrides[f"plugins.{identity}.enabled"] = False
+        for name, identity in registrations.servers.items():
+            if name in servers and servers[name].plugin:
+                mcp.plugin_ids[name] = identity
+            else:
+                overrides[f"plugins.{identity}.mcp_servers.{name}.enabled"] = False
     del config, response, origins
     skills = await _skills(call, cwd, workspace.skills, plugins=plugins)
-    mcp = _McpStartup(servers, plugins=plugins)
     call.observe = mcp.observe
     environment = {"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}
     started = await call(
         "thread/start",
         {
-            "config": {
-                f"mcp_servers.{name}.enabled": False
-                for name in sorted(names - servers.keys())
-            },
+            "config": overrides,
             "cwd": cwd,
             "ephemeral": True,
             "modelProvider": provider,
@@ -778,7 +797,7 @@ async def run_chatgpt_turn(
     ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     del account
-    thread = await _start_thread(call, workspace, scratch, profile)
+    thread = await start_chatgpt_thread(call, workspace, scratch, profile, home=home)
     thread_id, model = thread.thread_id, thread.model
 
     def observe(notice: Notification) -> None:
