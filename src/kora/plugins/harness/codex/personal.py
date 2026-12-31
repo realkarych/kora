@@ -41,6 +41,7 @@ from kora.plugins.harness.codex.chatgpt import (
     run_chatgpt_turn,
     shell_environment,
 )
+from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure
 from kora.plugins.harness.codex.launch_configuration import (
     MODEL_PROVIDER,
     CodexLaunchProfile,
@@ -91,9 +92,14 @@ class TurnStage(Enum):
 
 class PersonalTurnError(Exception):
     def __init__(
-        self, reason: str, *, stage: TurnStage = TurnStage.TURN_FAILED
+        self,
+        reason: str,
+        *,
+        stage: TurnStage = TurnStage.TURN_FAILED,
+        codex_refusal: ChatGPTFailure | None = None,
     ) -> None:
         self.stage = stage
+        self.codex_refusal = codex_refusal
         super().__init__(reason)
 
 
@@ -434,7 +440,11 @@ async def run_gated_chatgpt_turn(
                 return await turn
             except TURN_FAILURES as error:
                 raise PersonalTurnError(
-                    error.reason.value, stage=_codex_stage(error)
+                    error.reason.value,
+                    stage=_codex_stage(error),
+                    codex_refusal=error.reason
+                    if type(error) is ChatGPTRefused
+                    else None,
                 ) from None
         return await _team_turn(turn, stop, deadline)
     finally:

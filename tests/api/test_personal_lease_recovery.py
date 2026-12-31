@@ -26,6 +26,7 @@ from kora.models.run_cancellation import (
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.observability import LoggingSettings
+from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure
 from kora.plugins.harness.codex.personal import PersonalClosure, TurnStage
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.protocols.evidence import EvidenceScope
@@ -150,12 +151,15 @@ class RegisteredWorker(PersonalWorker):
         delivery: TurnDelivery,
         sink: PersonalUsageSink | None,
         stage: TurnStage | None = None,
+        codex_refusal: ChatGPTFailure | None = None,
     ) -> None:
         if claim.node_path == "step1":
             assert closure.evidence is not None
             await pause(claim, self.stop)
             return
-        await super()._finish(client, claim, payload, closure, delivery, sink, stage)
+        await super()._finish(
+            client, claim, payload, closure, delivery, sink, stage, codex_refusal
+        )
 
 
 class RegisteredService(PersonalService):

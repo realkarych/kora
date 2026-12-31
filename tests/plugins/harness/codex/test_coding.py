@@ -164,6 +164,8 @@ def configuration(fault: str) -> dict[str, object]:
     features = dict.fromkeys(DISABLED, False) | dict.fromkeys(ENABLED, True)
     features["hooks"] = True
     features["plugins"] = True
+    if fault == "inactive_extensions":
+        features["apps"] = True
     return {
         "config": {
             "model_provider": "openai",
@@ -196,6 +198,11 @@ def configuration(fault: str) -> dict[str, object]:
             },
             "features": features,
             "mcp_servers": {
+                **(
+                    {"codex_apps": {"command": PRIVATE_CANARY, "enabled": True}}
+                    if fault == "app_request"
+                    else {}
+                ),
                 "owner": {
                     "command": PRIVATE_CANARY,
                     "url": PRIVATE_CANARY if fault == "endpoint" else None,
@@ -211,6 +218,11 @@ def configuration(fault: str) -> dict[str, object]:
             },
         },
         "origins": {
+            **(
+                {"mcp_servers.codex_apps.command": {"name": {"type": "user"}}}
+                if fault == "app_request"
+                else {}
+            ),
             "mcp_servers.owner.command": {
                 "name": {"type": "plugin" if fault == "plugin" else "user"}
             },
@@ -224,6 +236,11 @@ def configuration(fault: str) -> dict[str, object]:
                 else {}
             ),
             "mcp_servers.owner.enabled_tools.0": {"name": {"type": "user"}},
+            **(
+                {"mcp_servers.owner.args": {"name": {"type": "sessionFlags"}}}
+                if fault == "session_flags"
+                else {}
+            ),
             "mcp_servers.optional.url": {"name": {"type": "user"}},
             "mcp_servers.inactive.command": {"name": {"type": "user"}},
             "mcp_servers.project.command": {"name": {"type": "project"}},
@@ -301,6 +318,7 @@ def server_status(
             "name": "optional",
             "runtimeStatus": "failed" if optional_failed else "connected",
             "tools": {},
+            "toolsError": PRIVATE_CANARY if optional_failed else None,
         }
     if fault in disabled:
         servers[fault]["runtimeStatus"] = "connected"
@@ -315,7 +333,37 @@ def server_status(
     elif fault == "substituted":
         servers["owner"]["name"] = "unknown"
     elif fault == "unexpected":
-        servers["optional"]["runtimeStatus"] = "connected"
+        servers["optional"].update(runtimeStatus="connected", toolsError=None)
+    elif fault == "inactive_extensions":
+        servers["inactive"]["runtimeStatus"] = "notStarted"
+        servers["codex_apps"] = {
+            "name": "codex_apps",
+            "runtimeStatus": "notStarted",
+            "environmentId": None,
+            "pluginId": None,
+            "authStatus": "unknown",
+            "tools": {},
+            "resources": [],
+            "resourceTemplates": [],
+        }
+        servers["extension"] = {
+            "name": "extension",
+            "runtimeStatus": "disabled",
+            "environmentId": "local",
+            "pluginId": "sample@local",
+            "authStatus": "unsupported",
+            "tools": {},
+            "resources": [],
+            "resourceTemplates": [],
+        }
+    elif fault == "owner_not_started":
+        servers["owner"].update(runtimeStatus="notStarted", tools={})
+    elif fault == "catalog_error":
+        servers["owner"].update(tools={}, toolsError=PRIVATE_CANARY)
+    elif fault == "optional_not_started":
+        servers["optional"]["runtimeStatus"] = "notStarted"
+    elif fault == "plugin_collision":
+        servers["owner"]["pluginId"] = "sample@local"
     return servers
 
 
@@ -359,6 +407,8 @@ async def startup(
         "repo_apps",
         "repo_skills",
         "missing_request",
+        "session_flags",
+        "app_request",
         "notify",
         "roots",
         "wildcard",
@@ -418,6 +468,7 @@ async def startup(
         "failed_tools",
         "unexpected",
         "wrong_named_server",
+        "extra_active",
         "paged",
     )
     if coding.mcp:
@@ -446,10 +497,15 @@ async def startup(
                 fault == "failed_tools" and name == "optional"
             ):
                 return
-    else:
-        assert await request(connection, "mcpServerStatus/list") == listing
-        await respond({"data": list(servers.values()), "nextCursor": None})
-    if fault and fault != "plugin":
+    if fault == "extra_active":
+        servers["codex_apps"] = {
+            "name": "codex_apps",
+            "runtimeStatus": "connected",
+            "tools": {"unknown": {"name": "unknown"}},
+        }
+    assert await request(connection, "mcpServerStatus/list") == listing
+    await respond({"data": list(servers.values()), "nextCursor": None})
+    if fault and fault not in ("plugin", "inactive_extensions", "optional_not_started"):
         return
     prompt = PROMPT
     if coding.media:
@@ -622,6 +678,10 @@ async def test_agent_uses_native_tools_and_only_the_terminal_answer(
         ("missing", ChatGPTFailure.TOOLS),
         ("substituted", ChatGPTFailure.TOOLS),
         ("unexpected", ChatGPTFailure.TOOLS),
+        ("extra_active", ChatGPTFailure.TOOLS),
+        ("plugin_collision", ChatGPTFailure.TOOLS),
+        ("owner_not_started", ChatGPTFailure.TOOLS),
+        ("catalog_error", ChatGPTFailure.TOOLS),
         ("wrong_named_server", ChatGPTFailure.TOOLS),
         ("paged", ChatGPTFailure.TOOLS),
         ("unstable", ChatGPTFailure.TOOLS),
@@ -631,6 +691,8 @@ async def test_agent_uses_native_tools_and_only_the_terminal_answer(
         ("repo_skills", ChatGPTFailure.CONFIG),
         ("unsupported_media", ChatGPTFailure.TOOLS),
         ("missing_request", ChatGPTFailure.TOOLS),
+        ("session_flags", ChatGPTFailure.TOOLS),
+        ("app_request", ChatGPTFailure.TOOLS),
     ],
 )
 @pytest.mark.asyncio
@@ -642,7 +704,11 @@ async def test_coding_fails_closed_before_sending_the_prompt(
         skills=(WORK / "skills" / "reviewer" / "SKILL.md",),
         mcp=fault != "owner",
         disabled_features=("hooks",) if fault == "hooks" else (),
-        mcp_servers=("project",) if fault == "missing_request" else (),
+        mcp_servers={
+            "missing_request": ("project",),
+            "session_flags": ("owner",),
+            "app_request": ("codex_apps",),
+        }.get(fault, ()),
         media=(Path("/staged/private.unknown"),)
         if fault == "unsupported_media"
         else (),
@@ -660,7 +726,81 @@ async def test_coding_fails_closed_before_sending_the_prompt(
 
 
 @pytest.mark.asyncio
-async def test_optional_failure_uses_named_status_and_keeps_healthy_tools() -> None:
+@pytest.mark.parametrize("mcp", [False, True])
+async def test_inactive_extension_metadata_grants_no_tools(mcp: bool) -> None:
+    coding = replace(CODING, mcp=mcp)
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+
+        await startup(connection, coding, fault="inactive_extensions")
+        if mcp:
+            await connection.send(
+                observed(
+                    {
+                        "id": "call",
+                        "type": "mcpToolCall",
+                        "server": "owner",
+                        "tool": "echo",
+                    }
+                )
+            )
+        await connection.send(ANSWER)
+        turn = await task
+
+    assert turn.result.output is not None
+    assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mcp", [False, True])
+@pytest.mark.parametrize(
+    "activity",
+    [
+        mcp_update("codex_apps", "starting"),
+        mcp_update("extension", "ready"),
+        observed({"type": "mcpToolCall", "server": "codex_apps", "tool": "echo"}),
+        observed({"type": "pluginToolCall", "pluginId": "sample@local"}),
+        observed(
+            {
+                "type": "mcpToolCall",
+                "server": "extension",
+                "pluginId": "sample@local",
+                "tool": "echo",
+            },
+            started=True,
+        ),
+        observed(
+            {
+                "type": "mcpToolCall",
+                "server": "owner",
+                "pluginId": "sample@local",
+                "tool": "echo",
+            }
+        ),
+    ],
+)
+async def test_unverified_mcp_activity_after_inventory_is_refused(
+    mcp: bool, activity: bytes
+) -> None:
+    coding = replace(CODING, mcp=mcp)
+    async with wire() as connection:
+        task = start(connection, PersonalUsageSink(), coding=coding)
+        await startup(connection, coding, fault="inactive_extensions")
+
+        await connection.send(activity, ANSWER)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["", "optional_not_started"])
+async def test_optional_failure_uses_named_status_and_keeps_healthy_tools(
+    fault: str,
+) -> None:
     coding = replace(CODING, mcp=True)
     call = observed(
         {"id": "call", "type": "mcpToolCall", "server": "owner", "tool": "echo"}
@@ -668,7 +808,7 @@ async def test_optional_failure_uses_named_status_and_keeps_healthy_tools() -> N
     async with wire() as connection:
         task = start(connection, PersonalUsageSink(), coding=coding)
 
-        await startup(connection, coding, optional_failed=True)
+        await startup(connection, coding, optional_failed=True, fault=fault)
         await connection.send(call, ANSWER)
         turn = await task
 
@@ -737,6 +877,18 @@ async def test_discovery_waits_for_every_enabled_server_before_listing(
         ),
         mcp_update("optional", "ready", thread_id="other"),
         mcp_update("optional", "ready", environment="other"),
+        mcp_update("codex_apps", "ready"),
+        frame(
+            {
+                "method": "mcpServer/startupStatus/updated",
+                "params": {
+                    "name": "optional",
+                    "status": "ready",
+                    "threadId": THREAD_ID,
+                    "pluginId": "sample@local",
+                },
+            }
+        ),
         mcp_update("project", "starting"),
         mcp_update("inactive", "ready"),
         mcp_update("unknown", "ready"),

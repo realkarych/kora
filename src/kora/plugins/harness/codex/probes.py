@@ -26,6 +26,13 @@ def _table(value: object) -> dict[str, object]:
     return cast(dict[str, object], value)
 
 
+def _flag(table: dict[str, object], name: str, default: bool) -> bool:
+    value = table.get(name, default)
+    if not isinstance(value, bool):
+        raise ValueError("invalid_flag")
+    return value
+
+
 def _read(path: Path) -> dict[str, object]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -64,7 +71,13 @@ def _available(server: dict[str, object], path: str) -> bool:
         return _installed(command, path)
     if isinstance(url, str) and command is None:
         endpoint = urlsplit(url)
-        return endpoint.scheme in ("https", "http") and bool(endpoint.hostname)
+        return (
+            endpoint.scheme in ("https", "http")
+            and bool(endpoint.hostname)
+            and endpoint.port != 0
+            and url.isprintable()
+            and not any(char.isspace() for char in url)
+        )
     return False
 
 
@@ -74,15 +87,23 @@ def _configuration(
     if harness == "codex":
         config = _read(home / ".codex/config.toml")
         servers = _table(config.get("mcp_servers", {}))
+        for value in servers.values():
+            server = _table(value)
+            _flag(server, "enabled", True)
+            _flag(server, "required", False)
         plugins = _table(config.get("plugins", {}))
-        if _table(config.get("features", {})).get("plugins") is False:
-            return servers, set()
-    else:
-        root = home / (".claude" if harness == "claude" else ".pi/agent")
-        config = _read(root / "mcp.json")
-        servers = _table(config.get("mcpServers", config.get("mcp_servers", {})))
-        settings = _read(root / "settings.json")
-        plugins = _table(settings.get("enabledPlugins", settings.get("plugins", {})))
+        enabled = {
+            name
+            for name, value in plugins.items()
+            if _flag(_table(value), "enabled", False)
+        }
+        features = _table(config.get("features", {}))
+        return servers, enabled if _flag(features, "plugins", True) else set()
+    root = home / (".claude" if harness == "claude" else ".pi/agent")
+    config = _read(root / "mcp.json")
+    servers = _table(config.get("mcpServers", config.get("mcp_servers", {})))
+    settings = _read(root / "settings.json")
+    plugins = _table(settings.get("enabledPlugins", settings.get("plugins", {})))
     return servers, {
         name
         for name, value in plugins.items()
