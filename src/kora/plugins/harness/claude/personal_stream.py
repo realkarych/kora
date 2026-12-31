@@ -139,12 +139,13 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
     return OutputCandidate(source="structured_output", value=value)
 
 
-def _login_required(value: JsonValue) -> bool:
+def _anchored_login_required(value: JsonValue) -> bool:
     if not isinstance(value, str):
         return False
-    folded = value.strip().casefold()
     return (
-        folded.startswith(
+        value.strip()
+        .casefold()
+        .startswith(
             (
                 "not logged in",
                 "please run /login",
@@ -152,8 +153,14 @@ def _login_required(value: JsonValue) -> bool:
                 "oauth token has expired",
             )
         )
-        or "please run /login" in folded
     )
+
+
+def _login_required(value: JsonValue) -> bool:
+    if not isinstance(value, str):
+        return False
+    folded = value.strip().casefold()
+    return _anchored_login_required(folded) or "please run /login" in folded
 
 
 class _Stream:
@@ -303,12 +310,19 @@ class _Stream:
             or event.get("terminal_reason") == "api_error"
             or (type(status) is int and 400 <= status <= 599)
         )
+        pre_turn_refusal = (
+            not self.messages
+            and not self.pending
+            and event.get("modelUsage") == {}
+            and _anchored_login_required(event.get("result"))
+        )
         if (
             not self.team
             and event.get("is_error") is True
             and (
                 self.login_required
                 or (type(status) is int and status == 401)
+                or pre_turn_refusal
                 or (api_error and _login_required(event.get("result")))
             )
         ):

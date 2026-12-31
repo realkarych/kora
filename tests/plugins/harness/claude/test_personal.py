@@ -395,6 +395,7 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
         ("api_error", "claude_api_error"),
         ("login", "claude_authentication_failed"),
         ("login_result", "claude_authentication_failed"),
+        ("login_result_no_terminal_reason", "claude_authentication_failed"),
         ("invalid_api_key", "claude_authentication_failed"),
         ("oauth_expired", "claude_authentication_failed"),
         ("embedded_login", "claude_authentication_failed"),
@@ -501,9 +502,11 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
     ]
     if change == "auth_code":
         events[2]["error"] = "authentication_failed"
-    elif change == "login_result":
+    elif change in ("login_result", "login_result_no_terminal_reason"):
         del events[2]
         result["result"] = "Not logged in · Please run /login"
+        if change == "login_result_no_terminal_reason":
+            del result["terminal_reason"]
     if change == "trailing":
         events.append(result)
     elif change == "repeated":
