@@ -9,7 +9,7 @@ from kora.cel.cost import DATA_BYTES, DATA_VALUES
 from kora.client import ApiError
 from kora.client.graph_diagnostics import GraphValidationError
 from kora.ir.json import JsonValue
-from kora.ir.node import EventReason, ExecutionFailureReason
+from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
 from kora.observability.policy import truncate
 
 ApiHint = str | Callable[[], str]
@@ -42,6 +42,16 @@ def failure_message(reason: EventReason) -> str:
         text += (
             f"\n  CEL limits are {DATA_VALUES} values and {DATA_BYTES} bytes. "
             "Reduce the data used by the branch condition."
+        )
+    elif reason is ErrorClass.CONFIG_ERROR:
+        text += (
+            "\n  Configuration or client authentication failed. "
+            "Inspect kora trace, kora events, and the service log."
+        )
+    elif reason is ErrorClass.HARNESS_ERROR:
+        text += (
+            "\n  The agent client failed or refused the turn. "
+            "Inspect kora trace, kora events, and the service log."
         )
     return text
 

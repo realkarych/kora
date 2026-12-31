@@ -171,6 +171,16 @@ def _summary(
                 "executable, user and home directory as the service. "
                 "Keep the output private."
             )
+        elif (
+            directory is not None
+            and trace.harness in ("codex", "pi")
+            and trace.error_class in ("config_error", "harness_error")
+        ):
+            client = "Codex" if trace.harness == "codex" else "Pi"
+            lines.append(
+                "Check the private service.log for standalone.personal_harness_failed "
+                f"and verify {client} sign-in and local configuration."
+            )
         for name, status in trace.sections.items():
             lines.append(f"{name}: {status.availability}")
         if trace.validation_diagnosis is not None:

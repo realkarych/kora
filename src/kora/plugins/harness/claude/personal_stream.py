@@ -140,8 +140,19 @@ def _output(event: JsonObject, schema: JsonObject) -> OutputCandidate:
 
 
 def _login_required(value: JsonValue) -> bool:
-    return isinstance(value, str) and value.strip().casefold().startswith(
-        ("not logged in", "please run /login")
+    if not isinstance(value, str):
+        return False
+    folded = value.strip().casefold()
+    return (
+        folded.startswith(
+            (
+                "not logged in",
+                "please run /login",
+                "invalid api key",
+                "oauth token has expired",
+            )
+        )
+        or "please run /login" in folded
     )
 
 

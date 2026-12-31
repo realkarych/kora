@@ -360,6 +360,36 @@ async def test_human_result_shows_only_known_failure_reasons(reason: str) -> Non
         assert b"failure_reason:" not in human.stderr
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("config_error", b"Configuration or client authentication failed."),
+        ("harness_error", b"The agent client failed or refused the turn."),
+    ],
+)
+async def test_human_result_explains_config_and_harness_failures(
+    reason: str, expected: bytes
+) -> None:
+    error = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = error.model_dump(mode="json")
+    record["error"]["details"] = {
+        "reason": "run_failed",
+        "failure_reason": reason,
+        "next_action": "check_runs_or_events",
+    }
+    body = json.dumps(record).encode()
+
+    human, machine = await cli_outputs(["result", RUN], body, b"HTTP/1.1 409 Conflict")
+
+    assert human.code == machine.code == 1
+    assert human.stdout == machine.stderr == b""
+    assert machine.stdout == body + b"\n"
+    assert f"failure_reason: {reason}".encode() in human.stderr
+    assert expected in human.stderr
+    assert b"claude auth status" not in human.stderr
+
+
 def test_run_parameters_follow_only_referenced_type_contracts() -> None:
     ir: JsonObject = {
         "graph": {

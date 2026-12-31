@@ -395,6 +395,9 @@ async def test_claude_mcp_uses_only_explicitly_loaded_tools(
         ("api_error", "claude_api_error"),
         ("login", "claude_authentication_failed"),
         ("login_result", "claude_authentication_failed"),
+        ("invalid_api_key", "claude_authentication_failed"),
+        ("oauth_expired", "claude_authentication_failed"),
+        ("embedded_login", "claude_authentication_failed"),
         ("unauthorized", "claude_authentication_failed"),
         ("auth_code", "claude_authentication_failed"),
         ("team_login", "claude_api_error"),
@@ -454,6 +457,18 @@ async def test_synthetic_assistant_requires_a_terminal_api_error(
     if change in ("login", "team_login"):
         message["content"] = [
             {"type": "text", "text": "Not logged in · Please run /login"}
+        ]
+    elif change == "invalid_api_key":
+        message["content"] = [
+            {"type": "text", "text": "Invalid API key · Fix external API key"}
+        ]
+    elif change == "oauth_expired":
+        message["content"] = [
+            {"type": "text", "text": "OAuth token has expired. Refresh required."}
+        ]
+    elif change == "embedded_login":
+        message["content"] = [
+            {"type": "text", "text": "API Error: 401 · Please run /login"}
         ]
     elif change == "unauthorized":
         result["api_error_status"] = 401
