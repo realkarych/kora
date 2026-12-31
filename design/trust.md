@@ -182,6 +182,8 @@ The [Claude session](../src/kora/plugins/harness/claude/run.py) stops granting t
 
 Give each step only the secrets it needs, scoped to its operation and destination. Resolve them through the configured provider and retire them on exit. Keep secret values and fingerprints out of graph definitions, request identities, visible artifacts and logs.
 
+An operator can authorize a [Personal GitHub publisher](custom-publishers.md#github-cli-credentials-in-personal) to use a named GitHub.com login through a trusted local GitHub CLI. Protect its installation, parent directories and login store from untrusted changes. The service checks the executable identity and uses a private pipe to admit a credential for one verified HTTPS operation. A local login can carry broader permissions than that operation. Keep the login and publisher configuration outside agent workspaces. The graph cannot select a login, supply a command or receive the credential. This option grants no authority to Team workers.
+
 ### Checking results
 
 Keep the evaluation criteria and check outside the agent's control. For checks in the target repository, revision verification covers only the declared protected paths. Assess the independence of the check separately. For the feedback report, verify message IDs against the original file. For SQL, an agent could change the query and the test that judges it. Run the agreed check from its verified revision against each patch. In the SQL example the row comparison must expose the 13 missing orders even if the agent reports success. The supervisor and control plane record the measured outcome separately from the agent's explanation.

@@ -878,8 +878,24 @@ async def test_service_installs_private_bindings(
     await initialize(database, clock.now)
     prepare_directory(storage_dir)
     path = storage_dir / "publishers.json"
+    binary = storage_dir / "gh"
+    binary.write_text('#!/bin/sh\ntouch "$0.ran"\nexit 1\n')
+    binary.chmod(0o700)
+    gh = {
+        "hostname": "github.com",
+        "user": "operator",
+        "executable": str(binary),
+        "operations": ["issues", "mentions"],
+    }
     path.write_text(
-        json.dumps({"targets": [{"target": CHAT.model_dump(), "secret": BOT}]})
+        json.dumps(
+            {
+                "targets": [
+                    {"target": CHAT.model_dump(), "secret": BOT},
+                    {"target": ISSUE.model_dump(), "gh": gh},
+                ]
+            }
+        )
     )
     path.chmod(0o600)
     service = LocalService(
@@ -894,9 +910,13 @@ async def test_service_installs_private_bindings(
         while CHAT.name not in service.bindings:
             await asyncio.sleep(0.01)
         installed = service.bindings[CHAT.name]
+        tracker = service.bindings[ISSUE.name]
 
     assert installed.target == CHAT
     assert BOT not in repr(installed)
+    assert tracker.target == ISSUE
+    assert str(binary) not in repr(tracker)
+    assert not (storage_dir / "gh.ran").exists()
     assert not service.bindings
 
 

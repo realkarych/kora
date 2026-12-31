@@ -84,6 +84,23 @@ Set `KORA_PERSONAL_PUBLISHERS` on the service to the path of a private JSON file
 }
 ```
 
+Personal can also use an existing GitHub CLI login for GitHub.com. Keep the example's `target` in the private file, remove `secret` and add the following `gh` field alongside `target`. Use the exact login for `account_id` and the absolute path to a trusted `gh` executable outside the workspace. The service user must already be signed in to GitHub CLI with that login.
+
+```json
+{
+  "gh": {
+    "hostname": "github.com",
+    "user": "octocat",
+    "executable": "/opt/homebrew/bin/gh",
+    "operations": ["issues", "mentions"]
+  }
+}
+```
+
+Use `["issues"]` if the target has no mention recipients. For draft PRs use `["drafts"]` and configure `base_branch` on the target. Omit both `app` and `secret` when using `gh`. Restart the service after replacing the executable.
+
+Use a GitHub CLI OAuth login or a fine-grained token in the service user's default GitHub CLI configuration. The login may have broader permissions than Kora needs. The service [selects the named login](https://cli.github.com/manual/gh_auth_token) for each operation and checks the account and repository. It ignores `GH_TOKEN`, `GITHUB_TOKEN` and `GH_CONFIG_DIR`. Kora leaves the active account unchanged and never saves the token. Failed checks stop the operation.
+
 For an issue, pass a structured input named `data` containing `title`, `body` and a stable field such as `key`. Set `destination="github_issue:tracker"`, `mode="live"`, `dedup_key="inputs.data.key"`, `labels=["bug"]`, `notify_inbox=True` and `notify_mentions=["alice"]` on `node.publish`. GitHub must already have the label. You can configure up to 16 labels and eight logins per step. The service checks these against the target's lists.
 
 A static key also works. Across runs of this graph at the same destination, Kora verifies an existing GitHub item before reusing it. Choose `on_existing="skip"` or `"fail"` to change the default `"reuse"`. For a confirmed issue Kora posts mentions in a separate comment. A comment retry never creates another issue. `requested` records an attempt and `delivered` confirms the comment. GitHub controls delivery to each person.

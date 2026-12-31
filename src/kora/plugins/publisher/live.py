@@ -24,6 +24,7 @@ from kora.protocols.publisher import (
     Binding,
     Destination,
     GitHubIssueTarget,
+    Mention,
     PublicationIntent,
     Publisher,
     PublisherRefused,
@@ -80,13 +81,52 @@ class Exchange(Protocol):
     ) -> Response: ...
 
 
+ExchangeFactory = Callable[
+    [str, ssl.SSLContext, SecretValue], AbstractAsyncContextManager[Exchange]
+]
+GhExchange = Callable[
+    [ssl.SSLContext, SecretScope], AbstractAsyncContextManager[Exchange]
+]
+
+
+class GhConfig(BoundaryModel):
+    hostname: Literal["github.com"]
+    user: Mention
+    executable: Annotated[StrictStr, Field(min_length=1, max_length=4096)]
+    operations: tuple[Literal["issues", "mentions", "drafts"], ...] = Field(
+        min_length=1, max_length=2
+    )
+
+    def check(self, target: Destination) -> None:
+        allowed = {"issues"}
+        if isinstance(target, GitHubIssueTarget):
+            if target.notify_mentions:
+                allowed.add("mentions")
+        elif isinstance(target, RepositoryTarget) and target.kind == "github":
+            allowed = {"drafts"}
+        else:
+            raise PublisherRefused()
+        if (
+            not target.personal_direct
+            or len(self.operations) != len(allowed)
+            or set(self.operations) != allowed
+        ):
+            raise PublisherRefused()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class GhAccess:
+    config: GhConfig
+    exchange: GhExchange
+    lifetime: SecretScope
+
+
 @dataclass(frozen=True, slots=True)
 class GitHubTools:
-    exchange: Callable[
-        [str, ssl.SSLContext, SecretValue], AbstractAsyncContextManager[Exchange]
-    ]
+    exchange: ExchangeFactory
     transport_error: type[Exception]
     assertion: Callable[[SecretValue, str, datetime], str] | None = None
+    gh: Callable[[GhConfig, ExchangeFactory], GhExchange] | None = None
 
 
 class App(BoundaryModel):
@@ -165,7 +205,7 @@ class GitHub:
     intent: PublicationIntent
     target: RepositoryTarget | GitHubIssueTarget
     endpoint: Endpoint
-    secret: SecretValue
+    secret: SecretValue | GhAccess
     app: App | None
     tools: GitHubTools
     diagnostics: ProcessDiagnostics
@@ -215,7 +255,7 @@ class GitHub:
         self, app: App, permissions: JsonObject, scope: SecretScope
     ) -> SecretValue:
         sign = self.tools.assertion
-        if sign is None:
+        if sign is None or not isinstance(self.secret, SecretValue):
             raise PublisherRefused()
         endpoint = self.endpoint
         jwt = scope.admit(sign(self.secret, app.client_id, datetime.now(UTC)))
@@ -278,12 +318,47 @@ class GitHub:
         return credential
 
     async def repository(self, host: Exchange) -> None:
-        repo = result(await host.get(self.root))
+        response = await host.get(self.root)
+        repo = result(response)
         if (
             not matches(repo.get("id"), int(self.target.repository_id))
             or repo.get("full_name", self.target.repo) != self.target.repo
+            or (
+                isinstance(self.secret, GhAccess)
+                and (response.has_link or "full_name" not in repo)
+            )
         ):
             raise PublisherRefused()
+
+    async def connection(
+        self, permissions: JsonObject, scope: SecretScope
+    ) -> AbstractAsyncContextManager[Exchange]:
+        if isinstance(self.secret, GhAccess):
+            self.secret.config.check(self.target)
+            if (
+                self.secret.lifetime.released
+                or self.intent.target != self.target
+                or self.endpoint.origin != GITHUB
+            ):
+                raise PublisherRefused()
+            if isinstance(self.target, GitHubIssueTarget):
+                if permissions not in ({"issues": "read"}, {"issues": "write"}):
+                    raise PublisherRefused()
+            elif permissions not in (
+                {"pull_requests": "read"},
+                {"contents": "write"},
+                {"contents": "read", "pull_requests": "write"},
+            ):
+                raise PublisherRefused()
+            return self.secret.exchange(self.endpoint.tls, scope)
+        credential = (
+            self.secret
+            if self.app is None
+            else await self.installation(
+                self.app, {"metadata": "read", **permissions}, scope
+            )
+        )
+        return self.tools.exchange(self.endpoint.origin, self.endpoint.tls, credential)
 
     async def run(
         self,
@@ -296,19 +371,16 @@ class GitHub:
         digest = self.intent.digest()
         try:
             async with asyncio.timeout(GITHUB_TIMEOUT):
-                credential = (
-                    self.secret
-                    if self.app is None
-                    else await self.installation(
-                        self.app, {"metadata": "read", **permissions}, scope
-                    )
-                )
-                async with self.tools.exchange(
-                    self.endpoint.origin, self.endpoint.tls, credential
-                ) as host:
+                async with await self.connection(permissions, scope) as host:
                     if self.app is None:
-                        user = result(await host.get("/user"))
+                        response = await host.get("/user")
+                        user = result(response)
                         if not matches(user.get("id"), int(self.target.account_id)):
+                            raise PublisherRefused()
+                        if isinstance(self.secret, GhAccess) and (
+                            response.has_link
+                            or user.get("login") != self.secret.config.user
+                        ):
                             raise PublisherRefused()
                     await self.repository(host)
                     return await operation(host)
@@ -339,9 +411,14 @@ class Entry(BoundaryModel):
     app: App | None = None
 
 
+class GhEntry(BoundaryModel):
+    target: Destination
+    gh: GhConfig
+
+
 def live_binding(
     target: Destination,
-    secret: SecretValue,
+    secret: SecretValue | GhAccess,
     diagnostics: ProcessDiagnostics,
     *,
     github: GitHubTools | None = None,
@@ -357,7 +434,17 @@ def live_binding(
         raise UnsupportedLiveProviderError()
     if target.name.split(":")[0] != target.kind:
         raise PublisherRefused()
-    if isinstance(target, TelegramTarget):
+    if isinstance(secret, GhAccess):
+        secret.config.check(target)
+        if (
+            github is None
+            or app is not None
+            or api_origin is not None
+            or tls is not None
+        ):
+            raise PublisherRefused()
+        endpoint = Endpoint.checked(GITHUB, None, None)
+    elif isinstance(target, TelegramTarget):
         if app or not secret.is_telegram_bot_token():
             raise PublisherRefused()
         endpoint = Endpoint.checked(TELEGRAM, api_origin, tls)
@@ -378,6 +465,8 @@ def live_binding(
         ):
             raise PublisherRefused()
         if isinstance(target, TelegramTarget):
+            if not isinstance(secret, SecretValue):
+                raise PublisherRefused()
             return Telegram(intent, target, endpoint, secret, payload)
         if github is None or not isinstance(
             target, RepositoryTarget | GitHubIssueTarget
@@ -416,7 +505,7 @@ def live_binding(
     )
 
 
-def _read_entries(path: Path, scope: SecretScope) -> tuple[Entry, ...]:
+def _read_entries(path: Path, scope: SecretScope) -> tuple[Entry | GhEntry, ...]:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as file:
@@ -435,7 +524,9 @@ def _read_entries(path: Path, scope: SecretScope) -> tuple[Entry, ...]:
         if not isinstance(items, list) or not 1 <= len(items) <= 64:
             raise PublisherRefused()
         entries = tuple(
-            Entry.model_validate(item, context={TRANSFER_SCOPE_KEY: scope})
+            GhEntry.model_validate(item)
+            if isinstance(item, dict) and "gh" in item
+            else Entry.model_validate(item, context={TRANSFER_SCOPE_KEY: scope})
             for item in items
         )
         if len({entry.target.name for entry in entries}) != len(items):
@@ -451,16 +542,19 @@ def live_bindings(
 ) -> Generator[dict[str, Binding]]:
     scope = SecretScope(diagnostics)
     try:
-        bindings = {
-            entry.target.name: live_binding(
-                entry.target,
-                entry.secret,
-                diagnostics,
-                github=github,
-                app=entry.app,
+        bindings: dict[str, Binding] = {}
+        for entry in _read_entries(path, scope):
+            if isinstance(entry, GhEntry):
+                if github is None or github.gh is None:
+                    raise PublisherRefused()
+                secret = GhAccess(entry.gh, github.gh(entry.gh, github.exchange), scope)
+                app = None
+            else:
+                secret = entry.secret
+                app = entry.app
+            bindings[entry.target.name] = live_binding(
+                entry.target, secret, diagnostics, github=github, app=app
             )
-            for entry in _read_entries(path, scope)
-        }
         yield bindings
     finally:
         scope.release()
