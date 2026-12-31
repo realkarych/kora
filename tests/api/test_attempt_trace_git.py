@@ -96,6 +96,7 @@ async def test_git_attempts_retain_their_own_prompt_and_candidate(
         git_workflow(harness, request.rev), projects=projects, edit=edit
     ) as (client, database):
         states = await flow.finished(database)
+        cost = (await client.get_run_cost("default", flow.run_id)).response
         pages = [
             [
                 (
@@ -110,6 +111,30 @@ async def test_git_attempts_retain_their_own_prompt_and_candidate(
 
     assert states == {"edit": ("succeeded", 2), "review": ("succeeded", 2)}
     assert len(set(workspaces)) == len(pages) == 4
+    cost_attempts = {
+        attempt.attempt_id: attempt for node in cost.nodes for attempt in node.attempts
+    }
+    assert set(cost_attempts) == {"att_" + claim.attempt_id for claim in flow.claims}
+    assert all(
+        attempt.cost.missing_report_attempts == 0 and attempt.cost.models
+        for attempt in cost_attempts.values()
+    )
+    assert (
+        sum(
+            model.input_tokens
+            for attempt in cost_attempts.values()
+            for model in attempt.cost.models
+        )
+        == cost.token_totals.input_tokens
+    )
+    assert (
+        sum(
+            model.output_tokens
+            for attempt in cost_attempts.values()
+            for model in attempt.cost.models
+        )
+        == cost.token_totals.output_tokens
+    )
     assert b"private patch" not in api_capture.reader.data
     digest = sha256(workspaces[1].with_suffix(".patch").read_bytes()).hexdigest()
     for index, (outline, prompt, turns, raw) in enumerate(pages):

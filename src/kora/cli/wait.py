@@ -189,26 +189,49 @@ def _report_terminal(
     chosen = None
     chosen_reason = None
     if node_events:
-        for event in node_events:
-            event_reason = _node_reason(event, attempt_events)
-            if reason is not None and event_reason == reason:
-                chosen = event
-                chosen_reason = event_reason
-                break
-        if chosen is None:
-            chosen = node_events[0]
-            chosen_reason = _node_reason(chosen, attempt_events)
+        if reason is not None:
+            fallback = None
+            for event in node_events:
+                event_reason = _node_reason(event, attempt_events)
+                if event_reason == reason:
+                    chosen = event
+                    chosen_reason = event_reason
+                    break
+                if event_reason is None and fallback is None:
+                    fallback = event
+            if chosen is None and fallback is not None:
+                chosen = fallback
+        else:
+            for event in node_events:
+                event_reason = _node_reason(event, attempt_events)
+                if event_reason is not None:
+                    chosen = event
+                    chosen_reason = event_reason
+                    break
+            if chosen is None:
+                chosen = node_events[0]
     else:
+        fallback = None
         for event in attempt_events:
             if _recovered_attempt(event, events):
                 continue
-            if reason is None or event.reason == reason:
-                chosen = event
-                chosen_reason = event.reason
-                break
-            if chosen is None:
-                chosen = event
-                chosen_reason = event.reason
+            if reason is not None:
+                if event.reason == reason:
+                    chosen = event
+                    chosen_reason = event.reason
+                    break
+                if event.reason is None and fallback is None:
+                    fallback = event
+            else:
+                if event.reason is not None:
+                    chosen = event
+                    chosen_reason = event.reason
+                    break
+                if fallback is None:
+                    fallback = event
+        if chosen is None and fallback is not None:
+            chosen = fallback
+            chosen_reason = fallback.reason
     if reason is None:
         reason = chosen_reason
     path = terminal.node_path or (chosen.node_path if chosen else None)

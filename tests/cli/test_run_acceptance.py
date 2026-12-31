@@ -213,6 +213,96 @@ async def test_wait_ignores_failed_attempt_from_recovered_node(
         assert b"failure_reason: " + expected_reason in human.stderr
 
 
+@pytest.mark.asyncio
+async def test_wait_prefers_reason_bearing_child_over_reasonless_parent() -> None:
+    page = json.loads(event_page("run.failed"))
+    terminal = page["items"][0]
+    rows: list[tuple[str, str, str | None, str, str | None]] = [
+        ("node.failed", "refine", None, "node_" + "2" * 26, None),
+        (
+            "node.failed",
+            "refine@1.accept",
+            "artifact_invalid",
+            "node_" + "1" * 26,
+            "att_" + "1" * 26,
+        ),
+    ]
+    for index, (kind, path, reason, node_id, attempt_id) in enumerate(rows):
+        page["items"].append(
+            {
+                **terminal,
+                "id": "event_" + str(5 - index) * 26,
+                "kind": kind,
+                "node_path": path,
+                "reason": reason,
+                "node_instance_id": node_id,
+                "attempt_id": attempt_id,
+            }
+        )
+    conflict = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = conflict.model_dump(mode="json")
+    record["error"]["details"] = {
+        "reason": "run_failed",
+        "next_action": "check_runs_or_events",
+    }
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        if b"/events " in await read_request(reader):
+            reply(writer, json.dumps(page).encode())
+        else:
+            reply(writer, json.dumps(record).encode(), b"HTTP/1.1 409 Conflict")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
+        human = await kora(["result", RUN, "--namespace", "team", "--wait"], env)
+
+    assert human.code == 1
+    assert b"failure_reason: artifact_invalid" in human.stderr
+    assert b"node_path: refine@1.accept" in human.stderr
+
+
+@pytest.mark.asyncio
+async def test_wait_omits_node_with_conflicting_failure_reason() -> None:
+    page = json.loads(event_page("run.failed"))
+    terminal = page["items"][0]
+    terminal["reason"] = "timeout"
+    page["items"].append(
+        {
+            **terminal,
+            "id": "event_" + "5" * 26,
+            "kind": "node.failed",
+            "node_path": "validate",
+            "reason": "artifact_invalid",
+            "node_instance_id": "node_" + "1" * 26,
+            "attempt_id": "att_" + "1" * 26,
+        }
+    )
+    conflict = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = conflict.model_dump(mode="json")
+    record["error"]["details"] = {
+        "reason": "run_failed",
+        "failure_reason": "timeout",
+        "next_action": "check_runs_or_events",
+    }
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        if b"/events " in await read_request(reader):
+            reply(writer, json.dumps(page).encode())
+        else:
+            reply(writer, json.dumps(record).encode(), b"HTTP/1.1 409 Conflict")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
+        human = await kora(["result", RUN, "--namespace", "team", "--wait"], env)
+
+    assert human.code == 1
+    assert b"failure_reason: timeout" in human.stderr
+    assert b"node_path: validate" not in human.stderr
+    assert b"artifact_invalid" not in human.stderr
+
+
 async def interrupt_pending_cli(
     args: list[str], env: dict[str, str], pending: asyncio.Event
 ) -> ProcessResult:

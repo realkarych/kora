@@ -298,13 +298,18 @@ class _Stream:
 
     def result(self, event: JsonObject, schema: JsonObject) -> SessionResult:
         status = event.get("api_error_status")
+        api_error = (
+            self.awaiting_api_error
+            or event.get("terminal_reason") == "api_error"
+            or (type(status) is int and 400 <= status <= 599)
+        )
         if (
             not self.team
             and event.get("is_error") is True
             and (
                 self.login_required
                 or (type(status) is int and status == 401)
-                or _login_required(event.get("result"))
+                or (api_error and _login_required(event.get("result")))
             )
         ):
             raise PersonalTurnError("claude_authentication_failed")
