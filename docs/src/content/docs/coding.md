@@ -99,9 +99,9 @@ Report the commands, any failures and what changed.""",
 
 Leave out `trust_repo_config` for this step, even when using Claude Code. The shared `node.agent` signature also covers graphs that declare a `VcsRef` output. Only those agents require `trust_repo_config=False`.
 
-The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. Changes from another step do not carry over. Allow retries only if repeating the commands and network requests is safe.
+The graph can pass the resulting JSON to other nodes. Each coding attempt, including a retry, starts from the pinned revision in a separate worktree. To include edits from an earlier step, pass its change explicitly. Allow retries only if repeating the commands and network requests is safe.
 
-In Personal, Git steps keep the prepared request separate from the agent's conversation. Check `kora trace run_ID --attempt att_ID`. If `prompt` is present, add `--view prompt` to read what Kora prepared. Personal skips conversation capture in worktrees, so `turns` and `raw_output` are unavailable even after a successful edit. On Team, the local HTTPS worker can capture those sections. Check the [trace outline](./runs.md) for each attempt.
+Personal automatically records attempt traces for Git agents, both at a pinned revision and when a step receives an earlier change through `workspace=step.change`. The local Team HTTPS worker also supports Git traces. For a successful or failed attempt, run `kora trace run_ID --attempt att_ID` and check the [trace outline](./runs.md). Add `--view prompt` for the prepared request, `--view turns` for recorded messages and tool activity, or `--view raw_output` for the answer before validation. These views can contain project text. Keep them private.
 
 ## Add screenshots, skills and MCP tools
 

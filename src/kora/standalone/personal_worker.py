@@ -480,12 +480,11 @@ class PersonalWorker:
                 )
         elif request is not None:
             descriptor = self.channel.descriptor
-            if request.repository is None:
-                capture = capture_for(
-                    descriptor.attempt_trace_version if descriptor else None,
-                    self.channel.harness,
-                    team=False,
-                )
+            capture = capture_for(
+                descriptor.attempt_trace_version if descriptor else None,
+                self.channel.harness,
+                team=False,
+            )
             harness = self.channel.harness
             sink = {
                 "pi": PiUsageSink,

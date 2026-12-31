@@ -1,6 +1,6 @@
 # Attempt trace capture
 
-The [capture protocol](../src/kora/protocols/attempt_trace.py) describes optional evidence from one physical attempt. Capture and delivery are separate from the [result and session pair](execution.md#attempts). A trace cannot satisfy result validation, prove provider activity, change usage or release a grant. Personal and team workers scope the observer to one invocation. Codex starts observation at the turn request and binds buffered notifications to the confirmed thread and turn. Pi and Claude Code observe stdout before result parsing. The local HTTPS worker also captures Git worktree attempts. Personal worktrees keep capture disabled.
+The [capture protocol](../src/kora/protocols/attempt_trace.py) describes optional evidence from one physical attempt. Capture and delivery are separate from the [result and session pair](execution.md#attempts). A trace cannot satisfy result validation, prove provider activity, change usage or release a grant. Personal and team workers scope the observer to one invocation. Codex starts observation at the turn request and binds buffered notifications to the confirmed thread and turn. Pi and Claude Code observe stdout before result parsing. Personal and local Team HTTPS workers capture Git worktree attempts as well as scratch attempts. Personal workers offer capture automatically for both a pinned repository and a workspace supplied by a previous step’s `VcsRef`. Each attempt uses its own sealed request and observer.
 
 ## Selected events
 
