@@ -95,7 +95,7 @@ async def test_patch_negotiation_and_completion_budget(
 
     async with local_team(
         "pi",
-        "branch",
+        "patch",
         case,
         tmp_path,
         preparer,
@@ -112,7 +112,7 @@ async def test_patch_negotiation_and_completion_budget(
             f"/api/v1/namespaces/default/runs/{reference}/patches", headers=team.viewer
         )
 
-    assert ("analyze", "succeeded") in rows
+    assert rows == {("analyze", "succeeded")}
     assert result.output == {"text": "analyzed"}
     assert listing.status_code == 200
     records = RunPatches.model_validate_json(listing.content)

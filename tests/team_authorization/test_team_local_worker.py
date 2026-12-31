@@ -82,7 +82,7 @@ from tests.team_authorization.test_team_worker import BASE, PARAMS, TeamCase
 __all__ = ["api_capture", "case", "client", "preparer", "signer", "storage_dir"]
 
 
-def _workflow(harness: str, workspace: str) -> str:
+def _workflow(harness: str, workspace: str, *, direct: bool = False) -> str:
     header = """from kora.graph import (
     FAIL_ATTEMPT, PARAMS, Coalesce, Constant, Copy, Export, Harness, Input,
     Project, Runtime, branch, graph, node, optional, subgraph,
@@ -103,7 +103,9 @@ class Note(BaseModel):
 @graph(namespace="default",runtime=Runtime.LOCAL)
 def feedback():
 """
-    if harness in ("pi", "claude"):
+    if direct:
+        body = graph
+    elif harness in ("pi", "claude"):
         body = (
             "@subgraph\ndef seed_body():"
             + seed
@@ -151,6 +153,7 @@ def feedback():
     )
 """
         )
+    source = "PARAMS" if direct else "final.output"
     return (
         header
         + body
@@ -159,7 +162,7 @@ def feedback():
         "analyze", harness=Harness.{harness.upper()},
         {workspace}
         prompt="Investigate the delay",retry=Retry(max_attempts=2),
-        inputs=[Input("note", final.output)], output_schema=Note,
+        inputs=[Input("note", {source})], output_schema=Note,
     )
 """
     )
@@ -370,7 +373,7 @@ async def local_team(
     worker_id = case.credential.principal.owner
     workspace = ""
     projects: dict[str, str] = {}
-    if scenario == "branch" and harness in ("pi", "claude"):
+    if scenario in ("branch", "patch") and harness in ("pi", "claude"):
         repos, request = checkout(tmp_path)
         workspace = (
             f'repo="site", rev="{request.rev}", '
@@ -427,8 +430,8 @@ async def local_team(
             (peer / "claude").unlink()
         elif scenario == "digest":
             (peer / "claude.sha256").write_text("0" * 64)
-    if scenario == "branch":
-        path.write_text(_workflow(harness, workspace))
+    if scenario in ("branch", "patch"):
+        path.write_text(_workflow(harness, workspace, direct=scenario == "patch"))
     else:
         path.write_text(
             _SIMPLE.replace("Harness.CODEX", f"Harness.{harness.upper()}")
