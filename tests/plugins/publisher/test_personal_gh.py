@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import ssl
 import sys
 from collections.abc import Generator
@@ -48,10 +49,12 @@ SUCCESS = 'print("gho_" + "z" * 36)'
 FAKE_TOKEN = "gho_" + "z" * 36
 
 
-def executable(root: Path, script: str = SUCCESS) -> Path:
+def executable(
+    root: Path, script: str = SUCCESS, interpreter: str = sys.executable
+) -> Path:
     binary = root / "gh"
     binary.write_text(
-        f"#!{sys.executable} -I\n"
+        f"#!{interpreter} -I\n"
         "import os, sys\n"
         "assert sys.argv[1:] == ['auth', 'token', '--hostname', 'github.com', "
         "'--user', 'operator']\n"
@@ -95,8 +98,9 @@ def authorized(
     *,
     script: str = SUCCESS,
     target: Destination = ISSUE,
+    interpreter: str = sys.executable,
 ) -> Generator[tuple[Host, Binding]]:
-    binary = executable(root, script)
+    binary = executable(root, script, interpreter)
     path = config(root, binary, target)
     authority = create_authority(root)
     tls = ssl.create_default_context(cafile=authority.bundle)
@@ -361,12 +365,52 @@ async def test_gh_binary_change_after_activation_blocks_execution(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel", [True, False])
+async def test_gh_refuses_and_reaps_immediate_exit_after_200_bytes(
+    tmp_path: Path,
+) -> None:
+    script = (
+        "with open(__file__ + '.pid', 'w') as f: f.write(str(os.getpid()))\n"
+        "os.write(1, b'x' * 200)\n"
+        "os._exit(0)"
+    )
+    with authorized(tmp_path, [], script=script) as (host, binding):
+        adapter = binding.prepare(issues.INTENT, issues.PAYLOAD)
+        assert isinstance(adapter, GitHubIssue)
+
+        result = await adapter.publish_once()
+
+    assert result.status == "refused"
+    assert not host.headers
+    pid = int((tmp_path / "gh.pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.killpg(pid, 0)
+
+
+@pytest.mark.asyncio
+async def test_gh_cancellation_wins_over_failed_spawn(tmp_path: Path) -> None:
+    interpreter = str(tmp_path / "missing")
+    with authorized(tmp_path, [], interpreter=interpreter) as (host, binding):
+        adapter = binding.prepare(issues.INTENT, issues.PAYLOAD)
+        assert isinstance(adapter, GitHubIssue)
+        loop = asyncio.get_running_loop()
+
+        task = asyncio.create_task(adapter.publish_once())
+        loop.call_soon(task.cancel)
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert not host.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["cancel", "repeated_cancel", "deadline"])
 async def test_gh_cancellation_and_deadline_reap_the_child(
-    tmp_path: Path, cancel: bool
+    tmp_path: Path, ending: str
 ) -> None:
     running = asyncio.Event()
     closed = asyncio.Event()
+    repeated = asyncio.Event()
+    loop = asyncio.get_running_loop()
 
     async def connected(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -381,6 +425,7 @@ async def test_gh_cancellation_and_deadline_reap_the_child(
     port = server.sockets[0].getsockname()[1]
     script = (
         "import socket\n"
+        "with open(__file__ + '.pid', 'w') as f: f.write(str(os.getpid()))\n"
         f"peer = socket.create_connection(('127.0.0.1', {port}))\n"
         "peer.recv(1)"
     )
@@ -391,13 +436,23 @@ async def test_gh_cancellation_and_deadline_reap_the_child(
 
             task = asyncio.create_task(adapter.publish_once())
             await running.wait()
-            if cancel:
-                task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-            else:
+            if ending == "deadline":
                 result = await task
                 assert result.status == "unknown"
+            else:
+                task.cancel()
+                if ending == "repeated_cancel":
+                    loop.call_soon(task.cancel)
+                    loop.call_soon(repeated.set)
+                    await repeated.wait()
+                    assert not task.done()
+                    task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+
+            pid = int((tmp_path / "gh.pid").read_text())
+            with pytest.raises(ProcessLookupError):
+                os.killpg(pid, 0)
             await closed.wait()
 
     assert not host.headers

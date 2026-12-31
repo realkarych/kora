@@ -42,16 +42,47 @@ def _binary(path: Path) -> tuple[Path, int, int, int]:
     return binary, info.st_dev, info.st_ino, info.st_ctime_ns
 
 
+async def _reap(process: asyncio.subprocess.Process) -> None:
+    if process.stdout is not None:
+        while await process.stdout.read(65536):
+            continue
+    await process.wait()
+
+
 async def _close(process: asyncio.subprocess.Process) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
     async with asyncio.timeout(2):
-        if process.stdout is not None:
-            while await process.stdout.read(65536):
-                continue
-        await process.wait()
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            await _reap(process)
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            raise
+        await _reap(process)
+
+
+async def _shutdown(launch: asyncio.Task[asyncio.subprocess.Process]) -> None:
+    async def finish() -> None:
+        try:
+            process = await launch
+        except OSError:
+            return
+        await _close(process)
+
+    closing = asyncio.create_task(finish())
+    interrupted = False
+    while not closing.done():
+        try:
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            interrupted = True
+    closing.result()
+    if interrupted:
+        raise asyncio.CancelledError
 
 
 async def _read_token(binary: Path, user: str, scope: SecretScope) -> SecretValue:
@@ -88,10 +119,6 @@ async def _read_token(binary: Path, user: str, scope: SecretScope) -> SecretValu
     )
     try:
         process = await asyncio.shield(launch)
-    except asyncio.CancelledError:
-        await _close(await launch)
-        raise
-    try:
         if process.stdout is None:
             raise PublisherRefused()
         output = bytearray()
@@ -101,7 +128,7 @@ async def _read_token(binary: Path, user: str, scope: SecretScope) -> SecretValu
                 raise PublisherRefused()
         status = await process.wait()
     except (asyncio.CancelledError, OSError, PublisherRefused):
-        await _close(process)
+        await _shutdown(launch)
         raise
     match = TOKEN.fullmatch(output)
     if status != 0 or match is None:
