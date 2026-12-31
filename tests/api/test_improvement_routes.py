@@ -13,9 +13,11 @@ from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import (
     api_token,
+    attempt,
     graph,
     graph_default,
     graph_version,
+    node_instance,
     run,
     run_inputs,
     run_review,
@@ -251,48 +253,66 @@ async def proposal_commands(
     return proposal, benchmark, draft, view
 
 
+async def four_attempt_digest(saved: Saved, request: Propose) -> str:
+    identity = request.cases[0].example.run_id
+    async with saved.database.read_snapshot() as reader:
+        source = await review_source(reader, saved.namespace, identity[4:])
+        prepared = await prepare_benchmark(
+            reader, saved.namespace, source, request.cases, request.soft_usd, START
+        )
+    limits = TrialLimits(
+        max_trials=36,
+        max_attempts=4,
+        max_events=400,
+        timeout_seconds=5,
+        max_parallel=1,
+    )
+    plan = prepared.plan.model_copy(update={"limits": limits})
+    pairs = "|".join(pair.model_dump_json() for pair in request.cases)
+    digest = sha256(
+        f"{plan.fingerprint}{pairs}|{request.soft_usd}".encode()
+    ).hexdigest()
+    assert digest != request.plan_digest
+    return digest
+
+
 async def four_attempt_approval(
-    client: httpx.AsyncClient, saved: Saved, *, changed_report: bool
-) -> tuple[JsonObject, JsonObject]:
+    client: httpx.AsyncClient,
+    saved: Saved,
+    *,
+    pending: bool = False,
+    change: str = "none",
+) -> tuple[JsonObject, JsonObject, JsonObject]:
     proposal, benchmark, draft, _ = await commands(client, saved)
     request = Propose.model_validate(proposal["operation"])
     identity = request.cases[0].example.run_id
     path = PATH.format(run=identity)
     proposed = await client.post(path, json=proposal, headers=HEADERS)
-    verified = await client.post(path, json=benchmark, headers=HEADERS)
-    assert proposed.status_code == verified.status_code == 200
-    report = child(verified.json(), "entry")
-    assert child(report, "comparison")["state"] == "finished"
-    if changed_report:
-        child(report, "comparison")["reason"] = "regression"
+    assert proposed.status_code == 200, proposed.text
+    previous = child(proposed.json(), "entry")
+    if change == "identity":
+        child(previous, "proposal")["candidate"] = saved.request.baseline_version_id
+    entries = [(proposal, previous, "proposal")]
+    if not pending:
+        verified = await client.post(path, json=benchmark, headers=HEADERS)
+        assert verified.status_code == 200, verified.text
+        report = child(verified.json(), "entry")
+        assert child(report, "comparison")["state"] == "finished"
+        if change == "report":
+            child(report, "comparison")["reason"] = "regression"
+        entries.append((benchmark, report, "comparison"))
+    digest = await four_attempt_digest(saved, request)
+    if pending:
+        child(benchmark, "operation")["plan_digest"] = digest
     async with saved.database.transaction() as writer:
-        source = await review_source(writer, saved.namespace, identity[4:])
-        prepared = await prepare_benchmark(
-            writer, saved.namespace, source, request.cases, request.soft_usd, START
-        )
-        limits = TrialLimits(
-            max_trials=36,
-            max_attempts=4,
-            max_events=400,
-            timeout_seconds=5,
-            max_parallel=1,
-        )
-        plan = prepared.plan.model_copy(update={"limits": limits})
-        pairs = "|".join(pair.model_dump_json() for pair in request.cases)
-        digest = sha256(
-            f"{plan.fingerprint}{pairs}|{request.soft_usd}".encode()
-        ).hexdigest()
-        assert digest != request.plan_digest
-        previous = child(proposed.json(), "entry")
-        for command, entry, field in (
-            (proposal, previous, "proposal"),
-            (benchmark, report, "comparison"),
-        ):
+        for command, entry, field in entries:
             child(command, "operation")["plan_digest"] = digest
             child(entry, field)["plan_digest"] = digest
             document = ReviewEntry.model_validate(entry)
             body = ReviewCommand.model_validate(command).model_dump_json()
             request_digest = sha256((document.actor_digest + body).encode()).hexdigest()
+            if change == "digest" and field == "proposal":
+                request_digest = "a" * 64
             await writer.execute(
                 update(run_review)
                 .where(
@@ -303,7 +323,126 @@ async def four_attempt_approval(
                     document=document.model_dump_json(), request_digest=request_digest
                 )
             )
-    return draft, child(previous, "proposal")
+    return draft, child(previous, "proposal"), benchmark
+
+
+async def add_control_attempts(saved: Saved, count: int) -> None:
+    control = saved.request.cases[3].candidate_run_id
+    async with saved.database.transaction() as writer:
+        seed = Seeder(writer)
+        node = await seed.node(control[4:], "extra", "succeeded", True)
+        for number in range(1, count + 1):
+            status = "succeeded" if number == count else "failed"
+            await seed.attempt(node, status, number)
+
+
+@pytest.mark.asyncio
+async def test_four_attempt_proposal_can_run_its_pending_benchmark(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await comparison(database)
+    await add_control_attempts(saved, 3)
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    async with client_for(saved.app(api_capture)) as client:
+        draft, proposal, benchmark = await four_attempt_approval(
+            client, saved, pending=True
+        )
+    async with client_for(saved.app(api_capture)) as client:
+        digest = deepcopy(benchmark)
+        child(digest, "operation")["plan_digest"] = "f" * 64
+        budget = deepcopy(benchmark)
+        child(budget, "operation")["soft_usd"] = "1"
+
+        denied = await client.post(path, json=benchmark, headers=REVIEW_HEADERS)
+        wrong_plan = await client.post(path, json=digest, headers=HEADERS)
+        wrong_budget = await client.post(path, json=budget, headers=HEADERS)
+        verified = await client.post(path, json=benchmark, headers=HEADERS)
+        replay = await client.post(path, json=benchmark, headers=HEADERS)
+        own = await client.post(path, json=draft, headers=HEADERS)
+        reviewed = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    for response in (denied, wrong_plan, wrong_budget):
+        assert response.status_code == 409, response.text
+    assert verified.status_code == 200, verified.text
+    assert verified.content == replay.content
+    report = verified.json()["entry"]["comparison"]
+    assert report["state"] == "finished"
+    assert report["plan_digest"] == proposal["plan_digest"]
+    assert own.status_code == 422
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["entry"]["graph_draft"]["proposal"] == proposal
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_pending_four_attempt_benchmark_requires_cost_acceptance(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await comparison(database)
+    async with database.transaction() as writer:
+        await writer.execute(update(node_instance).values(kind="agent"))
+        await writer.execute(update(attempt).values(started_at=START, lease_epoch=1))
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    async with client_for(saved.app(api_capture)) as client:
+        draft, _, benchmark = await four_attempt_approval(client, saved, pending=True)
+        unaccepted = deepcopy(benchmark)
+        child(unaccepted, "operation")["accept_unknown_or_over"] = False
+
+        refused = await client.post(path, json=unaccepted, headers=HEADERS)
+        accepted = await client.post(path, json=benchmark, headers=HEADERS)
+        blocked = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    assert refused.status_code == blocked.status_code == 409
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["entry"]["comparison"]["budget"] == "unknown"
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["absent", "digest", "identity", "attempts", "rejected"]
+)
+async def test_four_attempt_benchmark_requires_matching_proposal(
+    database: Database, api_capture: Capture, change: str
+) -> None:
+    saved = await comparison(database)
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    async with client_for(saved.app(api_capture)) as client:
+        if change == "absent":
+            command, benchmark, _, _ = await commands(client, saved)
+            request = Propose.model_validate(command["operation"])
+            child(benchmark, "operation")["plan_digest"] = await four_attempt_digest(
+                saved, request
+            )
+        else:
+            _, proposal, benchmark = await four_attempt_approval(
+                client, saved, pending=True, change=change
+            )
+            if change == "attempts":
+                await add_control_attempts(saved, 4)
+            elif change == "rejected":
+                rejected = await client.post(
+                    path,
+                    json={
+                        "key": "reject",
+                        "operation": {
+                            "action": "reject",
+                            "cause_id": proposal["cause_id"],
+                            "reason": "unsafe",
+                        },
+                    },
+                    headers=REVIEW_HEADERS,
+                )
+                assert rejected.status_code == 200, rejected.text
+        reads = saved.reads.copy()
+
+        response = await client.post(path, json=benchmark, headers=HEADERS)
+        history = await client.get(path, headers=HEADERS)
+
+    assert response.status_code == 409, response.text
+    assert all(row["action"] != "benchmark" for row in history.json()["entries"])
+    assert saved.reads == reads
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio
@@ -313,20 +452,12 @@ async def test_graph_draft_replays_four_attempt_approval(
 ) -> None:
     saved = await comparison(database)
     path = PATH.format(run=saved.request.cases[0].baseline_run_id)
-    control = saved.request.cases[3].candidate_run_id
     async with client_for(saved.app(api_capture)) as client:
-        draft, proposal = await four_attempt_approval(
-            client, saved, changed_report=change == "report"
-        )
+        draft, proposal, _ = await four_attempt_approval(client, saved, change=change)
         if change == "budget":
             child(draft, "operation")["soft_usd"] = "1"
         elif change == "attempts":
-            async with database.transaction() as writer:
-                seed = Seeder(writer)
-                node = await seed.node(control[4:], "extra", "succeeded", True)
-                for number in range(1, 5):
-                    status = "succeeded" if number == 4 else "failed"
-                    await seed.attempt(node, status, number)
+            await add_control_attempts(saved, 4)
 
         response = await client.post(path, json=draft, headers=REVIEW_HEADERS)
 

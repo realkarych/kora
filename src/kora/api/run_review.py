@@ -9,6 +9,7 @@ import httpx
 from fastapi import FastAPI
 from pydantic import MISSING
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
@@ -24,6 +25,7 @@ from kora.api.improvement_routes import (
     assessed_targets,
     graph_draft,
     guard_review,
+    proposal_request,
     propose,
 )
 from kora.api.judge_actions import JudgeReview
@@ -452,6 +454,49 @@ class Action:
         )
         await self.store_entry(final, previous=initial)
         return final
+
+    async def _legacy_benchmark(
+        self, reader: AsyncConnection, operation: Matrix, prepared: Prepared
+    ) -> Prepared:
+        legacy = prepared.legacy_approval(operation.soft_usd)
+        if legacy is None or legacy.preview.plan_digest != operation.plan_digest:
+            raise Refused()
+        access = self.access
+        for saved in await store.entries(reader, access.selected.id, access.now):
+            entry = unpack(saved, access.selected)
+            proposal = entry.proposal
+            if (
+                entry.action != "propose"
+                or not proposal
+                or proposal.plan_digest != operation.plan_digest
+                or entry.actor_digest != self.entry.actor_digest
+                or entry.at > self.entry.at
+                or entry.cause_id != proposal.cause_id
+            ):
+                continue
+            request = proposal_request(proposal, operation)
+            command = ReviewCommand(key=entry.key, operation=request)
+            if saved.digest != _command_digest(self.entry.actor_digest, command):
+                raise Refused()
+            _, groups = await history(
+                reader,
+                access.namespace,
+                access.selected,
+                access.now,
+                transcripts=access.transcripts,
+                operator=access.operator,
+                judge_enabled=False,
+            )
+            group = groups.get(proposal.cause_id)
+            if not group or group.review.status != "confirmed":
+                raise Refused()
+            if set(entry.sources) != set(group.sources).union(legacy.inputs):
+                raise Refused()
+            current, _ = await propose(reader, access.namespace, group, legacy, request)
+            if current != proposal:
+                raise Refused()
+            return legacy
+        raise Refused()
 
     async def benchmark(
         self,
@@ -938,6 +983,11 @@ class Action:
                     operation.soft_usd,
                     access.now,
                 )
+                if (
+                    operation.action == "benchmark"
+                    and operation.plan_digest != prepared.preview.plan_digest
+                ):
+                    prepared = await self._legacy_benchmark(reader, operation, prepared)
         if isinstance(operation, Remark):
             if remark is None:
                 raise Refused()
