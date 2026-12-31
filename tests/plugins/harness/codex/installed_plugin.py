@@ -67,12 +67,19 @@ def install_plugin(root: Path, home: Path, marker: Path) -> None:
     ("control", "mcp"), [(True, False), (False, False), (False, True)]
 )
 @pytest.mark.parametrize("market", ["missing", "changed", "available"])
+@pytest.mark.parametrize("layout", [".codex-plugin", ".claude-plugin"])
 async def test_installed_codex_plugin_startup(
-    tmp_path: Path, control: bool, mcp: bool, market: str
+    tmp_path: Path, control: bool, mcp: bool, market: str, layout: str
 ) -> None:
     root = tmp_path.resolve()
     home, marker = root / "codex", root / "started"
     install_plugin(root, home, marker)
+    if layout == ".claude-plugin":
+        for plugin in (
+            root / "market/plugins/sample",
+            home / "plugins/cache/local/sample/1.0.0",
+        ):
+            (plugin / ".codex-plugin").rename(plugin / layout)
     if market == "missing":
         (root / "market").rename(root / "unavailable")
     elif market == "changed":
