@@ -68,7 +68,23 @@ A confirmed lookup requires exactly one open draft at the checked head with the 
 
 ## Personal GitHub deduplication
 
-Use a static `dedup_key` or an input path such as `inputs.data.key`. The namespace, graph and destination scope the key across runs and graph versions. On a verified match, `on_existing="reuse"` returns the existing reference, `"skip"` records a skipped action and `"fail"` refuses publication. A local match requires confirmation from GitHub. An unresolved reservation blocks another creation. The [issue adapter](../src/kora/plugins/publisher/github_issue.py) checks up to ten pages of 100 repository issues and pull requests within the transport limits. It skips pull requests and requires a unique match from the configured account. Ambiguous markers, malformed pagination or incomplete history leave the outcome unknown and prevent creation. A same-run match must retain the title, body and labels. A prior run can have different labels if its intent and deduplication markers are intact.
+Use a static `dedup_key` or an input path such as `inputs.data.key`. The namespace, graph and destination scope the key across runs and graph versions. On a verified match, `on_existing="reuse"` returns the existing reference, `"skip"` records a skipped action and `"fail"` refuses publication. A local match requires confirmation from GitHub. An unresolved reservation blocks another creation.
+
+### GitHub Issue history
+
+Before creating an issue in Personal mode, the [issue publisher](../src/kora/plugins/publisher/github_issue.py) checks every visible open and closed issue twice, even without a deduplication key. The [history reader](../src/kora/plugins/publisher/github_history.py) uses two fixed GraphQL queries on `https://api.github.com/graphql`. Both select `repository.issues` in ascending creation order with renames disabled. This excludes pull requests. Search results, mutable labels, authors and local receipts cannot establish absence.
+
+Check the exact repository name and full numeric ID on each response. Require the GraphQL type `Issue` and read the raw body, full numeric ID, number and creation time of every row. Allow equal creation times. Follow opaque end cursors, require distinct issue IDs, numbers and cursors and reconcile the number of rows and continuation flags against one total count. Recheck the saved page starts in groups of up to four. Compare each ordered page including the raw bodies, identities and pagination by its canonical JSON digest. Discard each response after inspection. The digests and cursors live only for this operation.
+
+Allow up to 32 pages of 100 issues, then up to eight grouped requests. The [transport](../src/kora/plugins/vcs/git/github_http.py) limits each response to 1 MiB on the first pass and 4 MiB on the grouped pass. Both passes share 32 MiB including response headers. Each response has a 32 KiB header ceiling. The ordinary REST allowance stays at 4 MiB per exchange and 1 MiB per response body. The existing 45-second operation deadline includes authentication, preflight, both passes, candidate verification and any create. Earlier worker cutoffs still apply. Large issues or a slow host can exhaust a budget below 3,200 issues.
+
+The GraphQL POSTs are read-only and require HTTP 200 without errors. Use the same verified origin and scoped credential as REST. A GitHub App needs metadata read and issues read for lookup or issues write for publication. Never send the signing assertion to GraphQL. A malformed, changed, incomplete or over-budget traversal, any GraphQL error, ambiguous markers or an unverifiable match gives `unknown` and prevents creation.
+
+Count every issue containing the current intent marker or the scoped key marker, including copies by another author. For exactly one candidate, fetch that issue by number over REST. Require the same full numeric ID, number and body, the configured account's numeric ID and the exact issue link. Reject pull requests. A current intent must retain its exact title, body and label set. A different intent can match during fresh discovery or explicit cross-run lookup only. It must end with one valid intent line and the exact key line, without competing markers. Its labels can differ. After a lost reply or restart, reconciling a reserved creation requires the current intent. A key alone cannot confirm that write or queue a mention.
+
+Only a fresh reservation with two complete, agreeing reads and no match may create once. Recheck the stop signal and deadline before writing. A lookup can never create. Coordinate writers for a key through one Personal store and keep issue visibility stable. These reads and the final GitHub write are separate operations. A concurrent external write after the last observation, an already removed marker or a previously transferred or deleted issue can escape detection.
+
+### GitHub drafts
 
 The [draft adapter](../src/kora/plugins/publisher/github_pr.py) checks the reserved branch, repositories, base branch, opener and key marker on a single open draft. Only an explicit cross-run lookup can report a different commit. A deduplicated receipt keeps the current candidate in `bound_commit_sha` and the existing draft's head in `observed_head_sha`. Creation and ordinary readback still require the checked head.
 
@@ -78,6 +94,8 @@ Run the following with both database fixtures available.
 
 ```sh
 KORA_TEST_DATABASES=sqlite,postgresql uv run --no-sync pytest \
+  tests/plugins/publisher tests/plugins/vcs/test_github_transport.py \
+  tests/api/test_personal_publication.py tests/api/test_infra_graphs_e2e.py \
   tests/engine/test_custom_publishers.py tests/api/test_custom_publisher_actions.py \
   tests/team_authorization/test_custom_publication.py tests/team_authorization/test_team_preflight.py \
   tests/team_authorization/test_repair_publication.py tests/team_authorization/test_local_repair.py \

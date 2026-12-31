@@ -1,20 +1,24 @@
 import asyncio
 import re
-from collections.abc import AsyncIterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Annotated
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import quote
 
 from pydantic import Field, StrictStr
 
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import decode_strict_json
+from kora.plugins.publisher.github_history import issue_candidate
 from kora.plugins.publisher.live import (
+    GITHUB_TIMEOUT,
     Exchange,
     GitHub,
     Unproven,
     dedup_marker,
     marker,
+    matches,
     obj,
     page,
     result,
@@ -27,32 +31,18 @@ from kora.protocols.publisher import (
     PublisherReply,
 )
 
-MAX_HISTORY_PAGES = 10
 
+def operation_guard(check: Callable[[], None] | None) -> Callable[[], None]:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + GITHUB_TIMEOUT
 
-def has_next_page(links: tuple[str, ...], current: int) -> bool:
-    if not links:
-        return False
-    relations: set[str] = set()
-    for header in links:
-        for link in header.split(","):
-            match = re.fullmatch(
-                r'<([^<>\s]+)>;\s*rel="(first|prev|next|last)"', link.strip()
-            )
-            if match is None or match[2] in relations:
-                raise Unproven
-            relation = match[2]
-            relations.add(relation)
-            if relation in ("next", "prev"):
-                expected = current + (1 if relation == "next" else -1)
-                query = parse_qs(urlsplit(match[1]).query, keep_blank_values=True)
-                if expected < 1 or query.get("page") != [str(expected)]:
-                    raise Unproven
-    if "next" in relations:
-        return True
-    if "prev" not in relations or "last" in relations:
-        raise Unproven
-    return False
+    def guard() -> None:
+        if loop.time() >= deadline:
+            raise Unproven
+        if check is not None:
+            check()
+
+    return guard
 
 
 class IssuePayload(BoundaryModel):
@@ -110,6 +100,7 @@ class GitHubIssue:
             if (
                 not key
                 or len(lines) < 2
+                or body.count("<!-- kora:") != 2
                 or re.fullmatch(r"<!-- kora:intent:[a-f0-9]{64} -->", lines[-2]) is None
                 or lines[-1] != dedup_marker(key)
             ):
@@ -128,39 +119,33 @@ class GitHubIssue:
                 raise Unproven
         return self.api.number(item)
 
-    async def issues(self, host: Exchange) -> AsyncIterator[JsonObject]:
-        query = {"state": "all", "per_page": "100"}
-        for current in range(1, MAX_HISTORY_PAGES + 1):
-            response = await host.get(self.path, query)
-            for item in page(response, allow_links=True):
-                if "pull_request" not in item:
-                    yield item
-            if not has_next_page(response.links, current):
-                return
-            query["page"] = str(current + 1)
-        raise Unproven
+    async def history(
+        self, host: Exchange, guard: Callable[[], None], *, allow_prior: bool
+    ) -> int | None:
+        found = await issue_candidate(host, self.target, self.api.intent, guard)
+        if found is None:
+            return None
+        if found.prior and not allow_prior:
+            raise Unproven
+        guard()
+        response = await host.get(f"{self.path}/{found.number}")
+        item = result(response)
+        body = item.get("body")
+        if (
+            response.has_link
+            or not matches(item.get("id"), found.identifier)
+            or not isinstance(body, str)
+            or sha256(body.encode()).digest() != found.body_digest
+            or self.verify(item, prior=found.prior) != found.number
+        ):
+            raise Unproven
+        return found.number
 
-    async def history(self, host: Exchange) -> int | None:
-        intent = self.api.intent
-        wanted = marker("intent", intent.digest())
-        dedup = dedup_marker(intent.dedup_key) if intent.dedup_key else None
-        found = None
-        async for item in self.issues(host):
-            if "body" not in item:
-                raise Unproven
-            body = item["body"]
-            if body is None:
-                continue
-            if not isinstance(body, str):
-                raise Unproven
-            if wanted in body or dedup and dedup in body:
-                if found is not None:
-                    raise Unproven
-                found = self.verify(item, prior=wanted not in body)
-        return found
-
-    async def _publish(self, host: Exchange) -> PublisherReply:
+    async def _publish(
+        self, host: Exchange, guard: Callable[[], None]
+    ) -> PublisherReply:
         for label in self.payload.labels:
+            guard()
             response = await host.get(
                 self.api.root + "/labels/" + quote(label, safe="")
             )
@@ -170,11 +155,12 @@ class GitHubIssue:
                     status="refused",
                     reason="label_not_found",
                 )
-        found = await self.history(host)
+        found = await self.history(host, guard, allow_prior=not self.attempted.is_set())
         if found is not None:
             return self.api.confirmed("observed", found)
         if self.attempted.is_set():
             raise Unproven
+        guard()
         self.attempted.set()
         item = result(
             await host.post(
@@ -189,13 +175,22 @@ class GitHubIssue:
         )
         return self.api.confirmed("created", self.verify(item))
 
-    async def publish_once(self) -> PublisherReply:
+    async def publish_once(
+        self, *, check: Callable[[], None] | None = None
+    ) -> PublisherReply:
         async with self.lock:
-            return await self.api.run({"issues": "write"}, self._publish)
+            guard = operation_guard(check)
+            return await self.api.run(
+                {"issues": "write"}, lambda host: self._publish(host, guard)
+            )
 
-    async def lookup_readonly(self) -> PublisherReply:
+    async def lookup_readonly(
+        self, *, prior: bool = False, check: Callable[[], None] | None = None
+    ) -> PublisherReply:
+        guard = operation_guard(check)
+
         async def lookup(host: Exchange) -> PublisherReply:
-            number = await self.history(host)
+            number = await self.history(host, guard, allow_prior=prior)
             if number is None:
                 raise Unproven
             return self.api.confirmed("observed", number)

@@ -88,6 +88,10 @@ For an issue, pass a structured input named `data` containing `title`, `body` an
 
 A static key also works. Across runs of this graph at the same destination, Kora verifies an existing GitHub item before reusing it. Choose `on_existing="skip"` or `"fail"` to change the default `"reuse"`. For a confirmed issue Kora posts mentions in a separate comment. A comment retry never creates another issue. `requested` records an attempt and `delivered` confirms the comment. GitHub controls delivery to each person.
 
+The publishing account must be able to read all repository issues through GraphQL and REST. Before creating an issue, Kora reads all open and closed issues twice, including issues whose labels changed. For a unique match, Kora checks the issue and its author on GitHub. To confirm the current run, the title, body and labels must still match. Keep the markers in the body intact. After a lost response, a matching key alone cannot confirm the current run.
+
+Kora checks up to 3,200 issues using at most 40 GraphQL requests and 32 MiB of responses. The operation has 45 seconds, so large issues or a slow connection can stop it earlier. If the reads disagree, a match is ambiguous or the check cannot finish, Kora creates nothing. Inspect the action and GitHub before intervening. An uncertain write is never sent again. Use one Personal installation per key. Another writer can still create an issue between the last check and publication.
+
 Copy the `pinb_` item ID to `item_id` before acknowledging the receipt. Continue with `--cursor` and the same filters if the response includes a `next_cursor`.
 
 ```sh

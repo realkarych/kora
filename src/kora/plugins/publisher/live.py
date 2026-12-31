@@ -43,6 +43,7 @@ from kora.protocols.secret_value import (
 )
 
 GITHUB = "https://api.github.com"
+GITHUB_TIMEOUT = 45
 TELEGRAM = "https://api.telegram.org"
 MAX_CONFIG = 262144
 Outcome = TypeVar("Outcome", bound=PublisherReply | None)
@@ -69,6 +70,14 @@ class Exchange(Protocol):
     ) -> Response: ...
 
     async def post(self, path: str, body: JsonObject) -> Response: ...
+
+    async def issue_history(
+        self, owner: str, name: str, after: str | None
+    ) -> Response: ...
+
+    async def recheck_issues(
+        self, owner: str, name: str, starts: tuple[str | None, ...]
+    ) -> Response: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,11 +136,11 @@ def result(response: Response, status: int = 200) -> JsonObject:
     return obj(response.value)
 
 
-def page(response: Response, *, allow_links: bool = False) -> list[JsonObject]:
+def page(response: Response) -> list[JsonObject]:
     items = response.value
     if (
         response.status != 200
-        or (response.has_link and not allow_links)
+        or response.has_link
         or not isinstance(items, list)
         or len(items) > 100
     ):
@@ -286,7 +295,7 @@ class GitHub:
         scope = SecretScope(self.diagnostics)
         digest = self.intent.digest()
         try:
-            async with asyncio.timeout(45):
+            async with asyncio.timeout(GITHUB_TIMEOUT):
                 credential = (
                     self.secret
                     if self.app is None
