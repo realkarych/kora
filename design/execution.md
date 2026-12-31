@@ -36,9 +36,12 @@ A plan allows 10 to 600 seconds in total, one attempt per run, up to 32 events p
 
 ### Weekly occurrences
 
-Resolve the next matching [local weekday and time](../src/kora/engine/weekly.py) strictly after the reference instant. Skip nonexistent local times. Use the first instant of a repeated time once. Record the UTC instant and use the installed time zone rules when computing the following week. Resuming or changing a schedule cannot reopen its last consumed instant after a clock rollback.
+Resolve the next [cron match](../src/kora/engine/cron_expr.py) strictly after the reference instant using the installed time zone rules. Search up to eight years to cover leap days across a skipped century leap year. Skip nonexistent local times. Use the first instant of a repeated time once. Store UTC instants. Resuming or changing a schedule uses the later of the current time and the last consumed scheduled time as the lower bound.
 
-The scheduler inspects one due binding per pass. Prepare its pinned version and fixed inputs outside the writer, using the same limits as a manual start. Under the start locks, compare the binding revision and due instant again. A start must still be within the half-open five-minute window at the final commit check. Missing that window records a deadline rejection. A long outage yields one rejection and advances directly to the next future week. A busy preparer can try again while the window remains open.
+The scheduler inspects one due binding per pass. Prepare the pinned version and fixed inputs outside the writer using the manual start limits. Under the start locks, check the binding revision and due instant again and calculate the next occurrence strictly after the current time.
+
+- With `skip`, the window closes at the earlier of the following occurrence and the due instant plus `misfire_grace_seconds` (default 300). A start must remain inside this window through the final commit check. At or after the cutoff, record one deadline rejection for the entire gap.
+- With `fire_once`, coalesce all due occurrences through the current time into one start attempt regardless of age. Use the first outstanding instant for the occurrence key, last fired key and scheduled time. Apply the usual authorization, overlap and capacity rules. A busy preparer can retry before the cursor advances.
 
 Commit the cursor, event and any [start receipt](data.md#schedule-records) in one transaction. A duplicate or stale reader cannot advance a paused, replaced or consumed binding. A full backlog records a rejection with quota usage. An overlap skip gets a durable receipt. Neither creates a run. There is no queue of missed starts. Run deadlines and worker capacity still apply independently after acceptance.
 

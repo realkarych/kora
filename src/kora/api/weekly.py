@@ -1,7 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import StrictBool, StrictStr
@@ -16,7 +16,6 @@ from kora.db.connection import DatabaseSnapshotRejected
 from kora.db.cron import DueCronSweep, occurrence_key
 from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.cron import (
-    GRACE,
     CronChanged,
     CronOccurrence,
     cron_event,
@@ -25,6 +24,7 @@ from kora.engine.cron import (
     require_profile,
     save_cron,
 )
+from kora.engine.cron_expr import next_instant
 from kora.engine.graph_accounts import GraphAccountRejected
 from kora.engine.locks import (
     ScopeDeadlineExpired,
@@ -46,7 +46,6 @@ from kora.engine.start_records import (
     prepare_manual_start_request,
 )
 from kora.engine.start_replay import StartReadFailed
-from kora.engine.weekly import weekly_instant
 from kora.ir.json import parse_json_object
 from kora.models.errors import WireRecord
 from kora.models.graphs import GRAPH_VERSION_PREFIX
@@ -54,9 +53,9 @@ from kora.models.runs import RUN_PREFIX
 from kora.models.schedules import (
     Action,
     Occurrence,
+    Schedule,
     ScheduleResponse,
-    Weekly,
-    WeeklyView,
+    ScheduleView,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.protocols.authentication import Principal
@@ -68,21 +67,20 @@ DEFERRED = CATALOG.register(
         "api.schedule.deferred",
         COMPONENT,
         Level.WARNING,
-        "weekly occurrence could not be processed",
+        "cron occurrence could not be processed",
         {"reason": FieldKind.STRING},
     )
 )
-DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
-class WeeklySpec(WireRecord):
+class ScheduleSpec(WireRecord):
     version: Literal[1]
     namespace_id: StoredIdentifier
     graph_id: StoredIdentifier
     owner: Identifier
     token_id: Identifier
     team: StrictBool
-    schedule: Weekly
+    schedule: Schedule
     params_json: StrictStr
     request_digest: Sha256
 
@@ -92,9 +90,7 @@ class WeeklySpec(WireRecord):
 
     def next_after(self, now: datetime) -> datetime:
         schedule = self.schedule
-        return weekly_instant(
-            now, DAYS.index(schedule.day), schedule.time, schedule.timezone
-        )
+        return next_instant(now, schedule.cron, schedule.timezone)
 
     def request(self) -> PreparedManualStartRequest:
         start = prepare_manual_start_request(
@@ -115,7 +111,7 @@ class Observation(WireRecord):
 
 @dataclass(frozen=True)
 class Binding:
-    spec: WeeklySpec
+    spec: ScheduleSpec
     revision: int
     next_fire: datetime | None
     last: Occurrence | None
@@ -123,7 +119,7 @@ class Binding:
     def view(self) -> ScheduleResponse:
         return ScheduleResponse(
             items=(
-                WeeklyView(
+                ScheduleView(
                     **self.spec.schedule.model_dump(),
                     paused=self.next_fire is None,
                     next_fire_at=self.next_fire,
@@ -134,7 +130,7 @@ class Binding:
 
 
 async def last_occurrence(
-    reader: AsyncConnection, spec: WeeklySpec, observation: object
+    reader: AsyncConnection, spec: ScheduleSpec, observation: object
 ) -> Occurrence | None:
     if observation is None:
         return None
@@ -170,7 +166,7 @@ async def read_binding(
     row = await cron_row(reader, graph_id)
     if row is None:
         return None
-    spec = WeeklySpec.model_validate(row[0])
+    spec = ScheduleSpec.model_validate(row[0])
     if (spec.namespace_id, spec.graph_id, spec.team) != (namespace_id, graph_id, team):
         raise ValueError("Invalid schedule scope.")
     last = await last_occurrence(reader, spec, row[3])
@@ -217,7 +213,7 @@ class ScheduleChange:
         self,
         writer: AsyncConnection,
         action: Action,
-        spec: WeeklySpec | None,
+        spec: ScheduleSpec | None,
         facts: ManualStartFacts | None,
     ) -> ScheduleResponse | None:
         ns, graph = self.namespace_id, self.graph_id
@@ -339,6 +335,10 @@ class WeeklyRunner:
                 lock=False,
             )
         request = await asyncio.to_thread(spec.request)
+        expires_at = None
+        if spec.schedule.misfire == "skip":
+            grace = timedelta(seconds=spec.schedule.misfire_grace_seconds)
+            expires_at = min(due.fire_at + grace, spec.next_after(due.fire_at))
         occurrence = CronOccurrence(
             due,
             request,
@@ -348,9 +348,11 @@ class WeeklyRunner:
             profile,
             services.identifiers,
             clock.now,
+            spec.next_after,
+            expires_at,
         )
         facts = None
-        if operator is not None and clock.now() < due.fire_at + GRACE:
+        if operator is not None and not occurrence.expired(clock.now()):
             result = await validate_start(
                 services, clock, operator, request, due.key(spec.version_id), deadline
             )
@@ -364,13 +366,11 @@ class WeeklyRunner:
                 return False
             if isinstance(result, ManualStartFacts):
                 facts = result
-        next_fire = spec.next_after(clock.now())
 
         async def write(writer: AsyncConnection) -> bool:
             return await occurrence.settle(
                 writer,
                 facts,
-                next_fire,
                 authorized=operator is not None,
                 deadline=deadline,
             )

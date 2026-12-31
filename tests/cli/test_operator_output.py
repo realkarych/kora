@@ -530,11 +530,15 @@ def test_zsh_preserves_apostrophes_in_trigger_parameters(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("option", ["--day", "--time", "--timezone", "--graph-version"])
+@pytest.mark.parametrize(
+    "option",
+    ["--cron", "--misfire", "--misfire-grace", "--timezone", "--graph-version"],
+)
 async def test_schedule_invalid_flag_without_value_disclosure(option: str) -> None:
     fields = {
-        "--day": "fri",
-        "--time": "08:00",
+        "--cron": "0 8 * * FRI",
+        "--misfire": "skip",
+        "--misfire-grace": "300",
         "--timezone": "UTC",
         "--graph-version": "gv_" + "2" * 26,
     }
@@ -542,6 +546,8 @@ async def test_schedule_invalid_flag_without_value_disclosure(option: str) -> No
     arguments = ["schedule", "set", "report", "--namespace", "default"]
     arguments.extend(part for pair in fields.items() for part in pair)
     field = option.removeprefix("--").replace("-", "_")
+    if field == "misfire_grace":
+        field = "misfire_grace_seconds"
 
     result = await kora(arguments, {})
     machine = await kora([*arguments, "--json"], {})

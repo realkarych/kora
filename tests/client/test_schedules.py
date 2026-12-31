@@ -13,13 +13,14 @@ from tests.mcp.session import start
 TARGET: JsonObject = {"namespace": "default", "graph": "report"}
 SETTINGS: JsonObject = {
     "graph_version": "gv_" + "1" * 26,
-    "day": "fri",
-    "time": "09:00",
+    "cron": "0 9 * * FRI",
     "timezone": "Europe/Moscow",
 }
 ACTIVE: JsonObject = {
     **SETTINGS,
-    "name": "weekly",
+    "name": "cron",
+    "misfire": "skip",
+    "misfire_grace_seconds": 300,
     "paused": False,
     "next_fire_at": "2026-12-18T06:00:00.000000Z",
     "last": None,
@@ -73,8 +74,10 @@ async def test_schedule_clients_refuse_the_opposite_pause_state(
 @pytest.mark.parametrize(
     "changes",
     [
-        {"day": "sat"},
-        {"time": "12:00"},
+        {"cron": "0 9 * * SAT"},
+        {"cron": "0 12 * * FRI"},
+        {"misfire": "fire_once"},
+        {"misfire_grace_seconds": 60},
         {"timezone": "UTC"},
         {"graph_version": "gv_" + "2" * 26},
         {"paused": True},

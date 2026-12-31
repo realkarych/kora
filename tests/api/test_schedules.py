@@ -35,7 +35,7 @@ from tests.plugins.authentication.support import AuthorityClock, seed_case
 
 __all__ = ["api_capture", "preparer"]
 PATH = "/api/v1/namespaces/default/graphs/report/triggers"
-SET = PATH + "/weekly"
+SET = PATH + "/cron"
 DUE = datetime(2026, 12, 18, 6, tzinfo=UTC)
 PRIVATE = "private-weekly-input"
 CREDENTIAL = "private-authentication-credential-default"
@@ -60,8 +60,7 @@ def schedule(version: str) -> JsonObject:
     return {
         "graph_version": version,
         "params": {"name": PRIVATE},
-        "day": "fri",
-        "time": "09:00",
+        "cron": "0 9 * * FRI",
         "timezone": "Europe/Moscow",
     }
 
@@ -73,7 +72,7 @@ async def test_schedule_help_lists_required_set_options() -> None:
     result = await kora(arguments, {})
 
     assert result.code == 0
-    assert b"set requires --graph-version, --day, --time and --timezone" in b" ".join(
+    assert b"set requires --graph-version, --cron and --timezone" in b" ".join(
         result.stdout.split()
     )
 
@@ -82,9 +81,9 @@ async def test_schedule_help_lists_required_set_options() -> None:
 @pytest.mark.parametrize(
     ("options", "missing"),
     [
-        ([], "--graph-version, --day, --time, --timezone"),
-        (["--day", "fri", "--timezone", PRIVATE], "--graph-version, --time"),
-        (["--graph-version", PRIVATE, "--day", "fri", "--time", "09:00"], "--timezone"),
+        ([], "--graph-version, --cron, --timezone"),
+        (["--timezone", PRIVATE], "--graph-version, --cron"),
+        (["--graph-version", PRIVATE, "--cron", "@daily"], "--timezone"),
     ],
 )
 async def test_schedule_set_names_only_missing_options(
@@ -155,8 +154,7 @@ async def test_editing_a_paused_schedule_waits_for_resume_to_use_new_settings(
         updated = await publish(client, revision=2)
     settings = {
         "graph_version": updated,
-        "day": "sat",
-        "time": "09:15",
+        "cron": "15 9 * * SAT",
         "timezone": "Europe/Paris",
     }
     replacement = {**settings, "params": {"name": "revised"}}
@@ -333,10 +331,12 @@ async def test_schedule_operations_match_over_http_cli_and_operating_mcp(
             {"KORA_URL": origin, "KORA_MCP_TOKEN": CREDENTIAL}, "operating"
         )
         arguments = [
-            "--day",
-            "fri",
-            "--time",
-            "09:00",
+            "--cron",
+            "0 9 * * FRI",
+            "--misfire",
+            "fire_once",
+            "--misfire-grace",
+            "86400",
             "--timezone",
             "Europe/Moscow",
             "--graph-version",
@@ -354,6 +354,8 @@ async def test_schedule_operations_match_over_http_cli_and_operating_mcp(
                 ("resume", "POST", SET + "/resume"),
             ):
                 body = schedule(version) if action == "set" else {}
+                if action == "set":
+                    body.update(misfire="fire_once", misfire_grace_seconds=86400)
                 reply = await http.request(method, path, json=body or None)
                 cli = await kora(
                     [
@@ -418,8 +420,15 @@ async def test_schedule_operations_match_over_http_cli_and_operating_mcp(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("expression", "minutes"), [("0 9 * * FRI", 5), ("* * * * *", 1)]
+)
 async def test_schedule_deadline_at_commit_rolls_back_the_whole_occurrence(
-    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    expression: str,
+    minutes: int,
 ) -> None:
     await seed_case(database, "default")
     clock, services, app = _schedule_app(database, preparer, api_capture)
@@ -428,13 +437,15 @@ async def test_schedule_deadline_at_commit_rolls_back_the_whole_occurrence(
         connection: object, cursor: object, statement: str, *args: object
     ) -> None:
         if statement.startswith("INSERT INTO event "):
-            clock.moment = DUE + timedelta(minutes=5)
+            clock.moment = DUE + timedelta(minutes=minutes)
 
     headers = authorization(CREDENTIAL)
     async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
         version = await publish(client)
     async with client_for(app) as http:
-        configured = await http.put(SET, headers=headers, json=schedule(version))
+        configured = await http.put(
+            SET, headers=headers, json={**schedule(version), "cron": expression}
+        )
         before = await start_rows(database)
         clock.moment = DUE
         engine = database.writer_engine.sync_engine
@@ -574,3 +585,148 @@ async def test_manual_and_scheduled_starts_share_receipt_read_capacity(
     assert retried
     assert len((await start_rows(database))["run"]) == 1
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cron", "policy", "grace", "delay", "accepted", "next_minutes"),
+    [
+        ("* * * * *", "skip", 300, 59, True, 1),
+        ("* * * * *", "skip", 300, 60, False, 2),
+        ("*/2 * * * *", "skip", 60, 60, False, 2),
+        ("* * * * *", "skip", 86400, 259217, False, 4321),
+        ("* * * * *", "fire_once", 60, 259217, True, 4321),
+        ("*/2 * * * *", "fire_once", 300, 120, True, 4),
+    ],
+)
+async def test_missed_slots_advance_once_under_competing_ticks(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    cron: str,
+    policy: str,
+    grace: int,
+    delay: int,
+    accepted: bool,
+    next_minutes: int,
+) -> None:
+    await seed_case(database, "default")
+    clock, services, app = _schedule_app(database, preparer, api_capture)
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        version = await publish(client)
+    settings = {
+        **schedule(version),
+        "cron": cron,
+        "misfire": policy,
+        "misfire_grace_seconds": grace,
+    }
+    async with client_for(app) as http:
+        http.headers.update(authorization(CREDENTIAL))
+        configured = await http.put(SET, json=settings)
+        assert configured.status_code == 200
+        clock.moment = DUE + timedelta(seconds=delay)
+
+        ticks = await asyncio.gather(
+            *(WeeklyRunner(services, clock).tick() for _ in range(2))
+        )
+        replay = await WeeklyRunner(services, clock).tick()
+        shown = await http.get(PATH)
+        rows = await start_rows(database)
+        async with database.read_transaction() as reader:
+            key = await reader.scalar(select(trigger_binding.c.last_fired_key))
+
+    assert sum(ticks) == 1
+    assert not replay
+    [view] = shown.json()["items"]
+    assert view["last"]["scheduled_at"] == "2026-12-18T06:00:00.000000Z"
+    assert datetime.fromisoformat(view["next_fire_at"]) == DUE + timedelta(
+        minutes=next_minutes
+    )
+    assert key == f"cron:{version[3:]}:{DUE.isoformat(' ')}"
+    assert len(rows["run"]) == len(rows["receipt"]) == int(accepted)
+    if accepted:
+        assert view["last"]["outcome"] == "accepted"
+        assert rows["run"][0]["idempotency_key"] == key
+    else:
+        assert view["last"]["reason"] == "deadline"
+        assert (
+            len([row for row in rows["event"] if row["kind"] == "trigger.rejected"])
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_invalid_cron_and_policy_cannot_replace_a_schedule(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    await seed_case(database, "default")
+    _, _, app = _schedule_app(database, preparer, api_capture)
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        version = await publish(client)
+    settings = schedule(version)
+    async with client_for(app) as http:
+        http.headers.update(authorization(CREDENTIAL))
+        original = await http.put(SET, json=settings)
+
+        invalid = [
+            await http.put(SET, json={**settings, "cron": expr})
+            for expr in ("0 0 30 FEB *", "@reboot", "0 0 0 * * *", "0 0 ? * *", PRIVATE)
+        ]
+        policies = [
+            await http.put(SET, json={**settings, **change})
+            for change in (
+                {"misfire": "all"},
+                {"misfire_grace_seconds": 59},
+                {"misfire_grace_seconds": 86401},
+                {"misfire_grace_seconds": "300"},
+            )
+        ]
+        shown = await http.get(PATH)
+
+    assert original.json() == shown.json()
+    [view] = shown.json()["items"]
+    assert (view["misfire"], view["misfire_grace_seconds"]) == ("skip", 300)
+    for response in invalid + policies:
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "API003"
+        assert PRIVATE not in response.text
+    assert [
+        response.json()["error"]["details"]["field_path"] for response in policies
+    ] == [
+        "misfire",
+        "misfire_grace_seconds",
+        "misfire_grace_seconds",
+        "misfire_grace_seconds",
+    ]
+    for response in invalid:
+        details = response.json()["error"]["details"]
+        assert (details["field_path"], details["rule"]) == ("cron", "invalid_cron")
+
+
+@pytest.mark.asyncio
+async def test_resume_after_clock_rollback_does_not_reopen_consumed_slot(
+    database: Database, preparer: DeploymentPreparer, api_capture: Capture
+) -> None:
+    await seed_case(database, "default")
+    clock, services, app = _schedule_app(database, preparer, api_capture)
+    async with KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client:
+        version = await publish(client)
+    settings = {**schedule(version), "cron": "* * * * *", "misfire": "fire_once"}
+    async with client_for(app) as http:
+        http.headers.update(authorization(CREDENTIAL))
+        configured = await http.put(SET, json=settings)
+        assert configured.status_code == 200
+        clock.moment = DUE
+        assert await WeeklyRunner(services, clock).tick()
+
+        paused = await http.post(SET + "/pause")
+        clock.moment -= timedelta(hours=1)
+        resumed = await http.post(SET + "/resume")
+        clock.moment = DUE
+        replay = await WeeklyRunner(services, clock).tick()
+        rows = await start_rows(database)
+
+    assert paused.json()["items"][0]["next_fire_at"] is None
+    assert resumed.json()["items"][0]["next_fire_at"] == "2026-12-18T06:01:00.000000Z"
+    assert not replay
+    assert len(rows["run"]) == len(rows["receipt"]) == 1

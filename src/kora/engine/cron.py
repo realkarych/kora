@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -26,8 +27,6 @@ from kora.engine.start_records import MAX_PARAMS_BYTES, PreparedManualStartReque
 from kora.engine.team_execution import TeamExecution
 from kora.ir.json import JsonObject
 from kora.protocols.authentication import Principal, TeamNamespaceGrant
-
-GRACE = timedelta(minutes=5)
 
 
 class CronChanged(RuntimeError):
@@ -151,12 +150,16 @@ class CronOccurrence:
     team: TeamExecution | None
     identifiers: IdentifierGenerator
     clock: Clock
+    next_after: Callable[[datetime], datetime]
+    expires_at: datetime | None
+
+    def expired(self, now: datetime) -> bool:
+        return self.expires_at is not None and now >= self.expires_at
 
     async def settle(
         self,
         writer: AsyncConnection,
         facts: ManualStartFacts | None,
-        next_fire: datetime,
         *,
         authorized: bool,
         deadline: float,
@@ -172,8 +175,9 @@ class CronOccurrence:
             writer, due.namespace_id, lock=True
         )
         now = self.clock()
-        if now < due.fire_at or now >= next_fire:
+        if now < due.fire_at:
             return False
+        next_fire = self.next_after(now)
         if not await due.advance(
             writer,
             version_id=self.version_id,
@@ -182,7 +186,7 @@ class CronOccurrence:
             now=now,
         ):
             return False
-        if now >= due.fire_at + GRACE:
+        if self.expired(now):
             return await self.reject(writer, event_id, now, "deadline")
         principal = await current_operator(
             writer,
@@ -204,7 +208,8 @@ class CronOccurrence:
             return await self.reject(writer, event_id, now, "unavailable")
 
         def before_commit() -> None:
-            if not due.fire_at <= self.clock() < due.fire_at + GRACE:
+            current = self.clock()
+            if not due.fire_at <= current < next_fire or self.expired(current):
                 raise CronChanged()
 
         before_commit()

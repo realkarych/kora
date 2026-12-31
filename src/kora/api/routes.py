@@ -36,9 +36,9 @@ class RouteName(StrEnum):
     EVAL_COMPARE = "/api/v1/namespaces/{ns}/graphs/{graph}/evals/compare"
     GRAPH_RUNS = "/api/v1/namespaces/{ns}/graphs/{graph}/runs"
     TRIGGERS = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
-    WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
-    PAUSE_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
-    RESUME_WEEKLY = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
+    CRON = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/cron"
+    PAUSE_CRON = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/cron/pause"
+    RESUME_CRON = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/cron/resume"
     WEBHOOK = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/webhooks/{trigger_name}"
     WEBHOOK_STATUS = WEBHOOK + "/status"
     PAUSE_WEBHOOK = WEBHOOK + "/pause"
@@ -192,9 +192,9 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.EVAL_COMPARE: frozenset({"POST"}),
     RouteName.GRAPH_RUNS: frozenset({"POST"}),
     RouteName.TRIGGERS: frozenset({"GET"}),
-    RouteName.WEEKLY: frozenset({"PUT"}),
-    RouteName.PAUSE_WEEKLY: frozenset({"POST"}),
-    RouteName.RESUME_WEEKLY: frozenset({"POST"}),
+    RouteName.CRON: frozenset({"PUT"}),
+    RouteName.PAUSE_CRON: frozenset({"POST"}),
+    RouteName.RESUME_CRON: frozenset({"POST"}),
     RouteName.RUN_EVENTS: frozenset({"GET"}),
     RouteName.RUN_LIST: frozenset({"GET"}),
     RouteName.CANCEL_PREVIEW: frozenset({"GET"}),
@@ -252,9 +252,9 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.EVAL_COMPARE,
         RouteName.GRAPH_RUNS,
         RouteName.TRIGGERS,
-        RouteName.WEEKLY,
-        RouteName.PAUSE_WEEKLY,
-        RouteName.RESUME_WEEKLY,
+        RouteName.CRON,
+        RouteName.PAUSE_CRON,
+        RouteName.RESUME_CRON,
         *WEBHOOK_MANAGEMENT,
         RouteName.RUN_EVENTS,
         RouteName.RUN_LIST,

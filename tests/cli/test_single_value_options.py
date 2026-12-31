@@ -79,7 +79,9 @@ async def test_repeated_filters_match_http_before_client_configuration(
         (["deploy", "missing.py"], "--state-dir"),
         (["trigger", "report"], "--graph-version"),
         (["trigger", "report"], "--timeout"),
-        (["schedule", "set", "report"], "--day"),
+        (["schedule", "set", "report"], "--cron"),
+        (["schedule", "set", "report"], "--misfire"),
+        (["schedule", "set", "report"], "--misfire-grace"),
         (["launchable-graphs", "report"], "--graph-version"),
         (
             ["set-default", "report", "--graph-version", "new"],
