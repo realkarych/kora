@@ -37,6 +37,11 @@ DESCRIPTORS: dict[str, Callable[[], JsonObject]] = {
 _VALIDATED_BUILTINS: set[tuple[str, str, str, str]] = set()
 
 
+def decode_admitted_object(text: str) -> JsonObject:
+    decoded = canonical_graph_object(text)
+    return ObjectReader(text).object() if decoded is None else decoded
+
+
 def read_document_object(text: str, budget: TextBudget) -> JsonObject:
     if type(text) is not str:
         raise GraphValueRejected(GraphValueFailure.INVALID)

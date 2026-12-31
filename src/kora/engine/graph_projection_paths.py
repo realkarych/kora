@@ -4,7 +4,6 @@ from typing import Never, cast
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
-    ObjectReader,
     TextBudget,
     quoted,
     render_object,
@@ -12,6 +11,7 @@ from kora.db.graph_value_json import (
 from kora.engine.graph_cel_facts import GraphCelReadLimits, checked_saved_facts
 from kora.engine.graph_output_inventory import inventory_paths
 from kora.engine.graph_retry_policies import read_graph_retry_policies
+from kora.engine.graph_types import decode_admitted_object
 from kora.ir.graph_projection_paths import (
     GraphProjectionPaths,
     OutputPath,
@@ -229,7 +229,7 @@ def checked_projection_paths(
     )
     admission.tick(len(ir_text))
     paths = compose_graph_projection_paths(
-        document, sites, inventory_paths(ObjectReader(ir_text).object()), admission
+        document, sites, inventory_paths(decode_admitted_object(ir_text)), admission
     )
     del document, sites
     budget = ProjectionTextBudget(limits.section_bytes, admission)

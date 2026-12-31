@@ -3,7 +3,6 @@ from typing import cast
 from kora.db.graph_value_json import (
     GraphValueFailure,
     GraphValueRejected,
-    ObjectReader,
     TextBudget,
     render_object,
 )
@@ -32,6 +31,7 @@ from kora.engine.graph_schema_preparation import (
     prepare_installed_graph_schema,
 )
 from kora.engine.graph_type_references import array_text, root_reference_text
+from kora.engine.graph_types import decode_admitted_object
 from kora.ir.json import JsonObject, JsonValue
 
 
@@ -156,14 +156,14 @@ def derive_output(inputs: DecodedOutputInputs, policy: JsonObject) -> str:
 
 def prepared_output(
     ir_text: str,
-    records: list[JsonObject],
+    records: list[JsonObject] | str,
     text: str,
     max_encoded_bytes: int,
     binding: OutputPublicationBinding | None = None,
     *,
     checked: CheckedInventorySources | None = None,
 ) -> GraphOutputContract | GraphOutputRefusal:
-    saved = ObjectReader(text).object()
+    saved = decode_admitted_object(text)
     inline = saved["inline_schema"]
     candidate: JsonObject = {
         "declared_type": saved["declared_type"],
@@ -225,7 +225,7 @@ def read_graph_output_contract(
     budget = TextBudget(max_encoded_bytes)
     inputs = admit_output_inputs(ir_text, type_contracts, path, budget)
     text = read_output_text(value, digest, budget)
-    policy = read_output_policy(ObjectReader(text).object().get("schema_validation"))
+    policy = read_output_policy(decode_admitted_object(text).get("schema_validation"))
     decoded = inputs.decode()
     expected = derive_output(decoded, policy)
     if text != expected:

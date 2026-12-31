@@ -58,7 +58,7 @@ from kora.engine.graph_resource_references import (
     NativeGraphResourceTransport,
 )
 from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapshot
-from kora.engine.graph_types import read_document
+from kora.engine.graph_types import decode_admitted_object, read_document
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.retry_history import personal_retry_policy, retry_history_current
@@ -399,7 +399,7 @@ def _prepare_claim_snapshot(
             "prices": _native_object(acquired.price.prices, encoding),
         }
     )
-    raw = ObjectReader(checked.canonical_ir).object()
+    raw = decode_admitted_object(checked.canonical_ir)
     nodes = cast(JsonObject, cast(JsonObject, raw["graph"])["nodes"])
     has_subgraph = any(
         isinstance(node, dict) and node.get("kind") == "subgraph"

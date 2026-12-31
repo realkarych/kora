@@ -40,7 +40,7 @@ from kora.engine.graph_cel_facts import verify_graph_sites
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_projection_paths import GraphProjectionReadLimits
 from kora.engine.graph_snapshot import AcquiredGraphSnapshot
-from kora.engine.graph_types import read_document
+from kora.engine.graph_types import decode_admitted_object, read_document
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.readiness import (
     PreparedReadiness,
@@ -59,7 +59,7 @@ from kora.engine.run_settlement import (
 from kora.engine.staging_maintenance import retire_scheduling_mark
 from kora.ir.document import GraphDocument
 from kora.ir.expression_fields import CheckedCelSite
-from kora.ir.graph_json import ObjectReader, TextBudget
+from kora.ir.graph_json import TextBudget
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.node import ErrorClass
 from kora.ir.structured_json import MAX_JSON_BYTES
@@ -108,7 +108,7 @@ class SubgraphPlan:
         checked = checked_admission_graph(snapshot, admission)
         params = decode_run_input_value(raw_params, max_bytes=admission.inputs.params)
         limits = admission.graph.projection
-        contract = ObjectReader(checked.canonical_contract).object()
+        contract = decode_admitted_object(checked.canonical_contract)
         document = read_document(checked.canonical_ir, TextBudget(limits.cel.ir_bytes))
         sites = verify_graph_sites(document, limits.cel)
         root = ordinary_readiness(checked, limits.cel.ir_bytes, None)
