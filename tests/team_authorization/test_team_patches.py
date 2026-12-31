@@ -241,6 +241,42 @@ async def test_patch_bytes_expire_before_cleanup_and_corruption_is_refused(
 
 
 @pytest.mark.asyncio
+async def test_only_finished_stored_patches_require_a_versioned_policy(
+    case: TeamCase,
+) -> None:
+    saved = await save(case)
+    database = case.service.database
+    async with case.open() as (_, browser):
+        viewer = await case.login(browser, "colleague")
+        async with database.transaction() as writer:
+            await writer.execute(
+                update(run)
+                .where(run.c.id == saved.run)
+                .values(status="running", finished_at=None)
+            )
+            await writer.execute(
+                update(run)
+                .where(run.c.id == saved.other)
+                .values(
+                    status="succeeded",
+                    finished_at=START,
+                    retention_version=None,
+                    retention={},
+                )
+            )
+
+        active = await browser.get(saved.path, headers=viewer, params=saved.query)
+        legacy = await browser.get(
+            saved.path.replace(saved.run, saved.other), headers=viewer
+        )
+
+    assert active.status_code == legacy.status_code == 200
+    assert active.json()["chunk"]["data_base64"] == ENCODED
+    assert legacy.json()["items"] == []
+    assert legacy.json()["chunk"] is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("change", "expected"), [("revoke", 403), ("expire", 404), ("remove", 503)]
 )
@@ -309,13 +345,23 @@ async def test_page_rechecks_current_authority_and_retention(
                 base_url=ORIGIN, transport=httpx.ASGITransport(app=app), trust_env=False
             ) as browser,
         ):
-            response = await browser.get(
-                saved.path,
-                headers={"authorization": "Bearer " + token.value},
-                params=saved.query,
-            )
+            headers = {"authorization": "Bearer " + token.value}
 
-    assert checked == [True, True]
+            response = await browser.get(
+                saved.path, headers=headers, params=saved.query
+            )
+            initial_checks = checked.copy()
+            if change == "remove":
+                repeated = await browser.get(
+                    saved.path, headers=headers, params=saved.query
+                )
+                listing = await browser.get(saved.path, headers=headers)
+
+                assert (repeated.status_code, listing.status_code) == (503, 503)
+                assert ENCODED not in repeated.text + listing.text
+                assert "availability" not in listing.text
+
+    assert initial_checks == [True, True]
     assert response.status_code == expected
     assert ENCODED not in response.text
     assert response.headers["cache-control"] == "no-store"

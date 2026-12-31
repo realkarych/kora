@@ -195,6 +195,8 @@ The optional `attempt_patch_payload` row holds the bytes and a sequence of 32-by
 
 The [Team server](../src/kora/standalone/team_server.py) checks its namespace at startup and every five seconds after a pass, including when new uploads are disabled. A read-only probe avoids writer admission when no row is due. The server defers a failed pass and waits for any active pass at shutdown. Read-time expiry remains independent of physical deletion.
 
+For a finished run with a server copy, listing the patch and reading each page require a valid versioned retention policy. If the policy is missing or unreadable, these requests return HTTP 503 until it is restored. Active runs have no finish time yet. Runs from before patch storage keep their existing retention rules.
+
 The `ix_attempt_patch_due` index orders checks within a namespace by `next_check_at`, then `attempt_id`. Each pass takes up to 16 due records and checks the run's frozen retention policy before deleting bytes. Unfinished runs and unreadable policies get another check after 30 seconds. For finished runs, the earlier transcript or artifact deadline applies. Two indefinite periods require no further checks.
 
 #### Personal SQLite backups and upgrades

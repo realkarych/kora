@@ -185,7 +185,10 @@ class RunPatchesRoute:
                     access = permits(principal, namespace, NamespaceOperation.RESULT)
                     records = await read_patches(reader, namespace, run_id, attempt)
                     policies = await read_payload_retentions(
-                        reader, namespace, {run_id}
+                        reader,
+                        namespace,
+                        {run_id},
+                        require_version=any(row.stored for row in records),
                     )
                     policy = policies.get(run_id)
                     expired = policy is not None and policy.result_expired(clock.now())
@@ -232,7 +235,7 @@ class RunPatchesRoute:
                             return refusal(ApiErrorCode.NOT_FOUND), 0
                         current = await read_patches(reader, namespace, run_id, attempt)
                         policies = await read_payload_retentions(
-                            reader, namespace, {run_id}
+                            reader, namespace, {run_id}, require_version=True
                         )
                     fresh = policies.get(run_id)
                     if fresh is not None and fresh.result_expired(clock.now()):

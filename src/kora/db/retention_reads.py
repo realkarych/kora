@@ -55,8 +55,9 @@ async def read_payload_retentions(
     run_ids: set[str],
     *,
     for_result: bool = False,
+    require_version: bool = False,
 ) -> dict[str, PayloadRetention]:
-    """Read only the finished runs with a saved retention policy in this page."""
+    """Read finished runs' policies, optionally rejecting unversioned runs."""
     if not run_ids:
         return {}
     fields = run.c
@@ -69,12 +70,13 @@ async def read_payload_retentions(
     ).where(
         fields.namespace_id == namespace_id,
         fields.id.in_(run_ids),
-        fields.retention_version.is_not(None),
         or_(
             fields.status.not_in(("pending", "running")),
             fields.finished_at.is_not(None),
         ),
     )
+    if not require_version:
+        statement = statement.where(fields.retention_version.is_not(None))
     if for_result:
         saved = artifact_version.c
         statement = statement.add_columns(
