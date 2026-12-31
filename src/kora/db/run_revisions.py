@@ -97,3 +97,91 @@ async def pin_revision(
     if winner is None:
         raise RevisionUnavailable()
     return winner
+
+
+async def prunable_worktree_attempts(
+    reader: AsyncConnection,
+    *,
+    before: datetime,
+    now: datetime,
+    after: tuple[str, str] | None = None,
+    limit: int = 128,
+) -> list[tuple[str, str, str, str, str | None]]:
+    from kora.db.tables import (
+        approval_request,
+        attempt,
+        attempt_patch,
+        node_instance,
+        run,
+        run_repository_revision,
+        run_review,
+        wait,
+    )
+
+    nodes = node_instance.alias()
+    other_attempt = attempt.alias()
+    run_nodes = select(nodes.c.id).where(nodes.c.run_id == run.c.id).correlate(run)
+    revision = run_repository_revision
+    terminal = ("succeeded", "failed", "cancelled")
+    query = (
+        select(
+            attempt.c.id,
+            revision.c.repo,
+            revision.c.requested_ref,
+            revision.c.resolved_rev,
+            attempt_patch.c.sha256,
+        )
+        .select_from(
+            run.join(revision, revision.c.run_id == run.c.id)
+            .join(node_instance, node_instance.c.run_id == run.c.id)
+            .join(attempt, attempt.c.node_instance_id == node_instance.c.id)
+            .outerjoin(attempt_patch, attempt_patch.c.attempt_id == attempt.c.id)
+        )
+        .where(
+            run.c.status.in_(terminal),
+            run.c.finished_at <= before,
+            attempt.c.status.in_(terminal),
+            attempt.c.recovery_required.is_(False),
+            attempt.c.finished_at <= before,
+            ~select(nodes.c.id)
+            .where(
+                nodes.c.run_id == run.c.id,
+                nodes.c.status.not_in((*terminal, "skipped", "upstream_failed")),
+            )
+            .exists(),
+            ~select(other_attempt.c.id)
+            .where(
+                other_attempt.c.node_instance_id.in_(run_nodes),
+                other_attempt.c.status.not_in(terminal)
+                | other_attempt.c.recovery_required.is_(True),
+            )
+            .exists(),
+            ~select(wait.c.id)
+            .where(wait.c.node_instance_id.in_(run_nodes), wait.c.status == "open")
+            .exists(),
+            ~select(approval_request.c.id)
+            .where(
+                approval_request.c.node_instance_id.in_(run_nodes),
+                approval_request.c.status == "pending",
+            )
+            .exists(),
+            ~select(run_review.c.run_id)
+            .where(
+                run_review.c.run_id == run.c.id,
+                run_review.c.document.is_(None),
+                run_review.c.expires_at.is_(None) | (run_review.c.expires_at > now),
+            )
+            .exists(),
+        )
+        .order_by(attempt.c.id, revision.c.repo)
+        .limit(limit)
+    )
+    if after is not None:
+        last, name = after
+        query = query.where(
+            (attempt.c.id > last) | ((attempt.c.id == last) & (revision.c.repo > name))
+        )
+    return [
+        (row[0], row[1], row[2], row[3], row[4])
+        for row in (await reader.execute(query)).all()
+    ]

@@ -638,7 +638,7 @@ class WorkerAgentHttpRoute:
                     reader, claim.run_id, project.repo, project.rev
                 )
                 if revision is not None:
-                    claim = claim.model_copy(update={"resolved_rev": revision})
+                    claim = claim.with_resolved_rev(revision)
             return _LoadedAttempt(
                 claim, descriptor, permitted, current.attempt.recovery
             )
@@ -762,9 +762,7 @@ class WorkerAgentHttpRoute:
                     raise AgentExecutionRefused()
                 loaded = replace(
                     loaded,
-                    claim=loaded.claim.model_copy(
-                        update={"resolved_rev": body.resolved_rev}
-                    ),
+                    claim=loaded.claim.with_resolved_rev(body.resolved_rev),
                 )
             if self.local is not None:
                 payload = (
@@ -785,7 +783,7 @@ class WorkerAgentHttpRoute:
                 if winner != body.resolved_rev:
                     loaded = replace(
                         loaded,
-                        claim=loaded.claim.model_copy(update={"resolved_rev": winner}),
+                        claim=loaded.claim.with_resolved_rev(winner),
                     )
                     payload = (await self.local.prepare(loaded.claim)).payload
                     digest = "sha256:" + sha256(payload).hexdigest()

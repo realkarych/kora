@@ -486,7 +486,7 @@ class TeamHttpWorkerLoop:
                     if registered is None:
                         raise WorkerExecutionRefused()
                     revision = await registered.resolve(project.rev)
-                    claim = claim.model_copy(update={"resolved_rev": revision})
+                    claim = claim.with_resolved_rev(revision)
                 inputs = await self.worker_http.inputs(attempt_id, binding())
                 work = local_request(
                     claim, inputs, local.harness, local.repositories.projects
@@ -522,9 +522,7 @@ class TeamHttpWorkerLoop:
             and seal_response.resolved_rev is not None
             and seal_response.resolved_rev != claim.resolved_rev
         ):
-            claim = claim.model_copy(
-                update={"resolved_rev": seal_response.resolved_rev}
-            )
+            claim = claim.with_resolved_rev(seal_response.resolved_rev)
             work = local_request(
                 claim, inputs, local.harness, local.repositories.projects
             )
@@ -712,9 +710,8 @@ class TeamHttpWorkerLoop:
                 work.agent.repository.resolved_rev or work.agent.repository.rev,
                 outcome.patch,
                 seal_response.patch_mode,
+                change=outcome.change,
             )
-            if outcome.change is not None:
-                patch = patch.model_copy(update={"change": outcome.change})
         try:
             completion = WorkerAgentCompleteRequest(
                 worker_id=grant.worker_id,

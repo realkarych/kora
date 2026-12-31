@@ -186,7 +186,13 @@ class WorkerPatch(WireRecord):
 
     @classmethod
     def capture(
-        cls, attempt_id: str, base_rev: str, data: bytes, mode: PatchMode
+        cls,
+        attempt_id: str,
+        base_rev: str,
+        data: bytes,
+        mode: PatchMode,
+        *,
+        change: OpaqueObject | None = None,
     ) -> Self:
         return cls(
             attempt_id=attempt_id,
@@ -194,6 +200,7 @@ class WorkerPatch(WireRecord):
             size_bytes=len(data),
             sha256=sha256(data).hexdigest(),
             payload_base64=b64encode(data).decode("ascii") if mode == "store" else None,
+            change=change,
         )
 
     def checked_payload(self, mode: PatchMode) -> bytes | None:

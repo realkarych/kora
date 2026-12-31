@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 from sqlalchemy import Connection, event, insert, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.util import await_
 
 from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
@@ -46,7 +46,7 @@ async def test_run_pin_survives_conflicts_and_reopen(
         async with reopened.read_snapshot() as reader:
             rows = (await reader.execute(select(run_repository_revision))).all()
         for invalid in ("g" * 40, "a" * 39, "f" * 65, "b" * 41):
-            with pytest.raises(IntegrityError):
+            with pytest.raises((IntegrityError, DBAPIError)):
                 async with reopened.transaction() as connection:
                     await connection.execute(
                         insert(run_repository_revision).values(

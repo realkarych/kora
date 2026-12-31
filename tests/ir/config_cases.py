@@ -55,6 +55,7 @@ POPULATED: dict[type[BaseModel], dict[str, object]] = {
         "secret_env": {},
         "network_policy": {"egress": []},
         "success_exit_codes": [],
+        "timeout_seconds": 300,
         "runtime": "",
         "vcs": "",
     },

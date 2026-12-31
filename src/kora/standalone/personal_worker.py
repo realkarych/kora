@@ -191,15 +191,14 @@ class PersonalWorker:
                 stop=stop,
                 publish=claim.publishes_change,
             )
-            receipt = WorkerPatch.capture(
-                attempt, repo.project.rev, patch, descriptor.patch_mode
-            )
-            self.channel.patch = (
-                receipt
+            self.channel.patch = WorkerPatch.capture(
+                attempt,
+                repo.project.rev,
+                patch,
+                descriptor.patch_mode,
+                change=None
                 if change is None
-                else receipt.model_copy(
-                    update={"change": OpaqueObject(checked_projection(change))}
-                )
+                else OpaqueObject(checked_projection(change)),
             )
         except (OSError, WorktreeError, UnicodeError):
             if stop.is_set():

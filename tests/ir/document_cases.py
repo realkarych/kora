@@ -164,6 +164,7 @@ ALL_CONFIGS[CommandConfig] = {
     "secret_env": {"A": "TOKEN", "B": "OTHER"},
     "network_policy": populated_network(),
     "success_exit_codes": [0, 1],
+    "timeout_seconds": 300,
     "runtime": "",
     "vcs": "",
     "x-meta": False,
