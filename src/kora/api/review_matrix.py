@@ -71,10 +71,15 @@ class Prepared:
     def legacy_approval(self, soft_usd: str | None) -> "Prepared | None":
         if any(row.attempts > LEGACY_RECORDED_ATTEMPTS for row in self.inputs.values()):
             return None
-        limits = LIMITS.model_copy(update={"max_attempts": LEGACY_RECORDED_ATTEMPTS})
-        plan = self.plan.model_copy(update={"limits": limits})
+        limits = {
+            **self.plan.limits.model_dump(),
+            "max_attempts": LEGACY_RECORDED_ATTEMPTS,
+        }
+        plan = Benchmark.model_validate({**self.plan.model_dump(), "limits": limits})
         digest = _plan_digest(plan, self.pairs, soft_usd)
-        preview = self.preview.model_copy(update={"plan_digest": digest})
+        preview = BenchmarkReport.model_validate(
+            {**self.preview.model_dump(), "plan_digest": digest}
+        )
         return replace(self, plan=plan, preview=preview)
 
 

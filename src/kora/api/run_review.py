@@ -191,10 +191,13 @@ def _legacy_command_digest(actor: str, command: ReviewCommand) -> str | None:
         and operation.mode == "recorded"
         and "max_attempts" not in operation.limits.model_fields_set
     ):
-        limits = operation.limits.model_copy(
-            update={"max_attempts": LEGACY_RECORDED_ATTEMPTS}
+        limits = {
+            **operation.limits.model_dump(),
+            "max_attempts": LEGACY_RECORDED_ATTEMPTS,
+        }
+        previous = MatrixRequest.model_validate(
+            {**operation.model_dump(), "limits": limits}
         )
-        previous = operation.model_copy(update={"limits": limits})
     else:
         return None
     body = ReviewCommand(key=command.key, operation=previous).model_dump_json()
