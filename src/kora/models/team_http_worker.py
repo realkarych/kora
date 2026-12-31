@@ -1,5 +1,6 @@
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
+from hashlib import sha256
 from typing import Annotated, Literal, Self
 
 from pydantic import Field, StrictInt, StrictStr, ValidationError, model_validator
@@ -12,6 +13,7 @@ from kora.ir.structured_json import MAX_JSON_DEPTH
 from kora.models.errors import WireRecord
 from kora.models.first_agent import FirstAgentInstallation
 from kora.models.graphs import OpaqueObject, Sha256Hex
+from kora.models.run_patches import MAX_PATCH_BYTES, PatchBase, PatchSize
 from kora.models.workers import WorkerName
 from kora.protocols.attempt_trace import (
     DEFAULT_MAX_TRACE_BYTES,
@@ -23,6 +25,7 @@ from kora.protocols.attempt_trace import (
 )
 from kora.protocols.first_agent import SummaryReference
 from kora.protocols.identity import Identifier
+from kora.protocols.worker_claim_system import PatchMode
 
 WORKER_INPUTS_PATH = "/api/v1/worker-agent/attempts/{attempt_id}/inputs"
 MAX_WORKER_INPUTS_BYTES = 3 * 1024**2
@@ -35,6 +38,8 @@ MAX_COMPLETE_REQUEST_BYTES: int = (
 )
 MAX_WORKER_AGENT_RESPONSE_BYTES: int = 4096
 MAX_TRACE_BASE64_BYTES = 4 * ((DEFAULT_MAX_TRACE_BYTES + 2) // 3)
+MAX_PATCH_BASE64_BYTES = 4 * ((MAX_PATCH_BYTES + 2) // 3)
+PATCH_HEADER = "X-Kora-Patch"
 MODEL_NAME_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
 
 WorkerErrorValue = Literal[
@@ -97,6 +102,9 @@ class WorkerAgentSealResponse(WireRecord):
     attempt_trace_version: TraceVersion | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    patch_mode: PatchMode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class WorkerAttemptTrace(WireRecord):
@@ -155,12 +163,60 @@ class WorkerAgentResultPayload(WireRecord):
         return self
 
 
+class WorkerPatch(WireRecord):
+    attempt_id: Identifier
+    base_rev: PatchBase
+    size_bytes: PatchSize
+    sha256: Sha256Hex
+    payload_base64: StrictStr | None = Field(
+        default=None,
+        repr=False,
+        max_length=MAX_PATCH_BASE64_BYTES,
+        exclude_if=lambda value: value is None,
+    )
+
+    @classmethod
+    def capture(
+        cls, attempt_id: str, base_rev: str, data: bytes, mode: PatchMode
+    ) -> Self:
+        return cls(
+            attempt_id=attempt_id,
+            base_rev=base_rev,
+            size_bytes=len(data),
+            sha256=sha256(data).hexdigest(),
+            payload_base64=b64encode(data).decode("ascii") if mode == "store" else None,
+        )
+
+    def checked_payload(self, mode: PatchMode) -> bytes | None:
+        encoded = self.payload_base64
+        if (encoded is not None) != (mode == "store") or (
+            (self.size_bytes == 0) != (self.sha256 == sha256(b"").hexdigest())
+        ):
+            raise ValueError("Invalid patch receipt.")
+        if encoded is None:
+            return None
+        try:
+            data = b64decode(encoded, validate=True)
+        except ValueError:
+            raise ValueError("Invalid patch encoding.") from None
+        if (
+            len(data) != self.size_bytes
+            or sha256(data).hexdigest() != self.sha256
+            or b64encode(data).decode("ascii") != encoded
+        ):
+            raise ValueError("Invalid patch content.")
+        return data
+
+
 class WorkerAgentCompleteRequest(WorkerAgentBinding):
     result: WorkerAgentResultPayload | None = None
     command: WorkerCommandResult | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     error_class: WorkerErrorValue | None = None
+    patch: WorkerPatch | None = Field(
+        default=None, exclude_if=lambda value: value is None, repr=False
+    )
     attempt_trace_version: TraceVersion | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -181,14 +237,21 @@ class WorkerAgentCompleteRequest(WorkerAgentBinding):
                 "worker_outcome_invalid",
                 "Exactly one outcome must be provided.",
             )
+        if self.patch is not None and self.result is None:
+            raise ValueError("A patch requires a successful agent result.")
         if self.attempt_trace is not None and (
             self.attempt_trace_version != self.attempt_trace.format_version
-            or len(self.model_dump_json().encode()) > MAX_COMPLETE_REQUEST_BYTES
+            or len(self.model_dump_json().encode()) > self.byte_limit
         ):
             raise PydanticCustomError(
                 "worker_trace_envelope", "Invalid attempt trace envelope."
             )
         return self
+
+    @property
+    def byte_limit(self) -> int:
+        extra = len(self.patch.payload_base64 or "") if self.patch else 0
+        return MAX_COMPLETE_REQUEST_BYTES + extra
 
     def with_attempt_trace(
         self, seal: WorkerAgentSealResponse, trace: AttemptTrace

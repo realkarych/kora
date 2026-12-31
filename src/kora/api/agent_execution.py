@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from pydantic import ValidationError
@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.run_result_route import RunResultUnavailable
+from kora.db.attempt_patches import save_patch
 from kora.db.attempt_trace import trace_allowed
 from kora.db.claim_source_values import prepare_claim_sources
 from kora.db.claim_sources import acquire_claim_sources
@@ -60,12 +61,12 @@ from kora.engine.report_inputs import BranchValue
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
-from kora.ir.agent_workspace import PERSONAL_HARNESSES
+from kora.ir.agent_workspace import PERSONAL_HARNESSES, repository_request
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.ir.validation_diagnosis import ValidationDiagnosis
-from kora.models.team_http_worker import WorkerAgentBinding
+from kora.models.team_http_worker import WorkerAgentBinding, WorkerPatch
 from kora.models.worker_claims import WorkerClaim
 from kora.observability.errors import raise_safe
 from kora.protocols.attempt_trace import (
@@ -93,6 +94,12 @@ class AgentExecutionRefused(ValueError):
 
 class _TraceOmitted(RuntimeError):
     pass
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PreparedPatch:
+    receipt: WorkerPatch
+    payload: bytes | None
 
 
 class AgentPublisher(Protocol):
@@ -385,6 +392,7 @@ class AgentExecution:
         descriptor: ClaimRequestDescriptor,
         *,
         trace_version: TraceVersion | None = None,
+        supports_patches: bool = False,
     ) -> ClaimRequestDescriptor:
         async with self._transaction(claim, principal, sealed=False) as (
             authority,
@@ -413,8 +421,29 @@ class AgentExecution:
                 or not 0 < descriptor.storage_ref.total_size <= 1024**2
             ):
                 raise AgentExecutionRefused()
-            if descriptor.attempt_trace_version is not None:
+            if (
+                descriptor.attempt_trace_version is not None
+                or descriptor.patch_mode is not None
+            ):
                 raise AgentExecutionRefused()
+            if (
+                supports_patches
+                and self.team is not None
+                and self.team.local_team
+                and claim.execution_context.kind == "agent"
+                and repository_request(claim.resolved_config) is not None
+                and await trace_allowed(
+                    authority.connection, claim.namespace_id, claim.run_id
+                )
+            ):
+                descriptor = ClaimRequestDescriptor.model_validate(
+                    {
+                        **descriptor.model_dump(),
+                        "patch_mode": "store"
+                        if self.team.store_patches
+                        else "metadata",
+                    }
+                )
             if (
                 trace_version == TRACE_VERSION
                 and claim.execution_context.kind == "agent"
@@ -482,6 +511,8 @@ class AgentExecution:
             saved = current.attempt
             if (
                 descriptor.digest != digest
+                or descriptor.patch_mode == "store"
+                and (self.team is None or not self.team.store_patches)
                 or not await self._authorized(authority, claim)
                 or saved.current_dispatcher_open is not True
                 or current.grant.closed_at is not None
@@ -597,6 +628,31 @@ class AgentExecution:
         ):
             return None
 
+    def prepare_patch(
+        self,
+        claim: WorkerClaim,
+        descriptor: ClaimRequestDescriptor,
+        patch: WorkerPatch | None,
+    ) -> PreparedPatch | None:
+        mode = descriptor.patch_mode
+        if mode is None and patch is None:
+            return None
+        project = repository_request(claim.resolved_config)
+        if (
+            mode is None
+            or patch is None
+            or self.team is None
+            or not self.team.local_team
+            or claim.execution_context.kind != "agent"
+            or project is None
+            or project.rev != patch.base_rev
+            or claim.attempt_id != patch.attempt_id
+            or mode == "store"
+            and not self.team.store_patches
+        ):
+            raise AgentExecutionRefused()
+        return PreparedPatch(patch, patch.checked_payload(mode))
+
     async def complete(
         self,
         claim: WorkerClaim,
@@ -609,7 +665,10 @@ class AgentExecution:
         reason: ExecutionFailureReason | None = None,
         diagnosis: ValidationDiagnosis | None = None,
         trace: AttemptTrace | None = None,
+        patch: PreparedPatch | None = None,
     ) -> None:
+        if (patch is not None) != (descriptor.patch_mode is not None and error is None):
+            raise AgentExecutionRefused()
         staged = await self._stage_trace(claim, principal, descriptor, trace, error)
         source = artifacts[0].draft_source if artifacts is not None else None
         pending: frozenset[str] = (
@@ -638,6 +697,7 @@ class AgentExecution:
                     reason=reason,
                     diagnosis=diagnosis,
                     staged=staged,
+                    patch=patch,
                     repair=repair,
                 )
                 if repair is not None:
@@ -689,6 +749,7 @@ class AgentExecution:
         reason: ExecutionFailureReason | None = None,
         diagnosis: ValidationDiagnosis | None = None,
         staged: tuple[TraceReceipt, TraceIndex] | None = None,
+        patch: PreparedPatch | None = None,
         repair: RepairReview | None = None,
     ) -> None:
         inputs = None
@@ -785,6 +846,20 @@ class AgentExecution:
                 else None,
                 inputs=inputs if artifacts is not None else None,
             )
+            if error is None and patch is not None:
+                if not await trace_allowed(
+                    authority.connection, claim.namespace_id, claim.run_id
+                ):
+                    raise AgentExecutionRefused()
+                await save_patch(
+                    authority.connection,
+                    claim.attempt_id,
+                    base_rev=patch.receipt.base_rev,
+                    size_bytes=patch.receipt.size_bytes,
+                    sha256=patch.receipt.sha256,
+                    payload=patch.payload,
+                    now=self.clock.now(),
+                )
             if staged is not None:
                 receipt, index = staged
                 try:
@@ -798,7 +873,9 @@ class AgentExecution:
                 except (SQLAlchemyError, ValueError):
                     raise _TraceOmitted() from None
 
-                def confirm_trace() -> None:
+            if staged is not None or (patch is not None and error is None):
+
+                def confirm_evidence() -> None:
                     now = self.clock.now()
                     if (
                         self.team is not None
@@ -808,8 +885,10 @@ class AgentExecution:
                         or current.attempt.deadline is not None
                         and current.attempt.deadline <= now
                     ):
-                        raise _TraceOmitted()
+                        if staged is not None:
+                            raise _TraceOmitted()
+                        raise AgentExecutionRefused()
 
-                writer_transaction(authority.connection).before_commit(confirm_trace)
+                writer_transaction(authority.connection).before_commit(confirm_evidence)
             elif self.team is not None and (error is None or diagnosis is not None):
                 writer_transaction(authority.connection).before_commit(self._confirm)

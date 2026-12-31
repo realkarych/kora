@@ -59,6 +59,8 @@ class RouteName(StrEnum):
     RUN_COST = "/api/v1/namespaces/{ns}/runs/{run}/cost"
     ATTEMPT_TRACE = "/api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace"
     CONSOLE_ATTEMPT_TRACE = "/console" + ATTEMPT_TRACE
+    RUN_PATCHES = "/api/v1/namespaces/{ns}/runs/{run}/patches"
+    CONSOLE_RUN_PATCHES = "/console" + RUN_PATCHES
     RUN_INPUTS = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
     RUN_ACTIONS = "/api/v1/namespaces/{ns}/runs/{run}/actions"
     BOUND_INBOX = "/api/v1/namespaces/{ns}/inbox/bound"
@@ -148,6 +150,7 @@ CONSOLE_ROUTES: dict[RouteName, frozenset[str]] = {
     RouteName.CONSOLE_REVIEW_RUN: frozenset({"GET", "POST"}),
     RouteName.CONSOLE_COST: frozenset({"GET"}),
     RouteName.CONSOLE_ATTEMPT_TRACE: frozenset({"GET"}),
+    RouteName.CONSOLE_RUN_PATCHES: frozenset({"GET"}),
     RouteName.CONSOLE_INPUTS: frozenset({"GET"}),
     RouteName.CONSOLE_ACTIONS: frozenset({"GET"}),
     RouteName.CONSOLE_BOUND_INBOX: frozenset({"GET"}),
@@ -201,6 +204,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RUN_REVIEW: frozenset({"GET", "POST"}),
     RouteName.RUN_COST: frozenset({"GET"}),
     RouteName.ATTEMPT_TRACE: frozenset({"GET"}),
+    RouteName.RUN_PATCHES: frozenset({"GET"}),
     RouteName.RUN_INPUTS: frozenset({"GET"}),
     RouteName.RUN_ACTIONS: frozenset({"GET"}),
     RouteName.BOUND_INBOX: frozenset({"GET"}),
@@ -261,6 +265,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_REVIEW,
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
+        RouteName.RUN_PATCHES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,

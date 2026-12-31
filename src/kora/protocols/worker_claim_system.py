@@ -109,6 +109,9 @@ MAX_ACTIONS_BYTES: Final[int] = (
 )
 
 
+PatchMode = Literal["metadata", "store"]
+
+
 class ClaimRequestDescriptor(BoundaryModel):
     version: Annotated[StrictInt, Field(ge=1, le=1)]
     digest: Digest
@@ -116,6 +119,9 @@ class ClaimRequestDescriptor(BoundaryModel):
     payload_state: Literal["present", "expiring", "expired", "missing"]
     retention_class: Literal["transcripts", "artifact_payloads", "combined"]
     attempt_trace_version: TraceVersion | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    patch_mode: PatchMode | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

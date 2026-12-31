@@ -35,10 +35,10 @@ from kora.client.transport import (
 from kora.ir.json import JsonObject, JsonShapeError, parse_json_object
 from kora.models.errors import ApiErrorCode, require_api_error_fields
 from kora.models.team_http_worker import (
-    MAX_COMPLETE_REQUEST_BYTES,
     MAX_SEAL_REQUEST_BYTES,
     MAX_WORKER_AGENT_RESPONSE_BYTES,
     MAX_WORKER_INPUTS_BYTES,
+    PATCH_HEADER,
     WORKER_AGENT_COMPLETE_PATH,
     WORKER_AGENT_SEAL_PATH,
     WORKER_INPUTS_PATH,
@@ -218,7 +218,7 @@ class TeamHttpWorkerClient:
         segment = _check_attempt_id(attempt_id)
         payload = _encode_request(request, MAX_SEAL_REQUEST_BYTES)
         path = WORKER_AGENT_SEAL_PATH.format(attempt_id=segment)
-        value, correlation = await self._post(path, payload)
+        value, correlation = await self._post(path, payload, seal=True)
         try:
             response = WorkerAgentSealResponse.model_validate(value)
         except ValidationError:
@@ -235,7 +235,7 @@ class TeamHttpWorkerClient:
     ) -> WorkerAgentCompleteResponse:
         """Complete a sealed attempt with a bounded JSON result or error class."""
         segment = _check_attempt_id(attempt_id)
-        payload = _encode_request(request, MAX_COMPLETE_REQUEST_BYTES)
+        payload = _encode_request(request, request.byte_limit)
         path = WORKER_AGENT_COMPLETE_PATH.format(attempt_id=segment)
         value, correlation = await self._post(path, payload)
         try:
@@ -250,7 +250,7 @@ class TeamHttpWorkerClient:
         return response
 
     async def _post(
-        self, path: str, payload: bytes, *, inputs: bool = False
+        self, path: str, payload: bytes, *, inputs: bool = False, seal: bool = False
     ) -> tuple[JsonObject, Correlation]:
         limit = MAX_WORKER_INPUTS_BYTES if inputs else self._response_limit
         if (
@@ -266,6 +266,8 @@ class TeamHttpWorkerClient:
             "Accept": "application/json",
             "Accept-Encoding": "identity",
         }
+        if seal:
+            headers[PATCH_HEADER] = "1"
         correlation = Correlation()
         deadline = asyncio.get_running_loop().time() + self._timeout
         try:

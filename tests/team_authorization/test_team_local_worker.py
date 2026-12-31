@@ -30,6 +30,7 @@ from kora.ir.feedback import FeedbackTopics, feedback_config
 from kora.ir.json import JsonObject
 from kora.ir.structured_output import parse_structured_output
 from kora.models.graphs import OpaqueObject
+from kora.models.run_patches import RunPatches
 from kora.models.run_result import RunResult
 from kora.models.runs import RUN_PREFIX, AcceptedRun
 from kora.models.team_http_worker import WorkerCommandResult
@@ -60,6 +61,7 @@ from tests.engine.graph_inventory_cases import (
 from tests.engine.graph_output_cases import output_document
 from tests.engine.test_container_evidence import make_team_worker
 from tests.plugins.authentication.support import AuthorityClock
+from tests.plugins.vcs.git_support import git
 from tests.plugins.vcs.test_personal_worktree import SKILL, checkout
 from tests.team_authorization.local_peers import provision_peer
 from tests.team_authorization.test_team_browser import CALLBACK, person
@@ -323,7 +325,15 @@ async def live(
     client: OidcClient,
 ) -> AsyncGenerator[LiveTeam]:
     async with local_team(
-        harness, scenario, case, tmp_path, preparer, api_capture, directory, client
+        harness,
+        scenario,
+        case,
+        tmp_path,
+        preparer,
+        api_capture,
+        directory,
+        client,
+        store_patches=scenario == "branch" and harness == "pi",
     ) as team:
         yield team
 
@@ -338,6 +348,8 @@ async def local_team(
     api_capture: Capture,
     directory: TeamDirectory,
     client: OidcClient,
+    *,
+    store_patches: bool = False,
 ) -> AsyncGenerator[LiveTeam]:
     service = case.service
     db = service.database
@@ -387,6 +399,7 @@ async def local_team(
             "KORA_TEAM_WORKER_INCARNATION_ID": incarnation,
             "KORA_TEAM_WORKER_EXECUTION_DOMAIN_ID": domain,
             "KORA_TEAM_WORKER_PORT": "0",
+            **({"KORA_TEAM_STORE_PATCHES": "1"} if store_patches else {}),
             **projects,
         },
         host="127.0.0.1",
@@ -525,6 +538,54 @@ async def local_team(
                 assert b"offline-private-fixture-key" not in stderr
 
 
+async def _check_git_attempt(
+    live: LiveTeam, reference: str, result: RunResult, tmp_path: Path, harness: str
+) -> None:
+    path = f"/api/v1/namespaces/default/runs/{reference}/patches"
+    query = {"attempt_id": result.attempt_id, "offset": "0"}
+    stored = harness == "pi"
+
+    listing = await live.browser.get(path, headers=live.viewer)
+    summary = await live.browser.get(path, headers=live.operator)
+    page = await live.browser.get(path, headers=live.viewer, params=query)
+    restricted = await live.browser.get(path, headers=live.operator, params=query)
+
+    assert listing.status_code == summary.status_code == 200
+    assert "+tested" not in result.model_dump_json()
+    assert "no-store" in listing.headers["cache-control"]
+    assert "no-store" in page.headers["cache-control"]
+    patches = RunPatches.model_validate_json(listing.content)
+    assert patches.chunk is None
+    if harness == "codex":
+        assert patches.items == ()
+        assert page.status_code == restricted.status_code == 404
+        return
+    (item,) = patches.items
+    (file,) = (tmp_path / "src" / "worktrees" / "demo").glob("*.patch")
+    data = file.read_bytes()
+    assert b"+tested" in data
+    assert item.attempt_id == result.attempt_id
+    assert item.node_path == "analyze"
+    assert item.base_rev == git(tmp_path, "rev-parse", "HEAD", cwd=tmp_path / "demo")
+    assert item.size_bytes == len(data)
+    assert item.sha256 == sha256(data).hexdigest()
+    assert not item.empty
+    assert item.availability == ("available" if stored else "worker_only")
+    assert restricted.status_code == 403
+    (brief,) = RunPatches.model_validate_json(summary.content).items
+    assert brief.sha256 == item.sha256
+    assert brief.availability == ("restricted" if stored else "worker_only")
+    if stored:
+        assert page.status_code == 200
+        downloaded = RunPatches.model_validate_json(page.content)
+        assert downloaded.items == patches.items
+        assert downloaded.chunk is not None
+        assert downloaded.chunk.decode() == data
+    else:
+        assert page.status_code == 404
+    assert (tmp_path / "demo" / "data").read_text() == "personal change\n"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("harness", ["codex", "pi", "claude"])
 @pytest.mark.parametrize("scenario", ["branch"])
@@ -568,10 +629,8 @@ async def test_local_worker_executes_branch_over_tls(
         assert ("unused", "skipped") in rows
     else:
         assert ("refine", "succeeded") in rows
-        (patch,) = (tmp_path / "src" / "worktrees" / "demo").glob("*.patch")
-        assert "+tested" in patch.read_text()
-        assert (tmp_path / "demo" / "data").read_text() == "personal change\n"
     assert ("final", "succeeded") in rows
+    await _check_git_attempt(live, reference, result, tmp_path, harness)
 
 
 @pytest.mark.asyncio

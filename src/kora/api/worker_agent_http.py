@@ -88,8 +88,10 @@ from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.team_http_worker import (
     MAX_COMPLETE_REQUEST_BYTES,
+    MAX_PATCH_BASE64_BYTES,
     MAX_SEAL_REQUEST_BYTES,
     MAX_WORKER_INPUTS_BYTES,
+    PATCH_HEADER,
     WORKER_AGENT_COMPLETE_PATH,
     WORKER_AGENT_SEAL_PATH,
     WORKER_INPUTS_PATH,
@@ -300,9 +302,13 @@ def _protocol_context(
 
 
 async def _completion_body(
-    request: Request,
+    request: Request, *, store_patches: bool
 ) -> tuple[WorkerAgentCompleteRequest, object | None]:
-    raw = decode_json_body(await read_bytes(request, MAX_COMPLETE_REQUEST_BYTES))
+    limit = MAX_COMPLETE_REQUEST_BYTES + (
+        MAX_PATCH_BASE64_BYTES if store_patches else 0
+    )
+    encoded = await read_bytes(request, limit)
+    raw = decode_json_body(encoded)
     if not isinstance(raw, dict):
         raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE)
     values = cast("dict[str, object]", raw)
@@ -312,6 +318,8 @@ async def _completion_body(
         body = WorkerAgentCompleteRequest.model_validate(values)
     except ValidationError:
         raise BodyRejected(RequestRejection.FRAMEWORK_SHAPE) from None
+    if len(encoded) > body.byte_limit:
+        raise BodyRejected(RequestRejection.BYTE_LIMIT)
     return body, attachment if version == TRACE_VERSION else None
 
 
@@ -754,6 +762,7 @@ class WorkerAgentHttpRoute:
                 principal,
                 descriptor,
                 trace_version=body.attempt_trace_version,
+                supports_patches=request.headers.getlist(PATCH_HEADER) == ["1"],
             )
         except HistoryAccessRejected as error:
             return self._refuse_access(error, request.method)
@@ -774,6 +783,7 @@ class WorkerAgentHttpRoute:
             )
         response = WorkerAgentSealResponse(
             accepted="seal",
+            patch_mode=descriptor.patch_mode,
             attempt_trace_version=descriptor.attempt_trace_version,
             attempt_id=attempt_id,
             request_digest=body.request_digest,
@@ -798,7 +808,9 @@ class WorkerAgentHttpRoute:
                 method=request.method,
             )
         try:
-            body, attachment = await _completion_body(request)
+            body, attachment = await _completion_body(
+                request, store_patches=self.team.store_patches
+            )
         except BodyRejected as rejected:
             return error_response(
                 request_rejection(rejected.reason, request_id=exchange.request_id),
@@ -827,6 +839,7 @@ class WorkerAgentHttpRoute:
                 ):
                     return self._conflict(request.method)
             artifacts: tuple[AgentArtifact, AgentArtifact] | None = None
+            patch = None
             source: str | None = None
             error: ErrorClass | None = None
             diagnosis = None
@@ -873,6 +886,9 @@ class WorkerAgentHttpRoute:
                     != self.team.docker_image_digest
                 ):
                     raise AgentExecutionRefused()
+                patch = self.execution.prepare_patch(
+                    loaded.claim, descriptor, body.patch
+                )
                 context = _protocol_context(
                     loaded.claim, digest, self.clock, self.diagnostics
                 )
@@ -942,6 +958,7 @@ class WorkerAgentHttpRoute:
                 error,
                 diagnosis=diagnosis,
                 trace=trace,
+                patch=patch if error is None else None,
             )
             deadline = asyncio.get_running_loop().time() + self.limits.read_seconds
             async with self.database.read_snapshot(deadline=deadline) as reader:

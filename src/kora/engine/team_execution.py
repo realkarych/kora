@@ -69,6 +69,7 @@ class TeamExecution:
     repository_grants: tuple[RepositoryGrant, ...] = ()
     repair: RepairPlan | None = None
     publication: "PublicationPlan | None" = None
+    store_patches: bool = False
 
     async def available_for(
         self, connection: AsyncConnection, namespace_id: str, *, lock: bool

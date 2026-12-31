@@ -65,7 +65,7 @@ def _metadata(base_rev: object, size_bytes: object, sha256: object) -> None:
         or not 0 <= size_bytes <= PATCH_BYTES
         or not isinstance(sha256, str)
         or not re.fullmatch("[0-9a-f]{64}", sha256)
-        or (size_bytes == 0 and sha256 != hashlib.sha256(b"").hexdigest())
+        or (size_bytes == 0) != (sha256 == hashlib.sha256(b"").hexdigest())
     ):
         raise ValueError("invalid patch metadata")
 
@@ -272,6 +272,18 @@ async def _policies(
             except RetentionSnapshotError:
                 continue
         return valid
+
+
+async def patches_due(
+    connection: AsyncConnection, namespace_id: str, now: datetime
+) -> bool:
+    query = select(
+        exists().where(
+            _PATCH.namespace_id == _identity(namespace_id),
+            _PATCH.next_check_at <= normalise_timestamp(now),
+        )
+    )
+    return bool(await connection.scalar(query))
 
 
 async def expire_patches(

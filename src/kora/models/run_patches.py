@@ -16,6 +16,7 @@ PatchOffset = Annotated[
     StrictInt, Field(ge=0, lt=MAX_PATCH_BYTES, multiple_of=PATCH_CHUNK_BYTES)
 ]
 PatchSize = Annotated[StrictInt, Field(ge=0, le=MAX_PATCH_BYTES)]
+PatchBase = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")]
 
 
 class RunPatchesQuery(WireRecord):
@@ -32,7 +33,7 @@ class RunPatchesQuery(WireRecord):
 class PatchSummary(WireRecord):
     attempt_id: AttemptIdentity
     node_path: EventNodePath
-    base_rev: Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")]
+    base_rev: PatchBase
     size_bytes: PatchSize
     sha256: Sha256Hex
     empty: StrictBool

@@ -177,7 +177,7 @@ class LocalWorker:
         authorize: Callable[[], Awaitable[None]],
         deadline: float,
         stop: asyncio.Event,
-    ) -> PersonalResult:
+    ) -> tuple[PersonalResult, bytes | None]:
         directory = self.agent_dir
         repo = None
         worktree = None
@@ -310,9 +310,10 @@ class LocalWorker:
                     )
         finally:
             secret.release()
+        patch = None
         if repo is not None and worktree is not None:
-            await repo.save_patch(worktree.root, deadline=deadline, stop=stop)
-        return result
+            patch = await repo.save_patch(worktree.root, deadline=deadline, stop=stop)
+        return result, patch
 
     async def execute_local(
         self,
@@ -360,7 +361,7 @@ class LocalWorker:
                     closure=closure.evidence,
                 )
             if request.agent is not None:
-                result = await self._agent(
+                result, patch = await self._agent(
                     claim,
                     request.agent,
                     sink,
@@ -380,6 +381,7 @@ class LocalWorker:
                     usage=result.usage,
                     usage_coverage=result.usage_coverage,
                     closure=closure.evidence,
+                    patch=patch,
                 )
             await asyncio.to_thread(self._unstarted, closure)
         except TimeoutError:

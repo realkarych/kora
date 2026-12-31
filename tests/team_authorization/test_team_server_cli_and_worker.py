@@ -41,6 +41,7 @@ from kora.api.worker_agent_http import WorkerAgentHttpRoute
 from kora.client import ApiError, KoraClient
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.conformance.capture import Capture
+from kora.db.attempt_patches import read_patches
 from kora.db.connection import (
     Database,
     DatabaseSettings,
@@ -50,7 +51,7 @@ from kora.db.connection import (
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.migrations import upgrade_database
 from kora.db.standalone_worker import team_worker_authority_current
-from kora.db.tables import api_token, namespace
+from kora.db.tables import api_token, namespace, run
 from kora.db.team_bootstrap import bootstrap_team, issue_worker_token
 from kora.engine.locks import TransitionLocks
 from kora.models.first_agent import prepare_team_request
@@ -91,6 +92,7 @@ from kora.standalone.team_server import (
 )
 from kora.standalone.team_server import (
     TEAM_ORIGIN_ENV,
+    TEAM_STORE_PATCHES_ENV,
     TEAM_TLS_CERT_ENV,
     TEAM_TLS_KEY_ENV,
     TEAM_WORKER_DOMAIN_ENV,
@@ -124,9 +126,13 @@ from tests.api.claim_support import BEARER
 from tests.api.deployment_cases import preparer
 from tests.api.support import api_capture, lifespan, storage_dir
 from tests.api.test_console_sessions import ORIGIN
-from tests.db.seed import Seeder
+from tests.cel_eval.isolated import isolated_owner
+from tests.db.seed import START, Seeder
+from tests.db.test_attempt_patches import save_bytes, seed_patch_scope
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.authentication.test_oidc import ISSUER, SUBJECT, client, signer
+from tests.support.output_bindings import publication_binding
+from tests.support.parameter_bindings import parameter_binding
 from tests.team_authorization.test_team_worker import ANSWER, TeamCase, case
 
 __all__ = [
@@ -441,6 +447,14 @@ def test_serve_team_refuses_invalid_tls_origin_admin_and_partial_worker(
     context = build_team_tls_context(parsed)
 
     assert parsed.instance_admins == frozenset({(ISSUER, SUBJECT)})
+    assert not parsed.store_patches
+    assert not read_team_server_settings(
+        {**env, TEAM_STORE_PATCHES_ENV: "0"}
+    ).store_patches
+    assert read_team_server_settings({**env, TEAM_STORE_PATCHES_ENV: "1"}).store_patches
+    for value in ("", "true", " 1", "01"):
+        with pytest.raises(TeamServerConfigError, match="invalid_patch_storage"):
+            read_team_server_settings({**env, TEAM_STORE_PATCHES_ENV: value})
     assert context.minimum_version == ssl.TLSVersion.TLSv1_2
     with pytest.raises(TeamServerConfigError, match="invalid_origin"):
         read_team_server_settings({**env, TEAM_ORIGIN_ENV: "http://127.0.0.1:8443"})
@@ -471,6 +485,54 @@ def test_serve_team_refuses_invalid_tls_origin_admin_and_partial_worker(
 
 def _sqlite_settings(path: Path) -> DatabaseSettings:
     return read_database_settings({"KORA_DATABASE_URL": f"sqlite+aiosqlite:///{path}"})
+
+
+@pytest.mark.asyncio
+async def test_restart_reclaims_due_patch_even_when_storage_is_off(
+    tmp_path: Path, api_capture: Capture
+) -> None:
+    env = _base_server_env(tmp_path, write_tls_material(tmp_path), 8443)
+    settings = read_team_server_settings(env)
+    await upgrade_database(settings.database)
+    db = Database(settings.database)
+    clock = AuthorityClock(START + datetime.timedelta(days=1))
+    try:
+        async with db.transaction() as connection:
+            seed = Seeder(connection)
+            ns, run_id, node = await seed_patch_scope(seed)
+            identity = await seed.attempt(node, "succeeded")
+            await save_bytes(connection, identity, b"deleted on restart")
+            await connection.execute(
+                update(run)
+                .where(run.c.id == run_id)
+                .values(
+                    status="succeeded",
+                    finished_at=START,
+                    retention_version=1,
+                    retention={"transcripts": "1d", "artifact_payloads": "forever"},
+                )
+            )
+            (before,) = await read_patches(connection, ns, run_id)
+
+        with isolated_owner() as owner:
+            deployment = DeploymentPreparer(
+                clock,
+                owner,
+                parameter_binding=parameter_binding(),
+                binding=publication_binding(),
+            )
+            async with open_team_server(
+                settings, clock, api_capture.diagnostics, deployment
+            ):
+                async with db.read_snapshot() as reader:
+                    (after,) = await read_patches(reader, ns, run_id)
+
+        assert not settings.store_patches
+        assert before.stored
+        assert before.present
+        assert after == replace(before, present=False)
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio
