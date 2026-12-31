@@ -60,18 +60,15 @@ def _version_directory(stack: ExitStack, parent: int, version: str) -> tuple[int
 
 
 def _manifest(stack: ExitStack, root: int) -> dict[str, object]:
-    selected = None
+    matches: list[int] = []
     for layout in (".codex-plugin", ".claude-plugin"):
         try:
-            directory = _directory(stack, root, layout)
+            matches.append(_directory(stack, root, layout))
         except FileNotFoundError:
             continue
-        if selected is not None:
-            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-        selected = directory
-    if selected is None:
+    if len(matches) != 1:
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
-    return _document(selected, "plugin.json")
+    return _document(matches[0], "plugin.json")
 
 
 def _servers(stack: ExitStack, root: int, manifest: dict[str, object]) -> list[str]:
