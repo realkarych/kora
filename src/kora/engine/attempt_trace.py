@@ -22,6 +22,7 @@ from kora.db.run_input_reads import (
     RunInputReadLimits,
     acquire_run_input_on_connection,
 )
+from kora.db.run_revisions import read_revision
 from kora.db.tables import attempt_trace
 from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES
 from kora.engine.agent_records import AgentRecordsRefused, read_agent_version
@@ -34,6 +35,7 @@ from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import decode_run_input_value
 from kora.ir.agent_workspace import (
     PERSONAL_HARNESSES,
+    commit_id,
     pinned_workspace,
     repository_request,
 )
@@ -184,11 +186,18 @@ async def prompt_basis(
     if producers.keys() != versions:
         raise AgentRecordsRefused()
     references: list[SummaryReference] = []
+    patch_sha256 = None
     for entry in saved.entries:
         identity = entry.artifact_version_id
         if identity is None:
             continue
         producer = producers[identity]
+        if producer["type_name"] != object_at(declared, [entry.name]).get("type"):
+            raise AgentRecordsRefused()
+        if producer["type_name"] == "VcsRef":
+            if entry.name != "change":
+                raise AgentRecordsRefused()
+            patch_sha256 = required_text(producer["patch_sha256"])
         references.append(
             SummaryReference(
                 entry.name,
@@ -198,6 +207,13 @@ async def prompt_basis(
                 required_text(producer["digest"]),
             )
         )
+    config = object_at(node, ["config"])
+    repo = pinned_workspace(config)
+    revision = None
+    if repo is not None:
+        revision = await read_revision(connection, run_id, repo.repo, repo.rev)
+        if revision is None and commit_id(repo.rev):
+            revision = repo.rev
     return SummarySource(
         run_id,
         binding.version_id,
@@ -205,7 +221,9 @@ async def prompt_basis(
         tuple(references),
         params.value,
         saved.claim_map() | parameters,
-        object_at(node, ["config"]),
+        config,
+        resolved_rev=revision,
+        patch_sha256=patch_sha256,
     )
 
 
@@ -284,6 +302,15 @@ def _resolved_inputs(
     for reference in source.inputs:
         if object_at(declared, [reference.name]).get("path") is None:
             value = object_at(inputs, [reference.name])
+            if reference.name == "change" and source.patch_sha256 is not None:
+                if (
+                    value.get("patch_sha256") != source.patch_sha256
+                    or value.get("base_commit") != source.resolved_rev
+                ):
+                    raise AgentRecordsRefused()
+                value = {
+                    key: item for key, item in value.items() if key != "patch_sha256"
+                }
             if sha256(canonical_bytes(value)).hexdigest() != reference.summary_digest:
                 raise AgentRecordsRefused()
     return inputs
@@ -323,7 +350,7 @@ def verified_prompt(
             {
                 "prompt": prompt,
                 "system_prompt_append": None,
-                "workspace_revision": repository.rev if repository else None,
+                "workspace_revision": source.resolved_rev if repository else None,
             },
         )
         or not prompt.startswith(instruction)

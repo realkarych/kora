@@ -5,7 +5,6 @@ from alembic import command
 from sqlalchemy import Connection, event, select
 from sqlalchemy.util import await_
 
-from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import (
     Database,
@@ -19,6 +18,7 @@ from kora.db.migrations import current_revision, database_is_at_head, upgrade_da
 from kora.db.migrations.environment import alembic_config
 from kora.db.run_reviews import reserve
 from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
+from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.tables import judge_preference, run_review
 from kora.db.team_authorization_schema import judge_preferences_available
 from tests.db.cancel_cause_support import migration_lock_count
@@ -67,8 +67,8 @@ async def test_0045_upgrade_preserves_reviews_and_requires_explicit_opt_in(
     assert not prior_ready
     assert (upgrade.from_revision, upgrade.to_revision, upgrade.steps) == (
         RUN_REVIEWS_REVISION,
-        ATTEMPT_PATCHES_REVISION,
-        2,
+        RUNTIME_FOUNDATIONS_REVISION,
+        3,
     )
     assert ready
     assert current == history
@@ -81,7 +81,7 @@ async def test_0045_upgrade_preserves_reviews_and_requires_explicit_opt_in(
         repeat.from_revision
         == repeat.to_revision
         == revision
-        == ATTEMPT_PATCHES_REVISION
+        == RUNTIME_FOUNDATIONS_REVISION
     )
     assert actual == value
 
@@ -210,5 +210,5 @@ async def test_cancelled_0046_releases_lease_and_rolls_back_ddl_before_retry(
     assert held == ledger.outstanding == migrating.units_in_flight() == 0
     assert revision == RUN_REVIEWS_REVISION
     assert absent
-    assert retry.steps == 2
-    assert retry.to_revision == ATTEMPT_PATCHES_REVISION
+    assert retry.steps == 3
+    assert retry.to_revision == RUNTIME_FOUNDATIONS_REVISION

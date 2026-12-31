@@ -121,7 +121,11 @@ def graph_output_source(
             source_path = [*selected, "schema"]
     elif kind == "command":
         outputs = object_at(node, ["outputs"])
-        if "output_file" not in config or len(outputs) != 2 or selected[-1] == "result":
+        if (
+            ("output_file" not in config and "timeout_seconds" not in config)
+            or len(outputs) != 2
+            or selected[-1] == "result"
+        ):
             raise GraphValueRejected(GraphValueFailure.INVALID)
         if "schema" in declaration:
             schema = checked_schema(declaration["schema"], roots)

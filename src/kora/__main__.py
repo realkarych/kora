@@ -2393,6 +2393,26 @@ def compose_application(
             as_json,
         )
 
+    worktrees = typer.Typer(help="Manage Kora worktrees on a personal service.")
+    app.add_typer(worktrees, name="worktrees")
+
+    @worktrees.command(
+        name="prune",
+        help="Remove Kora worktrees, branches and patches for finished runs.",
+    )
+    def prune_worktrees(
+        older_than_seconds: int = typer.Option(
+            0, "--older-than-seconds", min=0, max=2147483647
+        ),
+        dry_run: bool = typer.Option(
+            False, "--dry-run", help="Only count eligible worktrees."
+        ),
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.worktrees import prune_command
+
+        prune_command(environment, diagnostics, older_than_seconds, dry_run, as_json)
+
     evaluations = typer.Typer(help="Check saved graph outputs against expected JSON.")
     app.add_typer(evaluations, name="eval")
 

@@ -1,5 +1,6 @@
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Annotated, Final
 
@@ -13,6 +14,8 @@ from kora.ir.agent_workspace import (
     PersonalHarness,
     RepositoryGrant,
     RepositoryRequest,
+    commit_id,
+    pinned_workspace,
     repository_request,
 )
 from kora.ir.json import (
@@ -22,6 +25,7 @@ from kora.ir.json import (
     parse_json_object,
 )
 from kora.ir.text import PLACEHOLDERS
+from kora.ir.vcs_ref import VcsRef, VcsRefValidationError, parse_vcs_ref
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.worker_claims import WorkerClaim
 from kora.protocols.boundary import BoundaryModel
@@ -64,7 +68,15 @@ class FirstAgentInstallation(BoundaryModel):
 def check_personal_grant(
     claim: WorkerClaim, installation: FirstAgentInstallation, kind: str
 ) -> None:
-    _check_grant(claim, installation, kind, runtime="local")
+    _check_grant(
+        claim,
+        installation,
+        kind,
+        runtime="local",
+        repository=pinned_workspace(claim.resolved_config)
+        if kind == "command"
+        else None,
+    )
 
 
 def _check_initial_dispatch(claim: WorkerClaim) -> None:
@@ -159,7 +171,9 @@ def _expected_request(
         "rendered": {
             "prompt": rendered_prompt,
             "system_prompt_append": None,
-            "workspace_revision": repository.rev if repository is not None else None,
+            "workspace_revision": repository.resolved_rev
+            if repository is not None
+            else None,
         },
         "limits": claim.limits,
         "protected_paths": [],
@@ -220,6 +234,34 @@ class PersonalRequest:
     schema: JsonObject
     repository: RepositoryRequest | None = None
     options: HarnessOptions = HarnessOptions()
+    change: VcsRef | None = None
+    patch_sha256: str | None = None
+
+
+def workspace_change(
+    config: JsonObject, values: Mapping[str, JsonValue]
+) -> tuple[VcsRef | None, str | None]:
+    workspace = config.get("workspace")
+    if not isinstance(workspace, dict) or workspace.get("from_ref") != "inputs.change":
+        return None, None
+    value = values.get("change")
+    if (
+        not isinstance(value, dict)
+        or not isinstance(digest := value.get("patch_sha256"), str)
+        or not re.fullmatch("[0-9a-f]{64}", digest)
+    ):
+        raise FirstAgentMismatch()
+    try:
+        change = parse_vcs_ref({k: v for k, v in value.items() if k != "patch_sha256"})
+    except VcsRefValidationError:
+        raise FirstAgentMismatch() from None
+    if (
+        change.repo != workspace["repo"]
+        or not commit_id(change.commit)
+        or not commit_id(change.base_commit)
+    ):
+        raise FirstAgentMismatch()
+    return change, digest
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -354,6 +396,13 @@ def _literal_request(
         )
     ):
         raise FirstAgentMismatch()
+    if repository is not None:
+        revision = claim.resolved_rev
+        if commit_id(repository.rev):
+            if revision is not None and revision != repository.rev:
+                raise FirstAgentMismatch()
+            revision = repository.rev
+        repository = replace(repository, resolved_rev=revision)
     _check_grant(claim, installation, "agent", runtime=runtime, repository=repository)
     schema = config.get("output_schema")
     prompt = config.get("prompt")
@@ -470,6 +519,19 @@ def _literal_request(
     )
     request["input_bindings"] = bindings
     request["render_profile"] = "kora.literal-json.v1"
+    change, patch_sha256 = (
+        workspace_change(config, draft.values)
+        if isinstance(draft, NamedInputs)
+        else (None, None)
+    )
+    if change and (repository is None or change.base_commit != repository.resolved_rev):
+        raise FirstAgentMismatch()
     return PersonalRequest(
-        canonical_bytes(request), rendered, schema, repository, options
+        canonical_bytes(request),
+        rendered,
+        schema,
+        repository,
+        options,
+        change,
+        patch_sha256,
     )

@@ -90,12 +90,18 @@ class WorkerCommandResult(WireRecord):
 
 
 class WorkerAgentSealRequest(WorkerAgentBinding):
+    resolved_rev: PatchBase | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     attempt_trace_version: TraceVersion | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
 
 class WorkerAgentSealResponse(WireRecord):
+    resolved_rev: PatchBase | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     accepted: Literal["seal"]
     attempt_id: Identifier
     request_digest: Sha256Hex
@@ -164,6 +170,9 @@ class WorkerAgentResultPayload(WireRecord):
 
 
 class WorkerPatch(WireRecord):
+    change: OpaqueObject | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     attempt_id: Identifier
     base_rev: PatchBase
     size_bytes: PatchSize
@@ -209,6 +218,9 @@ class WorkerPatch(WireRecord):
 
 
 class WorkerAgentCompleteRequest(WorkerAgentBinding):
+    failure_reason: Literal["workspace_unavailable"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     result: WorkerAgentResultPayload | None = None
     command: WorkerCommandResult | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -236,6 +248,13 @@ class WorkerAgentCompleteRequest(WorkerAgentBinding):
             raise PydanticCustomError(
                 "worker_outcome_invalid",
                 "Exactly one outcome must be provided.",
+            )
+        if self.failure_reason is not None and self.error_class not in (
+            "artifact_invalid",
+            "harness_error",
+        ):
+            raise ValueError(
+                "Workspace failure requires an unavailable artifact or harness."
             )
         if self.patch is not None and self.result is None:
             raise ValueError("A patch requires a successful agent result.")

@@ -61,8 +61,8 @@ async def test_claim_poll_migration_preserves_workers_and_recovers(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             "0031",
-            "attempt_patches_0047",
-            16,
+            "runtime_foundations_0048",
+            17,
         )
         assert replay.steps == 0
         assert original_worker == saved_worker

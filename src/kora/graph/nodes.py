@@ -18,6 +18,7 @@ from kora.graph.references import (
     AgentStep,
     CandidateStep,
     Change,
+    ChangeCommandStep,
     CheckStep,
     CommandStep,
     GateStep,
@@ -98,9 +99,11 @@ class Nodes:
         *,
         harness: Harness | Claude | Codex | Pi,
         prompt: str,
-        inputs: list[Input],
+        inputs: list[Input] | MISSING = MISSING,
         output_schema: type[BaseModel] | Schema,
-        outputs: list[StructuredOutput[Literal["summary"]]] | MISSING = MISSING,
+        outputs: Sequence[StructuredOutput[Literal["summary"]] | VcsRef]
+        | MISSING = MISSING,
+        workspace: Change | MISSING = MISSING,
         repo: str | MISSING = MISSING,
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
@@ -123,6 +126,7 @@ class Nodes:
         inputs: list[Input],
         output_schema: type[BaseModel] | Schema,
         outputs: list[StructuredOutput[str]],
+        workspace: Change | MISSING = MISSING,
         repo: str | MISSING = MISSING,
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
@@ -185,6 +189,7 @@ class Nodes:
         inputs: list[Input] | MISSING = MISSING,
         output_schema: type[BaseModel] | Schema | MISSING = MISSING,
         outputs: Sequence[StructuredOutput[str] | VcsRef] | MISSING = MISSING,
+        workspace: Change | MISSING = MISSING,
         repo: str | MISSING = MISSING,
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
@@ -316,7 +321,7 @@ class Nodes:
         cmd: list[str],
         workspace: Change,
         inputs: list[Input],
-    ) -> GateStep:
+    ) -> ChangeCommandStep:
         """Check the change bound to both workspace and the change input."""
 
     @overload
@@ -346,27 +351,85 @@ class Nodes:
     ) -> SelectorStep:
         """Select .winner from the candidate changes, reports and benchmark gates."""
 
+    @overload
     @staticmethod
     def command(
         node_id: str,
         /,
         *,
-        cmd: list[str] | MISSING = MISSING,
+        cmd: list[str] | str | MISSING = MISSING,
+        profile: str | MISSING = MISSING,
+        workspace: Change | tuple[str, str],
+        inputs: list[Input] | MISSING = MISSING,
+        timeout_seconds: int | MISSING = MISSING,
+        output_file: str | MISSING = MISSING,
+        output_schema: type[BaseModel] | Schema | MISSING = MISSING,
+        outputs: list[StructuredOutput[Literal["report"]]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+    ) -> ReportStep:
+        """Run a trusted profile or an enabled Personal literal command."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str] | str | MISSING = MISSING,
+        profile: str | MISSING = MISSING,
+        repo: str,
+        rev: str,
+        inputs: list[Input] | MISSING = MISSING,
+        timeout_seconds: int | MISSING = MISSING,
+        output_file: str | MISSING = MISSING,
+        output_schema: type[BaseModel] | Schema | MISSING = MISSING,
+        outputs: list[StructuredOutput[Literal["report"]]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+    ) -> ReportStep:
+        """Run a trusted profile or an enabled Personal literal command."""
+
+    @overload
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str] | str | MISSING = MISSING,
+        profile: str | MISSING = MISSING,
+        inputs: list[Input],
+        timeout_seconds: int | MISSING = MISSING,
+        output_file: str | MISSING = MISSING,
+        output_schema: type[BaseModel] | Schema | MISSING = MISSING,
+        outputs: list[StructuredOutput[Literal["report"]]] | MISSING = MISSING,
+        retry: Retry | MISSING = MISSING,
+    ) -> ReportStep:
+        """Run a trusted profile or an enabled Personal literal command."""
+
+    @staticmethod
+    def command(
+        node_id: str,
+        /,
+        *,
+        cmd: list[str] | str | MISSING = MISSING,
+        profile: str | MISSING = MISSING,
+        repo: str | MISSING = MISSING,
+        rev: str | MISSING = MISSING,
+        timeout_seconds: int | MISSING = MISSING,
         op: Project | Merge | CompareSets | PickWinner | MISSING = MISSING,
         inputs: list[Input] | MISSING = MISSING,
         output_schema: type[BaseModel] | Schema | MISSING = MISSING,
         outputs: Sequence[StructuredOutput[str]] | MISSING = MISSING,
         output_file: str | MISSING = MISSING,
-        workspace: Change | MISSING = MISSING,
+        workspace: Change | tuple[str, str] | MISSING = MISSING,
         retry: Retry | MISSING = MISSING,
         trigger_rule: TriggerRule | MISSING = MISSING,
         attempt_invariant: Literal[True] | MISSING = MISSING,
     ) -> StructuredStep | CommandStep:
         """Choose a built-in operation with op or a supported command with cmd.
 
-        On a personal service, cmd accepts only the installed feedback report
-        with outputs=[StructuredOutput("report")] and output_file="report.json".
-        Only op supports retries. Bind changes and gates with Input objects.
+        Use a profile on a registered workspace or bind a change with Input.
+        Personal repositories can also opt in to static argv lists.
+        Read verification evidence from the report port.
         """
         static_only()
 

@@ -1,5 +1,7 @@
 import re
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from hashlib import sha256
 from typing import Literal
 
 from pydantic import MISSING, BaseModel, ConfigDict
@@ -7,6 +9,7 @@ from pydantic import MISSING, BaseModel, ConfigDict
 from kora.ir.config import Effort, HarnessModel, Temperature
 from kora.ir.json import JsonObject, JsonValue, fits_utf8
 from kora.ir.topology import AgentNode
+from kora.ir.vcs_ref_json import canonical_bytes
 
 PersonalHarness = Literal["codex", "pi", "claude"]
 PERSONAL_HARNESSES: tuple[PersonalHarness, ...] = ("codex", "pi", "claude")
@@ -33,10 +36,18 @@ class RepositoryGrant:
     rev: str
     mcp: bool
 
+    refs: tuple[str, ...] = ()
+    upstream: str | None = None
+    commands: tuple["CommandProfile", ...] = ()
+    literals: bool = False
+    resolve: Callable[[str], Awaitable[str | None]] | None = field(
+        default=None, compare=False, repr=False
+    )
+
     def permits(self, request: "RepositoryRequest") -> bool:
         return (
             self.repo == request.repo
-            and self.rev == request.rev
+            and (self.rev == request.rev or request.rev in self.refs)
             and (self.mcp or not request.mcp)
         )
 
@@ -48,6 +59,7 @@ class RepositoryRequest:
     mcp: bool
     images: tuple[str, ...]
     skills: tuple[str, ...]
+    resolved_rev: str | None = None
 
 
 def project_name(value: str) -> bool:
@@ -89,6 +101,13 @@ def requires_repository(node: AgentNode) -> bool:
             and not (
                 config.harness == "claude"
                 and any(output.type == "VcsRef" for output in node.outputs.values())
+                and (
+                    config.trust_repo_config is False
+                    or not any(
+                        output.type == "StructuredOutput"
+                        for output in node.outputs.values()
+                    )
+                )
             )
             and config.workspace.repo != "local"
             and config.output_schema is not MISSING
@@ -107,7 +126,13 @@ def repository_request(config: JsonObject) -> RepositoryRequest | None:
 
 def pinned_workspace(config: JsonObject) -> RepositoryRequest | None:
     workspace = config.get("workspace")
-    if not isinstance(workspace, dict) or workspace.keys() != {"repo", "rev"}:
+    if not isinstance(workspace, dict) or (
+        workspace.keys() != {"repo", "rev"}
+        and not (
+            workspace.keys() == {"repo", "rev", "from_ref"}
+            and workspace.get("from_ref") == "inputs.change"
+        )
+    ):
         return None
     repo = workspace["repo"]
     rev = workspace["rev"]
@@ -118,7 +143,7 @@ def pinned_workspace(config: JsonObject) -> RepositoryRequest | None:
         not isinstance(repo, str)
         or not project_name(repo)
         or not isinstance(rev, str)
-        or not commit_id(rev)
+        or not revision_name(rev)
         or not isinstance(mcp, bool)
         or images is None
         or any(not name.lower().endswith(IMAGE_SUFFIXES) for name in images)
@@ -127,3 +152,210 @@ def pinned_workspace(config: JsonObject) -> RepositoryRequest | None:
     ):
         return None
     return RepositoryRequest(repo, rev, mcp, images, skills)
+
+
+def revision_name(value: str) -> bool:
+    if commit_id(value):
+        return True
+    return (
+        bool(value)
+        and value.isprintable()
+        and not re.fullmatch(r"[0-9a-fA-F]{7,64}", value)
+        and fits_utf8(value, 512)
+        and not value.startswith(("-", "/"))
+        and not value.endswith(("/", "."))
+        and value != "@"
+        and ".." not in value
+        and not re.search(r"[\s~^:?*\[\\{}]", value)
+        and all(
+            part and not part.startswith(".") and not part.endswith(".lock")
+            for part in value.split("/")
+        )
+        and (
+            not value.startswith("refs/")
+            or re.fullmatch(r"refs/(heads|remotes/[^/]+)/.+", value) is not None
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CommandProfile:
+    name: str
+    argv: tuple[str, ...]
+    max_timeout_seconds: int
+
+    @property
+    def digest(self) -> str:
+        return sha256(
+            canonical_bytes(
+                {
+                    "argv": list(self.argv),
+                    "profile": self.name,
+                    "max_timeout_seconds": self.max_timeout_seconds,
+                }
+            )
+        ).hexdigest()
+
+
+def command_argv(value: JsonValue) -> tuple[str, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 128:
+        raise ValueError("Invalid command arguments")
+    argv: list[str] = []
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or not item.isprintable()
+            or not fits_utf8(item, 4096)
+            or any(
+                x in item for x in ("{{", "{%", "{#", "{resource_root}", "{input_root}")
+            )
+        ):
+            raise ValueError("Invalid command argument")
+        argv.append(item)
+    executable = argv[0]
+    if (
+        not executable
+        or executable.startswith("-")
+        or ("/" in executable and not executable.startswith("/"))
+        or executable.rsplit("/", 1)[-1].lower()
+        in {
+            "sh",
+            "bash",
+            "dash",
+            "zsh",
+            "ksh",
+            "fish",
+            "csh",
+            "tcsh",
+            "ash",
+            "pwsh",
+            "powershell",
+            "cmd",
+            "cmd.exe",
+            "env",
+            "busybox",
+        }
+    ):
+        raise ValueError("Use a direct executable")
+    return tuple(argv)
+
+
+def command_profiles(value: JsonValue) -> tuple[CommandProfile, ...]:
+    if not isinstance(value, dict) or len(value) > 64:
+        raise ValueError("Invalid command profiles")
+    profiles: list[CommandProfile] = []
+    for name, profile in value.items():
+        if (
+            not project_name(name)
+            or not isinstance(profile, dict)
+            or profile.keys() - {"argv", "max_timeout_seconds"}
+        ):
+            raise ValueError("Invalid command profile")
+        maximum = profile.get("max_timeout_seconds", 90)
+        if type(maximum) is not int or not 1 <= maximum <= 1800:
+            raise ValueError("Invalid command timeout")
+        profiles.append(
+            CommandProfile(name, command_argv(profile.get("argv")), maximum)
+        )
+    return tuple(profiles)
+
+
+def repository_grant(
+    repo: str,
+    entry: JsonObject,
+    *,
+    team: bool,
+    profiles: tuple[CommandProfile, ...] = (),
+) -> RepositoryGrant:
+    rev = entry.get("rev", "")
+    refs = entry.get("refs", [])
+    mcp = entry.get("mcp", False)
+    if (
+        not project_name(repo)
+        or entry.keys() - {"path", "mcp", "rev", "refs", "upstream", "commands"}
+        or not isinstance(mcp, bool)
+        or not isinstance(rev, str)
+        or "rev" in entry
+        and not commit_id(rev)
+        or not isinstance(refs, list)
+        or len(refs) > 64
+        or not (refs or rev)
+    ):
+        raise ValueError("Invalid repository grant")
+    allowed: list[str] = []
+    for ref in refs:
+        if (
+            not isinstance(ref, str)
+            or not revision_name(ref)
+            or commit_id(ref)
+            or ref in allowed
+        ):
+            raise ValueError("Invalid repository ref")
+        allowed.append(ref)
+    upstream = entry.get("upstream")
+    remote = None
+    if "upstream" in entry:
+        if upstream is True:
+            remote = "origin"
+        elif (
+            isinstance(upstream, dict)
+            and upstream.keys() == {"remote"}
+            and isinstance(key := upstream["remote"], str)
+            and project_name(key)
+            and revision_name(key)
+        ):
+            remote = key
+        else:
+            raise ValueError("Invalid upstream")
+        if not refs:
+            raise ValueError("Upstream requires explicit refs")
+    commands = entry.get("commands", {})
+    if commands is True and not team:
+        literals = True
+    else:
+        literals = False
+        profiles += command_profiles(commands)
+    if len({p.name for p in profiles}) != len(profiles):
+        raise ValueError("Duplicate command")
+    return RepositoryGrant(repo, rev, mcp, tuple(allowed), remote, profiles, literals)
+
+
+def trusted_command(config: JsonObject) -> bool:
+    return (
+        "cmd" in config
+        and pinned_workspace(config) is not None
+        and "timeout_seconds" in config
+    )
+
+
+def authorize_command(
+    config: JsonObject, projects: tuple[RepositoryGrant, ...], *, team: bool
+) -> CommandProfile:
+    request = pinned_workspace(config)
+    timeout = config.get("timeout_seconds")
+    cmd = config.get("cmd")
+    output = config.get("output_file")
+    if (
+        request is None
+        or config.keys() - {"workspace", "cmd", "timeout_seconds", "output_file"}
+        or type(timeout) is not int
+        or not 1 <= timeout <= 1800
+        or not isinstance(cmd, list)
+        or not cmd
+        or output is not None
+        and (not isinstance(output, str) or not project_name(output))
+    ):
+        raise ValueError("Invalid trusted command")
+    for project in projects:
+        if not project.permits(request):
+            continue
+        if cmd[0] == "kora-profile":
+            for profile in project.commands:
+                if (
+                    cmd == ["kora-profile", profile.name]
+                    and timeout <= profile.max_timeout_seconds
+                ):
+                    return profile
+        elif project.literals and not team:
+            return CommandProfile("", command_argv(cmd), 1800)
+    raise ValueError("Command not authorized")

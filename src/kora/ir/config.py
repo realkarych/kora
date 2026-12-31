@@ -160,6 +160,7 @@ class CommandResource(IrRecord):
 
 
 class CommandConfig(IrRecord):
+    timeout_seconds: Annotated[StrictInt, Field(ge=1, le=1800)] | MISSING = MISSING
     cmd: Annotated[
         tuple[StrictStr, ...], Field(min_length=1), BeforeValidator(require_array)
     ]

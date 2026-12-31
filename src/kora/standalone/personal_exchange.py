@@ -32,7 +32,7 @@ from kora.models.first_agent import (
     prepare_personal_request,
     prepare_team_request,
 )
-from kora.models.team_http_worker import WorkerAgentBinding
+from kora.models.team_http_worker import WorkerAgentBinding, WorkerPatch
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest, decoded_claim
 from kora.observability import ComponentLogger
 from kora.plugins.harness.codex.personal_result import PersonalResult
@@ -66,6 +66,7 @@ class TurnDelivery:
 @dataclass(slots=True, repr=False)
 class PersonalChannel:
     delivery: TurnDelivery | None = None
+    patch: WorkerPatch | None = None
     selection_failure: ValidationDiagnosis | None = None
     report: ReportRequest | UnavailableReport | None = None
     draft: PersonalDraft | NamedInputs | UnavailableDraft | None = None
@@ -90,6 +91,7 @@ class PersonalChannel:
         self.report = None
         self.draft = None
         self.delivery = None
+        self.patch = None
         self.descriptor = None
         self.claim = None
 
@@ -276,6 +278,7 @@ class PersonalClaims(WorkerClaimsRoute):
                     claim,
                     self.principal,
                     descriptor,
+                    supports_patches=self.execution.team is None,
                     trace_version=(
                         None
                         if repository_request(claim.resolved_config) is not None
@@ -300,6 +303,7 @@ class PersonalClaims(WorkerClaimsRoute):
                     return self.refuse()
                 outcome = delivery.outcome
                 issue = None
+                patch = None
                 diagnosis = self.channel.selection_failure or delivery.diagnosis
                 artifacts = None
                 source = None
@@ -365,6 +369,19 @@ class PersonalClaims(WorkerClaimsRoute):
                             model=outcome.model,
                             source_binding_digest=outcome.source_binding_digest,
                         )
+                        patch = self.execution.prepare_patch(
+                            claim, self.channel.descriptor, self.channel.patch
+                        )
+                        if claim.publishes_change:
+                            if patch is None:
+                                raise AgentArtifactError()
+                            change = await self.storage.save_change(
+                                context, claim, patch.receipt
+                            )
+                            artifacts = (
+                                replace(artifacts[0], change=change),
+                                artifacts[1],
+                            )
                         if draft_source is not None:
                             artifacts = (
                                 replace(artifacts[0], draft_source=draft_source),
@@ -387,6 +404,7 @@ class PersonalClaims(WorkerClaimsRoute):
                         artifacts,
                         source,
                         error,
+                        patch=patch if error is None else None,
                         reason=delivery.reason,
                         diagnosis=diagnosis,
                         trace=delivery.trace,

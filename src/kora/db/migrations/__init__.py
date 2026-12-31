@@ -16,7 +16,6 @@ from kora.db import (
     MIGRATION_STARTED,
 )
 from kora.db.artifact_reads_schema import artifact_reads_available
-from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.connection import (
     SQLITE_BUSY_TIMEOUT_SECONDS,
@@ -39,6 +38,7 @@ from kora.db.migrations.environment import (
     upgrade_to_head,
 )
 from kora.db.run_list_schema import run_list_available
+from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.team_authorization_schema import (
     attempt_patches_available,
     attempt_traces_available,
@@ -47,6 +47,7 @@ from kora.db.team_authorization_schema import (
     judge_preferences_available,
     protection_available,
     run_reviews_available,
+    run_revisions_available,
     team_authorization_available,
 )
 from kora.db.webhook_binding_schema import webhook_binding_available
@@ -160,6 +161,7 @@ async def database_is_at_head(database: Database) -> bool:
             or not await connection.run_sync(run_reviews_available)
             or not await connection.run_sync(judge_preferences_available)
             or not await connection.run_sync(attempt_patches_available)
+            or not await connection.run_sync(run_revisions_available)
         ):
             return False
         if not await connection.run_sync(run_list_available):
@@ -192,7 +194,7 @@ async def _upgrade(
         database = open_database(settings)
         ordinary_upgrade = (
             settings.dialect is Dialect.SQLITE
-            and head_revision(alembic_config()) == ATTEMPT_PATCHES_REVISION
+            and head_revision(alembic_config()) == RUNTIME_FOUNDATIONS_REVISION
         )
         async with database.migration_connection(
             ordinary_upgrade=ordinary_upgrade
@@ -207,7 +209,7 @@ async def _upgrade(
     except SqliteOrdinaryUpgradeCurrent:
         if not ordinary_upgrade:
             raise
-        revision = ATTEMPT_PATCHES_REVISION
+        revision = RUNTIME_FOUNDATIONS_REVISION
         dialect = str(Dialect.SQLITE)
         log = migration_logger()
         if log is not None:

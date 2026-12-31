@@ -11,6 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.artifact_reads import ARTIFACT_JSON_MAX_DEPTH, PREVIEW_MAX_BYTES
+from kora.db.attempt_patches import read_patch_chunk, read_patches
+from kora.db.attempt_patches_v1 import CHUNK_BYTES
 from kora.db.cost_reads import (
     COVERAGE_BYTE_LIMIT,
     CostReadRefused,
@@ -34,6 +36,7 @@ from kora.db.run_input_reads import (
     RunInputReadLimits,
     acquire_run_input_on_connection,
 )
+from kora.db.run_revisions import read_revision
 from kora.db.tables import (
     artifact_lineage,
     artifact_version,
@@ -73,7 +76,7 @@ from kora.engine.run_input_values import RunInputValueRejected, decode_run_input
 from kora.ir.agent_chain import AgentChain, agent_chain
 from kora.ir.agent_session import AgentSessionValidationError, parse_agent_session_json
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
-from kora.ir.agent_workspace import MAX_PERSONAL_TURNS
+from kora.ir.agent_workspace import MAX_PERSONAL_TURNS, commit_id, pinned_workspace
 from kora.ir.checked_review import KINDS, checked_review
 from kora.ir.cost import BillingClass, UsageCoverage, UsageRow
 from kora.ir.document import GraphDocument
@@ -148,6 +151,7 @@ class AgentArtifact:
     version_id: str | None = None
     draft_source: SummarySource | None = None
     facts: QuoteFacts | None = None
+    change: "AgentArtifact | None" = None
 
     def branch_value(self, producer: str, data: bytes) -> BranchValue:
         return BranchValue(
@@ -557,10 +561,18 @@ async def _contracts(
         if isinstance(path, list) and path[:-1] == output_path:
             selected.append(_object(item))
     outputs = selected
-    if len(outputs) != 2:
+    has_change = False
+    if plan is not None:
+        owner = personal_node(plan.graph, required_text(target["node_path"]))
+        has_change = (
+            isinstance(owner, AgentNode)
+            and "change" in owner.outputs
+            and owner.outputs["change"].type == "VcsRef"
+        )
+    if len(outputs) != 2 + int(has_change):
         raise AgentRecordsRefused()
     if output_contract is not None and (
-        len(output_contract) != 2
+        len(output_contract) != len(outputs)
         or not all(
             any(same_descriptor(dict(entry), output) for entry in output_contract)
             for output in outputs
@@ -581,13 +593,15 @@ async def _contracts(
         spec = ((port, "StructuredOutput", MAX_JSON_BYTES), spec[1])
     for item in outputs:
         entry = _object(item)
-        for name, kind, _ in spec:
+        for name, kind, _ in (
+            (*spec, ("change", "VcsRef", MAX_JSON_BYTES)) if has_change else spec
+        ):
             if (
                 entry.get("path") == [*output_path, name]
                 and _object(entry.get("contract")).get("declared_type") == kind
             ):
                 results[name] = _digest(entry.get("contract_digest"))
-    if len(results) != 2:
+    if len(results) != len(outputs):
         raise AgentRecordsRefused()
     config = _object(_object(nodes[output_path[-2]]).get("config"))
     harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
@@ -634,7 +648,16 @@ def _validation(
         artifacts[1].digest,
         harness,
     )
+    change = artifacts[0].change
     return {
+        **(
+            {
+                "change_digest": _digest(change.digest),
+                "patch_sha256": _digest(change.validation_result.get("patch_sha256")),
+            }
+            if change
+            else {}
+        ),
         "outcome": "valid",
         "model": model,
         "execution_contract_digest": _digest(target["execution_contract_digest"]),
@@ -646,6 +669,13 @@ def _validation(
     }
 
 
+def _all_outputs(
+    artifacts: tuple[AgentArtifact, AgentArtifact],
+) -> tuple[AgentArtifact, ...]:
+    change = artifacts[0].change
+    return artifacts if change is None else (*artifacts, change)
+
+
 def _check(
     target: RowMapping,
     run_id: str,
@@ -653,9 +683,21 @@ def _check(
     contracts: dict[str, str],
 ) -> None:
     spec = _REPORT_OUTPUTS if target["kind"] == "command" else _OUTPUTS
-    port = next(name for name in contracts if name != spec[1][0])
+    change = artifacts[0].change
+    if ("change" in contracts and len(contracts) == 3) != (change is not None):
+        raise AgentRecordsRefused()
+    port = next(
+        name
+        for name in contracts
+        if name != spec[1][0] and (change is None or name != "change")
+    )
+    expected = ((port, "StructuredOutput", MAX_JSON_BYTES), spec[1])
     for item, (name, kind, maximum) in zip(
-        artifacts, ((port, "StructuredOutput", MAX_JSON_BYTES), spec[1]), strict=True
+        _all_outputs(artifacts),
+        (*expected, ("change", "VcsRef", MAX_JSON_BYTES))
+        if change is not None
+        else expected,
+        strict=True,
     ):
         if (
             item.run_id != run_id
@@ -772,12 +814,12 @@ async def _pair(
             *payload_projection(connection, saved.digest_selection, _CHECK_BYTES),
         )
         .where(saved.node_instance_id == target["node_id"])
-        .limit(3)
+        .limit(4)
     )
     rows = (await connection.execute(statement)).mappings().all()
     if not rows:
         return None
-    if len(rows) != 2 or any(
+    if len(rows) not in (2, 3) or any(
         row["status"] != "published"
         or row["payload_state"] not in ("present", "missing", "expired")
         or row["worker_id"] != target["worker_id"]
@@ -797,9 +839,13 @@ async def _pair(
             ),
             "",
         )
-    if items.keys() != {first, second}:
+    change = items.pop("change", None) if len(rows) == 3 else None
+    if len(rows) != len(items) + int(change is not None) or items.keys() != {
+        first,
+        second,
+    }:
         raise AgentRecordsRefused()
-    artifacts = (items[first], items[second])
+    artifacts = (replace(items[first], change=change), items[second])
     contracts, successor, profile, checked = await _contracts(
         connection,
         namespace_id,
@@ -814,6 +860,43 @@ async def _pair(
     expected = _validation(target, artifacts, rules, profile.harness)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
+    if change is not None:
+        try:
+            patches = await read_patches(
+                connection, namespace_id, run_id, change.attempt_id
+            )
+        except ValueError:
+            raise AgentRecordsRefused() from None
+        if (
+            len(patches) != 1
+            or change.validation_result != expected
+            or expected["patch_sha256"] != patches[0].sha256
+        ):
+            raise AgentRecordsRefused()
+        record = patches[0]
+        owner = (
+            personal_node(plan.graph, required_text(target["node_path"]))
+            if plan
+            else None
+        )
+        if not isinstance(owner, AgentNode):
+            raise AgentRecordsRefused()
+        workspace = pinned_workspace(
+            owner.config.model_dump(mode="json", by_alias=True)
+        )
+        if workspace is None or record.base_rev != await read_revision(
+            connection, run_id, workspace.repo, workspace.rev
+        ):
+            raise AgentRecordsRefused()
+        if record.present:
+            digest = sha256()
+            try:
+                for offset in range(0, max(1, record.size_bytes), CHUNK_BYTES):
+                    digest.update(await read_patch_chunk(connection, record, offset))
+            except ValueError:
+                raise AgentRecordsRefused() from None
+            if digest.hexdigest() != record.sha256:
+                raise AgentRecordsRefused()
     if any(row["payload_state"] != "present" for row in rows):
         raise AgentPayloadMissing()
     if checked is not None:
@@ -1427,8 +1510,13 @@ async def publish_agent_records(
                 rules.billing,
                 profile,
             )
+        all_outputs = _all_outputs(artifacts)
+        if artifacts[0].change is not None:
+            change = artifacts[0].change
+            _verified_payload(change)
+            _digest(change.validation_result.get("patch_sha256"))
         now = clock.now()
-        artifact_ids = tuple(identifiers.new() for _ in artifacts)
+        artifact_ids = tuple(identifiers.new() for _ in all_outputs)
         await connection.execute(
             insert(artifact_version).values(
                 [
@@ -1455,7 +1543,7 @@ async def publish_agent_records(
                         "created_at": now,
                         "updated_at": now,
                     }
-                    for artifact_id, item in zip(artifact_ids, artifacts, strict=True)
+                    for artifact_id, item in zip(artifact_ids, all_outputs, strict=True)
                 ]
             )
         )
@@ -1770,6 +1858,8 @@ def _summary_references(
         if producer not in records:
             raise AgentRecordsRefused()
         summary = records[producer].artifacts[0]
+        if entry.output == "change" and summary.change is not None:
+            summary = summary.change
         version = required_text(summary.version_id)
         output = alias[0] if alias else summary.output_name
         if entry.output != output or not is_identifier(version):
@@ -1796,7 +1886,7 @@ async def _check_dag_lineage(
     version_ids = [
         artifact.version_id
         for record in records.values()
-        for artifact in record.artifacts
+        for artifact in _all_outputs(record.artifacts)
     ]
     query = (
         select(
@@ -1966,6 +2056,23 @@ async def _dag_records(
             for ref in refs:
                 if ref.name == ReportMode.RANK:
                     topics = _report_topics(_object(sources[ref.node_path].config))
+        workspace = pinned_workspace(config)
+        patch_sha256 = None
+        if declaration.config.workspace.from_ref == "inputs.change":
+            change_input = next((ref for ref in refs if ref.name == "change"), None)
+            if change_input is None:
+                raise AgentRecordsRefused()
+            change = records[change_input.node_path].artifacts[0].change
+            if change is None or change.version_id != change_input.version_id:
+                raise AgentRecordsRefused()
+            patch_sha256 = _digest(change.validation_result.get("patch_sha256"))
+        resolved = None
+        if workspace is not None:
+            resolved = await read_revision(
+                connection, run_id, workspace.repo, workspace.rev
+            )
+            if resolved is None and commit_id(workspace.rev):
+                resolved = workspace.rev
         source = SummarySource(
             run_id,
             pin.version_id,
@@ -1975,6 +2082,8 @@ async def _dag_records(
             None if legacy_report else inputs.claim_map() | param_bindings,
             config,
             topics=topics,
+            resolved_rev=resolved,
+            patch_sha256=patch_sha256,
         )
         sources[name] = source
         if name == active:
@@ -2000,7 +2109,7 @@ async def _dag_records(
                 source,
                 _digest(pair[0][0].validation_result.get("script_revision")),
             )
-        for artifact in pair[0][:1] if legacy_report else pair[0]:
+        for artifact in pair[0][:1] if legacy_report else _all_outputs(pair[0]):
             for ref in refs:
                 edges.add(
                     (

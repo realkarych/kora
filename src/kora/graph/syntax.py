@@ -46,7 +46,12 @@ from kora.graph.pydantic_schema import (
 )
 from kora.graph.source import SOURCE_LABEL, SourceRefusal, literal
 from kora.harness import Harness
-from kora.ir.agent_workspace import HarnessOptions, pinned_workspace
+from kora.ir.agent_workspace import (
+    HarnessOptions,
+    command_argv,
+    pinned_workspace,
+    project_name,
+)
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
 from kora.ir.feedback import (
@@ -734,7 +739,7 @@ def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
     }
     if pinned_workspace(options) is None:
         raise SourceRefusal(
-            "Use a project name, a full lowercase Git commit ID, up to four "
+            "Use a project name, a lowercase Git commit ID or safe ref, up to four "
             "relative image paths, up to 16 relative SKILL.md paths and a "
             "boolean mcp flag.",
             next(iter(fields.values())).lineno,
@@ -1766,6 +1771,8 @@ def _fixed_graph(
         if not isinstance(call, ast.Call):
             return False
         config = {key.arg: key.value for key in call.keywords}
+        if "workspace" in config or "profile" in config or "timeout_seconds" in config:
+            return False
         if is_node_call(call, "command") and "cmd" in config:
             inputs = config.get("inputs")
             if inputs is None:
@@ -1951,6 +1958,7 @@ class _Binding:
     name: str
     output: str | None
     default: str | None
+    change: bool = False
 
 
 def _reference(
@@ -1995,6 +2003,8 @@ def _reference(
                 "DSL003",
             )
         binding = names[value.value.id]
+        if value.attr == "change" and binding.change and len(ref) == 1:
+            return {"type": "VcsRef", "from": binding.name, "output": "change"}
         generic_port = value.attr == "port" and binding.default in {
             "summary",
             "output",
@@ -2364,6 +2374,138 @@ def _check_cycles(
         visit(name)
 
 
+def _command_config(
+    call: ast.Call, config: dict[str, ast.expr], models: Mapping[str, ModelSpec]
+) -> tuple[JsonObject, JsonObject]:
+    if ("cmd" in config) == ("profile" in config):
+        raise SourceRefusal(
+            "Choose one command profile or literal argument list.", call.lineno
+        )
+    timeout = config.get("timeout_seconds")
+    seconds = 90
+    if timeout is not None:
+        if (
+            not isinstance(timeout, ast.Constant)
+            or type(timeout.value) is not int
+            or not 1 <= timeout.value <= 1800
+        ):
+            raise SourceRefusal("Use a timeout from 1 to 1800 seconds.", timeout.lineno)
+        seconds = timeout.value
+    args: list[JsonValue]
+    if "profile" in config or isinstance(config.get("cmd"), ast.Constant):
+        name = literal(
+            config["profile"] if "profile" in config else config["cmd"], call.lineno
+        )
+        if not project_name(name):
+            raise SourceRefusal("Use a command profile name.", call.lineno)
+        args = ["kora-profile", name]
+    else:
+        args = list(_command_args(config["cmd"], call.lineno))
+        try:
+            command_argv(args)
+            if args[0] in ("kora-profile", "kora-builtin"):
+                raise ValueError()
+        except ValueError:
+            raise SourceRefusal(
+                "Use a direct executable and static arguments.", call.lineno
+            ) from None
+    workspace = config.get("workspace")
+    if (
+        isinstance(workspace, ast.Tuple)
+        and len(workspace.elts) == 2
+        and not {"repo", "rev"} & config.keys()
+    ):
+        config["repo"], config["rev"] = workspace.elts
+        del config["workspace"]
+    raw: JsonObject = {
+        "cmd": args,
+        "timeout_seconds": seconds,
+        **_workspace_config(config),
+    }
+    properties: JsonObject = {
+        key: {"type": kind}
+        for key, kind in (
+            ("passed", "boolean"),
+            ("exit_code", "integer"),
+            ("duration_ms", "integer"),
+            ("timed_out", "boolean"),
+            ("repo", "string"),
+            ("base_commit", "string"),
+            ("command_digest", "string"),
+            ("stdout_tail", "string"),
+            ("stderr_tail", "string"),
+        )
+    }
+    for key in ("change_commit", "patch_sha256"):
+        properties[key] = {"type": ["string", "null"]}
+    if "output_file" in config:
+        file = literal(config["output_file"], call.lineno)
+        if not project_name(file):
+            raise SourceRefusal("Use a simple output filename.", call.lineno)
+        raw["output_file"] = file
+        properties["output"] = (
+            schema_argument(config["output_schema"], models, include_dialect=False)
+            if "output_schema" in config
+            else {"type": "object"}
+        )
+    elif "output_schema" in config:
+        raise SourceRefusal(
+            "Declare an output file for the JSON output schema.", call.lineno
+        )
+    return raw, {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+def _bind_workspace(
+    config: dict[str, ast.expr],
+    declaration: JsonObject,
+    bindings: JsonObject,
+    names: dict[str, _Binding],
+    imports: frozenset[str],
+    nodes: dict[str, JsonObject],
+    predecessors: _Predecessors,
+) -> None:
+    expression = config.get("workspace")
+    if expression is not None:
+        ref = _reference(expression, names, imports)
+        if ref["type"] != "VcsRef" or bindings.get("change", ref) != ref:
+            raise SourceRefusal(
+                "Use one matching change workspace and input.", expression.lineno
+            )
+        bindings["change"] = ref
+        predecessors[str(ref["from"])] = expression.lineno, "change"
+    change = bindings.get("change")
+    raw = declaration.get("config")
+    if not isinstance(raw, dict):
+        return
+    if isinstance(change, dict) and change.get("type") == "VcsRef":
+        source = nodes[str(change["from"])]["config"]
+        if (
+            not isinstance(source, dict)
+            or not isinstance(project := source.get("workspace"), dict)
+            or "rev" not in project
+        ):
+            raise SourceRefusal(
+                "Use a registered coding agent as the producer.",
+                config["inputs"].lineno,
+            )
+        expected: JsonObject = {"repo": project["repo"], "rev": project["rev"]}
+        if raw.get("workspace") not in ({"repo": "local"}, expected):
+            raise SourceRefusal(
+                "The change must match the workspace.", config["inputs"].lineno
+            )
+        raw["workspace"] = {**expected, "from_ref": "inputs.change"}
+    if "timeout_seconds" in raw and pinned_workspace(raw) is None:
+        raise SourceRefusal(
+            "Use a registered workspace or a change.", config["inputs"].lineno
+        )
+
+
 def _dag_nodes(
     statements: list[ast.stmt],
     reserved: frozenset[str],
@@ -2478,6 +2620,49 @@ def _dag_nodes(
                 }
             )
         elif is_node_call(call, "command") and any(
+            key.arg in {"profile", "workspace", "repo", "rev", "timeout_seconds"}
+            or key.arg == "inputs"
+            and "change" in _input_sources(key.value)
+            and any(arg.arg == "cmd" for arg in call.keywords)
+            for key in call.keywords
+        ):
+            config = fields(
+                call,
+                set(),
+                optional=(
+                    "cmd",
+                    "profile",
+                    "repo",
+                    "rev",
+                    "workspace",
+                    "timeout_seconds",
+                    "inputs",
+                    "retry",
+                    "output_file",
+                    "output_schema",
+                    "outputs",
+                ),
+            )
+            command_config, schema = _command_config(call, config, models)
+            if "inputs" not in config:
+                implicit = ast.parse('[Input("data", PARAMS)]', mode="eval").body
+                config["inputs"] = ast.copy_location(implicit, call)
+            default_port = "report"
+            port = _port(config.get("outputs"), default_port, "result")
+            schemas[name] = schema
+            declaration.update(
+                {
+                    "kind": "command",
+                    "config": command_config,
+                    "outputs": {
+                        "result": {"type": "CommandResult"},
+                        port: {"type": "StructuredOutput", "schema": schema},
+                    },
+                }
+            )
+            if "retry" in config:
+                declaration["retry"] = _retry(config["retry"])
+        elif is_node_call(call, "command") and any(
             key.arg == "cmd" for key in call.keywords
         ):
             _, _, inputs = report_call(statement, reserved, ())
@@ -2536,15 +2721,25 @@ def _dag_nodes(
                 raise SourceRefusal(
                     "Declare an agent, transform or imported branch.", call.lineno
                 )
-            required = {"inputs", "output_schema"} | (
-                {"harness", "prompt"} if agent_step else {"op"}
+            required = (
+                {"output_schema"}
+                | ({"inputs"} if not agent_step else set[str]())
+                | ({"harness", "prompt"} if agent_step else {"op"})
             )
             config = fields(
                 call,
                 required,
                 optional=("outputs", "trigger_rule", "retry", "attempt_invariant")
-                + (_WORKSPACE_FIELDS if agent_step else ()),
+                + ((*_WORKSPACE_FIELDS, "workspace", "inputs") if agent_step else ()),
             )
+            if agent_step and "inputs" not in config:
+                if "workspace" not in config:
+                    raise SourceRefusal(
+                        "Declare named inputs.", call.lineno, "DSL003", hint=_INPUT_HINT
+                    )
+                config["inputs"] = ast.copy_location(
+                    ast.parse('[Input("data", PARAMS)]', mode="eval").body, call
+                )
             if "retry" in config:
                 declaration["retry"] = _retry(config["retry"])
             if "attempt_invariant" in config:
@@ -2574,7 +2769,20 @@ def _dag_nodes(
                 declaration["trigger_rule"] = trigger
             native = "session" if agent_step else "result"
             default_port = "summary" if agent_step else "output"
-            port = _port(config.get("outputs"), default_port, native)
+            outputs = config.get("outputs")
+            change = (
+                agent_step
+                and isinstance(outputs, ast.List)
+                and any(
+                    isinstance(item, ast.Call) and is_name(item.func, "VcsRef")
+                    for item in outputs.elts
+                )
+            )
+            if change and outputs is not None:
+                _change_outputs(outputs, allow_summary=True)
+                port = default_port
+            else:
+                port = _port(outputs, default_port, native)
             schema = schema_argument(
                 config["output_schema"], models, include_dialect=True
             )
@@ -2594,9 +2802,16 @@ def _dag_nodes(
             declaration["outputs"] = {
                 native: {"type": "AgentSession" if agent_step else "CommandResult"},
                 port: output,
+                **({"change": {"type": "VcsRef"}} if change else {}),
             }
         if binding is not None:
-            names[binding] = _Binding(name, port, default_port)
+            ports = declaration.get("outputs")
+            names[binding] = _Binding(
+                name,
+                port,
+                default_port,
+                isinstance(ports, dict) and ports.get("change") == {"type": "VcsRef"},
+            )
         nodes[name] = declaration
         if declaration["kind"] != "subgraph":
             pending[name] = config
@@ -2605,9 +2820,13 @@ def _dag_nodes(
     for name, config in pending.items():
         declaration = nodes[name]
         inputs = config["inputs"]
-        declaration["inputs"], input_schemas = _bind_inputs(
+        bindings, input_schemas = _bind_inputs(
             name, inputs, names, imports, schemas, predecessors[name], prefix
         )
+        _bind_workspace(
+            config, declaration, bindings, names, imports, nodes, predecessors[name]
+        )
+        declaration["inputs"] = bindings
         if declaration["kind"] == "command" and "op" in config:
             declaration["config"] = _transform_config(
                 config["op"], input_schemas, schemas[name], name, prefix

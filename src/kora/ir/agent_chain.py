@@ -18,7 +18,14 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
     config = node.config
     raw = config.model_dump(mode="json", by_alias=True)
     port = (
-        next((key for key in node.outputs if key != "session"), "summary")
+        next(
+            (
+                key
+                for key in node.outputs
+                if node.outputs[key].type == "StructuredOutput"
+            ),
+            "summary",
+        )
         if named
         else "summary"
     )
@@ -47,6 +54,14 @@ def literal_agent_config(node: AgentNode, *, named: bool = False) -> bool:
         == {
             port: {"type": "StructuredOutput"},
             "session": {"type": "AgentSession"},
+            **(
+                {"change": {"type": "VcsRef"}}
+                if named
+                and port == "summary"
+                and "change" in node.outputs
+                and repository_request(raw) is not None
+                else {}
+            ),
         }
     )
 

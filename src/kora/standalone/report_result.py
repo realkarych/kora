@@ -3,6 +3,7 @@ from hashlib import sha256
 
 from kora.engine.report_inputs import SummarySource
 from kora.engine.run_input_values import RunInputValueRejected, decode_run_input_value
+from kora.ir.agent_workspace import CommandProfile, pinned_workspace, trusted_command
 from kora.ir.command_result import command_receipt as command_receipt
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonObject, parse_json_object
@@ -20,7 +21,11 @@ from kora.ir.structured_output import (
 )
 from kora.ir.transforms import InvalidTransform, transform
 from kora.ir.vcs_ref_json import canonical_bytes
-from kora.models.first_agent import FirstAgentInstallation, check_personal_grant
+from kora.models.first_agent import (
+    FirstAgentInstallation,
+    check_personal_grant,
+    workspace_change,
+)
 from kora.models.worker_claims import WorkerClaim
 from kora.protocols.first_agent import FirstAgentMismatch
 from kora.standalone.feedback_report import (
@@ -62,7 +67,9 @@ class UnavailableReport:
 
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
         check_personal_grant(claim, installation, "command")
-        if not same_descriptor(dict(claim.resolved_config), feedback_config()):
+        if not trusted_command(claim.resolved_config) and not same_descriptor(
+            dict(claim.resolved_config), feedback_config()
+        ):
             builtin_operation(dict(claim.resolved_config))
         if claim.attempt_id != self.attempt_id:
             raise FirstAgentMismatch()
@@ -83,6 +90,7 @@ class ReportRequest:
     source: SummarySource
     summaries: dict[str, JsonObject]
     resolved: JsonObject | None = None
+    command: CommandProfile | None = None
 
     @property
     def extension(self) -> PersonalExtension | None:
@@ -96,6 +104,8 @@ class ReportRequest:
 
     @property
     def revision(self) -> str:
+        if self.command is not None:
+            return self.command.digest
         extension = self.extension
         if isinstance(extension, Module):
             return extension.sha256
@@ -104,6 +114,16 @@ class ReportRequest:
     def sealed(self, claim: WorkerClaim, installation: FirstAgentInstallation) -> bytes:
         check_personal_grant(claim, installation, "command")
         source = self.source
+        if self.command is not None and (
+            claim.resolved_rev != source.resolved_rev
+            or workspace_change(claim.resolved_config, self.summaries)[1]
+            != source.patch_sha256
+        ):
+            raise FirstAgentMismatch()
+        workspace = claim.resolved_config.get("workspace")
+        linked = (
+            isinstance(workspace, dict) and workspace.get("from_ref") == "inputs.change"
+        )
         if (
             source.run_id != claim.run_id
             or source.node_path != claim.node_path
@@ -120,7 +140,17 @@ class ReportRequest:
             or self.summaries.keys() != {item.name for item in source.inputs}
             or any(
                 sha256(
-                    parse_structured_output(self.summaries[item.name]).canonical_bytes()
+                    canonical_bytes(
+                        {
+                            key: val
+                            for key, val in self.summaries[item.name].items()
+                            if key != "patch_sha256"
+                        }
+                    )
+                    if linked and item.name == "change"
+                    else parse_structured_output(
+                        self.summaries[item.name]
+                    ).canonical_bytes()
                 ).hexdigest()
                 != item.summary_digest
                 for item in source.inputs
@@ -131,7 +161,7 @@ class ReportRequest:
 
     def document(self) -> JsonObject:
         inputs = self.source.resolve(self.summaries)
-        if self.builtin and self.source.config is not None:
+        if self.command is None and self.builtin and self.source.config is not None:
             op, ports, spec = builtin_operation(self.source.config)
             return {"op": op, "ports": list(ports), "spec": spec, "inputs": inputs}
         return inputs
@@ -174,6 +204,37 @@ class ReportRequest:
         self.verify(value)
 
     def verify(self, value: JsonObject) -> None:
+        if self.command is not None:
+            config = self.source.config or {}
+            project = pinned_workspace(config)
+            change, digest = workspace_change(config, self.summaries)
+            if (
+                project is None
+                or self.source.resolved_rev is None
+                or digest != self.source.patch_sha256
+                or value.get("passed") is not True
+                or value.get("timed_out") is not False
+                or type(value.get("exit_code")) is not int
+                or value["exit_code"] != 0
+                or type(duration := value.get("duration_ms")) is not int
+                or duration < 0
+                or value.get("repo") != project.repo
+                or value.get("base_commit") != self.source.resolved_rev
+                or change is not None
+                and change.base_commit != self.source.resolved_rev
+                or "change_commit" not in value
+                or value["change_commit"] != (change.commit if change else None)
+                or "patch_sha256" not in value
+                or value["patch_sha256"] != digest
+                or value.get("command_digest") != self.command.digest
+                or any(
+                    not isinstance(text := value.get(key), str)
+                    or len(text.encode()) > 32768
+                    for key in ("stdout_tail", "stderr_tail")
+                )
+            ):
+                raise FeedbackInvalid()
+            return
         spec = self.extension
         if spec is not None:
             if not valid_extension_output(spec, value) or (
@@ -214,4 +275,6 @@ class ReportResult:
         if revision is None:
             revision = request.revision
         request.verify_saved(value, revision)
+        if request.command is not None and self.duration_ms != value.get("duration_ms"):
+            raise FeedbackInvalid()
         return value, command_receipt(revision, self.duration_ms)

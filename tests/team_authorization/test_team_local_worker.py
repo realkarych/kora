@@ -373,7 +373,7 @@ async def local_team(
     worker_id = case.credential.principal.owner
     workspace = ""
     projects: dict[str, str] = {}
-    if scenario in ("branch", "patch") and harness in ("pi", "claude"):
+    if scenario in ("branch", "patch", "handoff") and harness in ("pi", "claude"):
         repos, request = checkout(tmp_path)
         workspace = (
             f'repo="site", rev="{request.rev}", '
@@ -391,6 +391,29 @@ async def local_team(
                     }
                 }
             )
+        }
+    if scenario == "handoff":
+        workspace = (
+            f'repo="site", rev="HEAD", images=["screen.png"], skills=["{SKILL}"],'
+        )
+        projects = {
+            "KORA_TEAM_REPOSITORIES": json.dumps(
+                {"site": {"path": str(tmp_path / "demo"), "refs": ["HEAD"]}}
+            ),
+            "KORA_TEAM_COMMANDS": json.dumps(
+                {
+                    "suite": {
+                        "argv": [
+                            sys.executable,
+                            "-c",
+                            "from pathlib import Path; "
+                            "assert Path('data').read_text().strip()=='tested'; "
+                            "print('PASS')",
+                        ],
+                        "max_timeout_seconds": 600,
+                    }
+                }
+            ),
         }
     settings = read_team_server_settings(
         {
@@ -411,7 +434,9 @@ async def local_team(
         port=8443,
     )
     path = tmp_path / "feedback.py"
-    peer = provision_peer(tmp_path, harness, scenario)
+    peer = provision_peer(
+        tmp_path, harness, "branch" if scenario == "handoff" else scenario
+    )
     options: tuple[str, ...] = ()
     selection = {"KORA_WORKER_HARNESS": harness}
     if harness == "claude":
@@ -430,7 +455,18 @@ async def local_team(
             (peer / "claude").unlink()
         elif scenario == "digest":
             (peer / "claude.sha256").write_text("0" * 64)
-    if scenario in ("branch", "patch"):
+    if scenario == "handoff":
+        path.write_text(
+            _workflow(harness, workspace, direct=True)
+            .replace("PARAMS, Coalesce", "PARAMS, VcsRef, Coalesce")
+            .replace(
+                'prompt="Investigate the delay"',
+                'outputs=[VcsRef("change")],prompt="Investigate the delay"',
+            )
+            + '    verify = node.command("verify",profile="suite",\n'
+            + "        workspace=analyze.change,timeout_seconds=300)\n"
+        )
+    elif scenario in ("branch", "patch"):
         path.write_text(_workflow(harness, workspace, direct=scenario == "patch"))
     else:
         path.write_text(
@@ -831,3 +867,28 @@ async def test_previous_worker_cannot_seal_new_schema_even_for_billing(
     assert initial.payload == sealed.payload == current.payload
     with pytest.raises(FirstAgentMismatch):
         await local.prepare(claim, seal_digest=digest)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("harness", "scenario"), [("pi", "handoff")])
+async def test_local_team_pins_worker_head_and_checks_change_over_tls(
+    live: LiveTeam, tmp_path: Path
+) -> None:
+    head = git(tmp_path, "rev-parse", "HEAD", cwd=tmp_path / "demo")
+
+    reference = await live.start()
+    rows = await live.finish(reference)
+    result = await live.result(reference)
+    directories = [
+        entry
+        for entry in (tmp_path / "src" / "worktrees" / "demo").glob("kora-*")
+        if entry.is_dir()
+    ]
+
+    assert rows == {("analyze", "succeeded"), ("verify", "succeeded")}
+    assert result.output["passed"] is True
+    assert result.output["base_commit"] == head != result.output["change_commit"]
+    assert len(directories) == 2
+    assert all((item / "data").read_text().strip() == "tested" for item in directories)
+    assert (tmp_path / "demo" / "data").read_text() == "personal change\n"
+    assert "PASS" in str(result.output["stdout_tail"])

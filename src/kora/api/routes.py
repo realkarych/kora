@@ -12,6 +12,7 @@ from kora.models.team_http_worker import (
     WORKER_AGENT_SEAL_PATH,
     WORKER_INPUTS_PATH,
 )
+from kora.models.worktrees import PRUNE_PATH
 
 RECOGNIZED_METHODS: frozenset[str] = frozenset(
     {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
@@ -19,6 +20,7 @@ RECOGNIZED_METHODS: frozenset[str] = frozenset(
 
 
 class RouteName(StrEnum):
+    PRUNE_WORKTREES = PRUNE_PATH
     HEALTH = "/healthz"
     SCHEMA = "/api/v1/openapi.json"
     LAUNCHABLE_GRAPHS = "/api/v1/namespaces/{ns}/launchable-graphs"
@@ -204,6 +206,7 @@ ROUTE_METHODS: dict[RouteName, frozenset[str]] = {
     RouteName.RUN_REVIEW: frozenset({"GET", "POST"}),
     RouteName.RUN_COST: frozenset({"GET"}),
     RouteName.ATTEMPT_TRACE: frozenset({"GET"}),
+    RouteName.PRUNE_WORKTREES: frozenset({"POST"}),
     RouteName.RUN_PATCHES: frozenset({"GET"}),
     RouteName.RUN_INPUTS: frozenset({"GET"}),
     RouteName.RUN_ACTIONS: frozenset({"GET"}),
@@ -266,6 +269,7 @@ PROTECTED_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
         RouteName.RUN_PATCHES,
+        RouteName.PRUNE_WORKTREES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,

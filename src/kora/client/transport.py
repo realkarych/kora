@@ -201,6 +201,7 @@ from kora.models.worker_claims import (
 from kora.models.worker_history import WorkerHistoryQuery
 from kora.models.worker_usage import AcceptedUsageReport, AcceptedUsageRow, UsageReport
 from kora.models.workers import RegisteredWorker, WorkerName, WorkerRegistration
+from kora.models.worktrees import PRUNE_PATH, PruneRequest, PruneResponse
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.history import (
     MAX_ENVELOPE_BYTES,
@@ -556,6 +557,12 @@ class SavedAttemptTrace:
     """One trace view. Narrow `response` by its `view` before reading fields."""
 
     response: AttemptTraceResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PrunedWorktrees:
+    response: PruneResponse
     document: JsonObject
 
 
@@ -1994,6 +2001,23 @@ class KoraClient:
             decode,
             response_limit=PAGE_BYTES,
             query=tuple((name, str(item)) for name, item in values if item is not None),
+        )
+
+    async def prune_worktrees(
+        self, *, older_than_seconds: int = 0, dry_run: bool = False
+    ) -> PrunedWorktrees:
+        """Preview or remove private worktrees of finished Personal runs."""
+        request = PruneRequest(older_than_seconds=older_than_seconds, dry_run=dry_run)
+
+        def decode(value: JsonObject) -> PrunedWorktrees:
+            return PrunedWorktrees(PruneResponse.model_validate(value), value)
+
+        return await self._request_json(
+            "POST",
+            PRUNE_PATH,
+            decode,
+            response_limit=1024,
+            body=request.model_dump(mode="json"),
         )
 
     async def list_run_patches(

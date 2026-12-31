@@ -53,6 +53,18 @@ class ClaimExecutionContext(WireRecord):
 
 
 class WorkerClaim(ClaimSystem):
+    resolved_rev: (
+        Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def publishes_change(self) -> bool:
+        return any(
+            isinstance(contract := entry.get("contract"), dict)
+            and contract.get("declared_type") == "VcsRef"
+            for entry in self.output_contract
+        )
+
     params: OpaqueObject
     resolved_config: OpaqueObject
     execution_context: ClaimExecutionContext

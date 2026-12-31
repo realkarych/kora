@@ -17,8 +17,10 @@ from kora.client.errors import ApiError, ClientError
 from kora.client.settings import CA_BUNDLE_VARIABLE, URL_VARIABLE
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.client.transport import TOKEN, direct_origin, verified_context
+from kora.ir.agent_workspace import pinned_workspace, trusted_command
 from kora.ir.cost import UsageCoverage, UsageRow
 from kora.models.errors import ApiErrorCode
+from kora.models.graphs import OpaqueObject
 from kora.models.team_http_worker import (
     WorkerAgentCompleteRequest,
     WorkerAgentCompleteResponse,
@@ -167,6 +169,8 @@ class WorkerExecutionOutcome:
     usage_coverage: UsageCoverage | None = None
     closure: ClosureEvidence | None = None
     patch: bytes | None = None
+    change: OpaqueObject | None = None
+    workspace_unavailable: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -310,6 +314,11 @@ def _compute_budget(
         if renewable and claim.execution_context.kind == "agent"
         else min(90.0, lease_until_seconds - 15.0)
     )
+    if renewable and trusted_command(claim.resolved_config):
+        timeout = claim.resolved_config.get("timeout_seconds")
+        if type(timeout) is not int or not 1 <= timeout <= 1800:
+            raise WorkerExecutionRefused()
+        budget = float(timeout)
     if (
         not isinstance(stall_value, str)
         or not stall_value.isascii()
@@ -461,6 +470,20 @@ class TeamHttpWorkerLoop:
         inputs = None
         try:
             if local is not None:
+                project = pinned_workspace(claim.resolved_config)
+                if project is not None and claim.resolved_rev is None:
+                    registered = next(
+                        (
+                            r
+                            for r in local.repositories.repositories
+                            if r.project.permits(project)
+                        ),
+                        None,
+                    )
+                    if registered is None:
+                        raise WorkerExecutionRefused()
+                    revision = await registered.resolve(project.rev)
+                    claim = claim.model_copy(update={"resolved_rev": revision})
                 inputs = await self.worker_http.inputs(attempt_id, binding())
                 work = local_request(
                     claim, inputs, local.harness, local.repositories.projects
@@ -480,6 +503,7 @@ class TeamHttpWorkerLoop:
                     dispatcher_id=grant.dispatcher_id,
                     lease_epoch=grant.lease_epoch,
                     request_digest=digest_hex,
+                    resolved_rev=claim.resolved_rev,
                     attempt_trace_version=TRACE_VERSION,
                 ),
             )
@@ -489,6 +513,19 @@ class TeamHttpWorkerLoop:
             ):
                 return None
             raise
+        if (
+            local is not None
+            and inputs is not None
+            and seal_response.resolved_rev is not None
+            and seal_response.resolved_rev != claim.resolved_rev
+        ):
+            claim = claim.model_copy(
+                update={"resolved_rev": seal_response.resolved_rev}
+            )
+            work = local_request(
+                claim, inputs, local.harness, local.repositories.projects
+            )
+            digest_hex = sha256(work.payload).hexdigest()
         if (
             seal_response.attempt_id != attempt_id
             or seal_response.request_digest != digest_hex
@@ -669,10 +706,12 @@ class TeamHttpWorkerLoop:
                 raise WorkerExecutionRefused()
             patch = WorkerPatch.capture(
                 attempt_id,
-                work.agent.repository.rev,
+                work.agent.repository.resolved_rev or work.agent.repository.rev,
                 outcome.patch,
                 seal_response.patch_mode,
             )
+            if outcome.change is not None:
+                patch = patch.model_copy(update={"change": outcome.change})
         try:
             completion = WorkerAgentCompleteRequest(
                 worker_id=grant.worker_id,
@@ -684,6 +723,9 @@ class TeamHttpWorkerLoop:
                 result=outcome.result,
                 command=outcome.command,
                 error_class=outcome.error_class,
+                failure_reason="workspace_unavailable"
+                if outcome.workspace_unavailable
+                else None,
                 patch=patch,
             )
             trace = capture.finish() if capture else None

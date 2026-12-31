@@ -15,6 +15,7 @@ from kora.ir.agent_session import (
     parse_agent_session_json,
 )
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
+from kora.ir.agent_workspace import commit_id, repository_request
 from kora.ir.command_result import (
     CommandResult,
     CommandResultValidationError,
@@ -37,7 +38,15 @@ from kora.ir.structured_output import (
     same_descriptor,
 )
 from kora.ir.validation_diagnosis import ValidationDiagnosis
+from kora.ir.vcs_ref import (
+    VcsRefValidationError,
+    canonical_vcs_ref,
+    checked_projection,
+    parse_vcs_ref,
+    parse_vcs_ref_json,
+)
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.team_http_worker import WorkerPatch
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.artifact_type.agent_session import AgentSessionArtifactType
 from kora.plugins.artifact_type.command_result import CommandResultArtifactType
@@ -508,7 +517,7 @@ class AgentArtifacts:
     ) -> tuple[AgentArtifact, AgentArtifact]:
         if (
             claim.execution_context.kind != "agent"
-            or len(claim.output_contract) != 2
+            or len(claim.output_contract) != 2 + int(claim.publishes_change)
             or type(summary) is not dict
             or ctx.request_digest is None
         ):
@@ -543,6 +552,48 @@ class AgentArtifacts:
             {"model": model},
             (port, "StructuredOutput", summary_contract, summary_bytes),
             ("session", "AgentSession", session_contract, session_bytes),
+        )
+
+    async def save_change(
+        self, ctx: ProtocolContext, claim: WorkerClaim, patch: WorkerPatch
+    ) -> AgentArtifact:
+        repo = repository_request(claim.resolved_config)
+        if not claim.publishes_change or repo is None or patch.change is None:
+            raise AgentArtifactError()
+        try:
+            change = parse_vcs_ref(dict(patch.change))
+            payload = canonical_vcs_ref(change)
+        except VcsRefValidationError:
+            raise AgentArtifactError() from None
+        if (
+            change.branch != "kora/change/" + claim.attempt_id
+            or change.repo != repo.repo
+            or change.base_commit != patch.base_rev
+            or not commit_id(change.commit)
+            or len(change.commit) != len(change.base_commit)
+            or change.pushed_by.kind != "local_service"
+            or (patch.size_bytes == 0) != (change.commit == change.base_commit)
+            or (patch.size_bytes == 0) != (not change.changed_paths)
+            or (patch.size_bytes == 0) != (not change.diff_stat)
+        ):
+            raise AgentArtifactError()
+        _, contract = _contract(claim, "change", "VcsRef")
+        async with self._lock:
+            content = await self._publish(ctx, claim, "change", contract, payload)
+        digest = sha256(payload).hexdigest()
+        return AgentArtifact(
+            run_id=claim.run_id,
+            attempt_id=claim.attempt_id,
+            output_name="change",
+            type_name="VcsRef",
+            contract_digest=contract,
+            digest=digest,
+            payload_digest=digest,
+            size=len(payload),
+            storage_ref=content.canonical_bytes().decode("ascii"),
+            validation_result={"patch_sha256": patch.sha256},
+            digest_selection={"fields": [""]},
+            payload=payload,
         )
 
     async def save_report(
@@ -648,6 +699,7 @@ class AgentArtifacts:
             raise AgentArtifactError()
         limit = {
             "StructuredOutput": MAX_JSON_BYTES,
+            "VcsRef": MAX_JSON_BYTES,
             "AgentSession": MAX_LOGICAL_BYTES,
             "CommandResult": 8192,
         }.get(type_name)
@@ -665,6 +717,11 @@ class AgentArtifacts:
             raise AgentArtifactError()
         payload = await self._content(ctx, content, size, payload_digest)
         try:
+            if type_name == "VcsRef":
+                ref = parse_vcs_ref_json(payload)
+                if canonical_vcs_ref(ref) != payload:
+                    raise AgentArtifactError()
+                return checked_projection(ref)
             parsed = (
                 parse_agent_session_json(payload)
                 if type_name == "AgentSession"
@@ -677,6 +734,7 @@ class AgentArtifacts:
             return _object(parsed.value)
         except (
             AgentSessionValidationError,
+            VcsRefValidationError,
             StructuredOutputValidationError,
             CommandResultValidationError,
         ):

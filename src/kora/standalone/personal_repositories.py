@@ -1,17 +1,19 @@
 import asyncio
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from kora.client.personal import PersonalStartupRefusal as Refusal
 from kora.ir.agent_workspace import (
     RepositoryGrant,
     RepositoryRequest,
-    commit_id,
+    command_profiles,
     project_name,
+    repository_grant,
 )
-from kora.ir.vcs_ref_json import decode_strict_json
+from kora.ir.vcs_ref import VcsRef
+from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, InvalidImage, check_image
 from kora.plugins.harness.coding_media import SKILL_BYTES as SKILL_BYTES
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -83,7 +85,9 @@ class PersonalRepositories:
 
     @property
     def projects(self) -> tuple[RepositoryGrant, ...]:
-        return tuple(repo.project for repo in self.repositories)
+        return tuple(
+            replace(repo.project, resolve=repo.resolve) for repo in self.repositories
+        )
 
     @classmethod
     def configured(
@@ -93,6 +97,8 @@ class PersonalRepositories:
         home: Path,
         *,
         team: bool = False,
+        state: Path | None = None,
+        commands: str | None = None,
         worktrees: Path | None = None,
     ) -> "PersonalRepositories":
         paths = [
@@ -100,6 +106,15 @@ class PersonalRepositories:
             for part in search_path.split(os.pathsep)
             if part.startswith("/") and part.isprintable()
         ]
+        try:
+            raw = decode_strict_json(
+                (commands if commands is not None else "{}").encode(), 65536, 6
+            )
+            if isinstance(raw, JsonRefusal):
+                raise ValueError()
+            profiles = command_profiles(raw)
+        except ValueError:
+            raise RepositoryConfigurationError() from None
         if value is None:
             return cls(search_path=os.pathsep.join(paths) or os.defpath)
         root = (
@@ -110,25 +125,27 @@ class PersonalRepositories:
         if not team and paths and not value.lstrip().startswith("{"):
             try:
                 return cls(
-                    asyncio.run(_from_paths(value, home, root)), os.pathsep.join(paths)
+                    tuple(
+                        replace(repo, project=replace(repo.project, commands=profiles))
+                        for repo in asyncio.run(_from_paths(value, home, root))
+                    ),
+                    os.pathsep.join(paths),
                 )
             except (OSError, UnicodeError, WorktreeError, RuntimeError):
                 raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH) from None
-        mapping = decode_strict_json(value.encode(), 65536, 3)
+        mapping = decode_strict_json(value.encode(), 65536, 7)
         if not isinstance(mapping, dict) or not 1 <= len(mapping) <= 32 or not paths:
             raise RepositoryConfigurationError()
         repositories: list[PersonalRepository] = []
         for repo, entry in mapping.items():
             if not project_name(repo):
                 raise RepositoryConfigurationError(Refusal.REPOSITORY_NAME)
-            if (
-                not isinstance(entry, dict)
-                or entry.keys() - {"path", "rev", "mcp"}
-                or not isinstance(rev := entry.get("rev"), str)
-                or not commit_id(rev)
-                or not isinstance(mcp := entry.get("mcp", False), bool)
-            ):
+            if not isinstance(entry, dict):
                 raise RepositoryConfigurationError()
+            try:
+                grant = repository_grant(repo, entry, team=team, profiles=profiles)
+            except ValueError:
+                raise RepositoryConfigurationError() from None
             if not isinstance(path := entry.get("path"), str) or not path.isprintable():
                 raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH)
             source = Path(path)
@@ -136,9 +153,34 @@ class PersonalRepositories:
                 raise RepositoryConfigurationError(Refusal.REPOSITORY_PATH)
             parent = _worktree_parent(root, source)
             repositories.append(
-                PersonalRepository(RepositoryGrant(repo, rev, mcp), source, parent)
+                PersonalRepository(
+                    grant,
+                    source,
+                    parent,
+                    (state or root.parent) / "mirrors" / (repo + ".git")
+                    if grant.upstream
+                    else None,
+                )
             )
         return cls(tuple(repositories), os.pathsep.join(paths))
+
+    async def prune(
+        self,
+        repo: str,
+        requested_ref: str,
+        resolved_rev: str,
+        attempt: str,
+        patch_sha256: str | None,
+        dry_run: bool,
+    ) -> bool:
+        for item in self.repositories:
+            if item.project.repo == repo:
+                try:
+                    pinned = item.pinned(requested_ref, resolved_rev)
+                    return await pinned.prune(attempt, patch_sha256, dry_run=dry_run)
+                except (WorktreeError, OSError, UnicodeError):
+                    return False
+        return False
 
     async def prepare(
         self,
@@ -146,6 +188,8 @@ class PersonalRepositories:
         attempt: str,
         *,
         stop: asyncio.Event,
+        change: VcsRef | None = None,
+        patch_sha256: str | None = None,
         deadline: float,
     ) -> tuple[PersonalRepository, AgentWorkspace]:
         repo = next(
@@ -153,6 +197,16 @@ class PersonalRepositories:
             None,
         )
         if repo is None:
+            raise WorktreeError()
+        repo = repo.pinned(request.rev, request.resolved_rev or request.rev)
+        base = repo
+        if change is not None:
+            if patch_sha256 is None:
+                raise WorktreeError()
+            repo = await repo.verify_change(
+                change, patch_sha256, deadline=deadline, stop=stop
+            )
+        elif patch_sha256 is not None:
             raise WorktreeError()
         files: dict[str, bytes] = {}
         remaining = MAX_IMAGE_BYTES
@@ -177,7 +231,7 @@ class PersonalRepositories:
         root = await repo.checkout(attempt, deadline=deadline, stop=stop)
         for name, blob in files.items():
             _verify_file(root / name, blob)
-        return repo, AgentWorkspace(
+        return base, AgentWorkspace(
             root,
             tuple(root / name for name in request.images),
             tuple(root / name for name in request.skills),

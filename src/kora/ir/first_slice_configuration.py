@@ -168,7 +168,10 @@ class ConfigurationChecks:
                 isinstance(node, AgentNode)
                 and literal_agent_config(node, named=True)
                 or isinstance(node, CommandNode)
-                and node.config.cmd[0] == BUILTIN
+                and (
+                    node.config.cmd[0] == BUILTIN
+                    or node.config.timeout_seconds is not MISSING
+                )
             )
         ):
             self.retry(node.retry, path + ("retry",), node.source, name)
@@ -181,8 +184,8 @@ class ConfigurationChecks:
                 is None
             ):
                 self.refuse(
-                    "Declare an agent workspace with a pinned Git commit, optional "
-                    "image and SKILL.md paths and optional native MCP.",
+                    "Declare an agent workspace with a Git commit or authorized ref, "
+                    "optional image and SKILL.md paths and optional native MCP.",
                     path + ("config", "workspace"),
                     node.source,
                     name,

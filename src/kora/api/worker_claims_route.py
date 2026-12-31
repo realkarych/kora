@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from starlette.responses import Response
 
 from kora.api.errors import (
@@ -7,13 +9,17 @@ from kora.api.errors import (
 )
 from kora.api.exchange import current_exchange
 from kora.api.responses import error_response
+from kora.db.run_revisions import RevisionUnavailable, read_revision
 from kora.engine.claim_context import ClaimAccessRejected, ClaimQuery
 from kora.engine.claim_snapshot import RetryHistoryUnavailable
 from kora.engine.worker_claim_poll import ClaimOverloaded, WorkerClaimPoll
+from kora.ir.agent_workspace import pinned_workspace
+from kora.ir.graph_json import ObjectReader
 from kora.models.errors import ApiErrorCode
 from kora.models.worker_claims import WorkerClaimRequest
 from kora.models.workers import WorkerName
 from kora.observability import ProcessDiagnostics
+from kora.protocols.worker_claim_wire import ClaimPartition, prepare_claim_part
 
 
 class WorkerClaimsRoute:
@@ -46,7 +52,29 @@ class WorkerClaimsRoute:
 
                 admit = admit_embedded
             delivery = await self.poll.poll(query, principal, admit=admit)
-        except RetryHistoryUnavailable:
+            if delivery is not None and b'"workspace"' in delivery.immutable.payload:
+                immutable = ObjectReader(delivery.immutable.payload.decode()).object()
+                config = immutable.get("resolved_config")
+                workspace = (
+                    pinned_workspace(config) if isinstance(config, dict) else None
+                )
+                if workspace is not None:
+                    async with self.poll.database.read_transaction() as reader:
+                        revision = await read_revision(
+                            reader,
+                            delivery.system.run_id,
+                            workspace.repo,
+                            workspace.rev,
+                        )
+                    if revision is not None:
+                        immutable["resolved_rev"] = revision
+                        delivery = replace(
+                            delivery,
+                            immutable=prepare_claim_part(
+                                ClaimPartition.IMMUTABLE, immutable
+                            ),
+                        )
+        except (RetryHistoryUnavailable, RevisionUnavailable):
             return error_response(
                 dependency_unavailable(
                     DependencyRetryContext.EXPLICIT_OPERATION_SAFE_RETRY,

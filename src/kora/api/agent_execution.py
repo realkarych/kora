@@ -27,6 +27,7 @@ from kora.db.first_claim_basis import (
     read_first_claim_basis,
 )
 from kora.db.identifiers import IdentifierGenerator
+from kora.db.run_revisions import pin_revision, read_revision
 from kora.db.transactions import writer_transaction
 from kora.engine.agent_completion import (
     cancelled_completion_matches,
@@ -61,7 +62,12 @@ from kora.engine.report_inputs import BranchValue
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.ir import ErrorClass
-from kora.ir.agent_workspace import PERSONAL_HARNESSES, repository_request
+from kora.ir.agent_workspace import (
+    PERSONAL_HARNESSES,
+    commit_id,
+    pinned_workspace,
+    repository_request,
+)
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_dag import MAX_ATTEMPTS
@@ -385,6 +391,41 @@ class AgentExecution:
             else ("codex", "pi")
         )
 
+    async def propose_revision(
+        self, claim: WorkerClaim, principal: Principal, revision: str
+    ) -> str:
+        project = pinned_workspace(claim.resolved_config)
+        if (
+            not self.team
+            or not self.team.local_team
+            or project is None
+            or not any(g.permits(project) for g in self.team.repository_grants)
+        ):
+            raise AgentExecutionRefused()
+        async with self._transaction(claim, principal, sealed=False) as (
+            authority,
+            current,
+            _,
+        ):
+            if not await self._authorized(
+                authority, claim
+            ) or "seal_request" not in heartbeat_actions(
+                current,
+                self.clock.now(),
+                current.grant.closed_at is not None,
+                current.attempt.execution_state == "stopped",
+                False,
+            ):
+                raise AgentExecutionRefused()
+            return await pin_revision(
+                authority.connection,
+                claim.run_id,
+                project.repo,
+                project.rev,
+                revision,
+                self.clock.now(),
+            )
+
     async def seal(
         self,
         claim: WorkerClaim,
@@ -428,8 +469,7 @@ class AgentExecution:
                 raise AgentExecutionRefused()
             if (
                 supports_patches
-                and self.team is not None
-                and self.team.local_team
+                and (self.team is None or self.team.local_team)
                 and claim.execution_context.kind == "agent"
                 and repository_request(claim.resolved_config) is not None
                 and await trace_allowed(
@@ -440,7 +480,7 @@ class AgentExecution:
                     {
                         **descriptor.model_dump(),
                         "patch_mode": "store"
-                        if self.team.store_patches
+                        if self.team is None or self.team.store_patches
                         else "metadata",
                     }
                 )
@@ -641,13 +681,15 @@ class AgentExecution:
         if (
             mode is None
             or patch is None
-            or self.team is None
-            or not self.team.local_team
+            or self.team is not None
+            and not self.team.local_team
             or claim.execution_context.kind != "agent"
             or project is None
-            or project.rev != patch.base_rev
+            or (claim.resolved_rev or project.rev) != patch.base_rev
+            or claim.publishes_change != (patch.change is not None)
             or claim.attempt_id != patch.attempt_id
             or mode == "store"
+            and self.team is not None
             and not self.team.store_patches
         ):
             raise AgentExecutionRefused()
@@ -785,6 +827,27 @@ class AgentExecution:
             if error is None:
                 if artifacts is None or source_binding_digest is None:
                     raise AgentExecutionRefused()
+                workspace = pinned_workspace(claim.resolved_config)
+                if workspace is not None:
+                    revision = await read_revision(
+                        authority.connection,
+                        claim.run_id,
+                        workspace.repo,
+                        workspace.rev,
+                    )
+                    if revision is None and commit_id(workspace.rev):
+                        revision = workspace.rev
+                    if revision is None or revision != (
+                        claim.resolved_rev or workspace.rev
+                    ):
+                        raise AgentExecutionRefused()
+                if claim.publishes_change and (
+                    patch is None
+                    or artifacts[0].change is None
+                    or artifacts[0].change.validation_result.get("patch_sha256")
+                    != patch.receipt.sha256
+                ):
+                    raise AgentExecutionRefused()
                 await self.records.publish(
                     authority.connection,
                     claim,
@@ -841,6 +904,7 @@ class AgentExecution:
                     ),
                     self.limits.snapshot.graph,
                 ),
+                has_change=claim.publishes_change and artifacts is not None,
                 structured_name=artifacts[0].output_name
                 if artifacts and (self.team is None or local_team)
                 else None,

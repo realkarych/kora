@@ -6,6 +6,7 @@ from kora.db.cost_reads import bounded_text, payload_projection
 from kora.db.tables import (
     artifact_version,
     attempt,
+    attempt_patch,
     attempt_trace,
     graph_version,
     node_instance,
@@ -115,6 +116,15 @@ async def trace_producers(
             bounded_text(connection, node.node_path, 256),
             item.attempt_id,
             bounded_text(connection, item.digest, 64),
+            bounded_text(connection, item.type_name, 64),
+            bounded_text(connection, attempt_patch.c.sha256, 64).label("patch_sha256"),
+        )
+        .outerjoin(
+            attempt_patch,
+            and_(
+                attempt_patch.c.attempt_id == item.attempt_id,
+                attempt_patch.c.run_id == item.run_id,
+            ),
         )
         .join(node_instance, item.node_instance_id == node.id)
         .join(
@@ -127,7 +137,16 @@ async def trace_producers(
             item.id.in_(versions),
             item.run_id == run_id,
             node.run_id == run_id,
-            item.type_name == "StructuredOutput",
+            (item.type_name == "StructuredOutput")
+            | and_(
+                item.type_name == "VcsRef",
+                item.output_name == "change",
+                item.validation_result["patch_sha256"].as_string()
+                == attempt_patch.c.sha256,
+                item.validation_result["change_digest"].as_string() == item.digest,
+                item.digest == item.payload_digest,
+                node.current_attempt_id == item.attempt_id,
+            ),
             item.status == "published",
             attempt.c.status == "succeeded",
         )

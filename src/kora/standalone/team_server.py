@@ -101,7 +101,12 @@ from kora.engine.locks import LockError
 from kora.engine.repair_plan import RepairPlan
 from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import WorkerClaimPoll
-from kora.ir.agent_workspace import RepositoryGrant, commit_id, project_name
+from kora.ir.agent_workspace import (
+    RepositoryGrant,
+    command_profiles,
+    project_name,
+    repository_grant,
+)
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.first_agent import (
     FirstAgentInstallation,
@@ -325,7 +330,7 @@ def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
     if raw is None:
         return ()
     try:
-        mapping = decode_strict_json(raw.encode(), 65536, 3)
+        mapping = decode_strict_json(raw.encode(), 65536, 7)
     except UnicodeError:
         raise TeamServerConfigError("invalid_repositories") from None
     if not isinstance(mapping, dict) or not 1 <= len(mapping) <= 32:
@@ -335,10 +340,6 @@ def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
         if (
             not project_name(name)
             or not isinstance(project, dict)
-            or project.keys() - {"path", "rev", "mcp"}
-            or not isinstance(rev := project.get("rev"), str)
-            or not commit_id(rev)
-            or not isinstance(mcp := project.get("mcp", False), bool)
             or (
                 "path" in project
                 and (
@@ -349,7 +350,19 @@ def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
             )
         ):
             raise TeamServerConfigError("invalid_repositories")
-        grants.append(RepositoryGrant(name, rev, mcp))
+        try:
+            raw_commands = decode_strict_json(
+                environment.get("KORA_TEAM_COMMANDS", "{}").encode(), 65536, 6
+            )
+            if not isinstance(raw_commands, dict):
+                raise ValueError()
+            grants.append(
+                repository_grant(
+                    name, project, team=True, profiles=command_profiles(raw_commands)
+                )
+            )
+        except ValueError:
+            raise TeamServerConfigError("invalid_repositories") from None
     return tuple(grants)
 
 
@@ -932,7 +945,13 @@ def build_team_server_apps(
         raise TeamServerConfigError("unsupported_worker_runtime")
     local_team = runtime == DEFAULT_RUNTIME and prepare_request is None
     records = AgentRecords(
-        database, artifacts, clock, identifiers, namespace_id, local_team
+        database,
+        artifacts,
+        clock,
+        identifiers,
+        namespace_id,
+        local_team,
+        projects=settings.repository_grants if local_team else (),
     )
     runtimes = {runtime: capabilities}
     limits = profile.limits

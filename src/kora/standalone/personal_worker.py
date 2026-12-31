@@ -16,12 +16,15 @@ from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_extensions import Module, Signal
 from kora.ir.validation_diagnosis import ValidationDiagnosis
+from kora.ir.vcs_ref import checked_projection
 from kora.models.first_agent import (
     FirstAgentInstallation,
     PersonalRequest,
     UnavailableDraft,
     prepare_personal_request,
 )
+from kora.models.graphs import OpaqueObject
+from kora.models.team_http_worker import WorkerPatch
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
 from kora.models.workers import WorkerRegistration
@@ -63,8 +66,14 @@ from kora.standalone.personal_exchange import (
     TurnDelivery,
 )
 from kora.standalone.personal_steps import run_module
-from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
-from kora.standalone.report_result import ReportResult, UnavailableReport
+from kora.standalone.report_process import (
+    CommandTimeout,
+    ReportInvalid,
+    ReportProcessError,
+    run_report,
+    run_trusted,
+)
+from kora.standalone.report_result import ReportRequest, ReportResult, UnavailableReport
 from kora.standalone.trace_capture import capture_for
 from kora.standalone.worker_cancellation import (
     cancelled_completion,
@@ -133,7 +142,12 @@ class PersonalWorker:
         if request.repository is not None:
             try:
                 repo, workspace = await self.channel.repositories.prepare(
-                    request.repository, attempt, stop=stop, deadline=deadline
+                    request.repository,
+                    attempt,
+                    stop=stop,
+                    deadline=deadline,
+                    change=request.change,
+                    patch_sha256=request.patch_sha256,
                 )
             except asyncio.CancelledError:
                 await complete(asyncio.to_thread(self._unstarted, closure))
@@ -167,8 +181,27 @@ class PersonalWorker:
         if stop.is_set():
             raise PersonalTurnError("turn_stopped")
         try:
-            await repo.save_patch(workspace.root, deadline=deadline, stop=stop)
-        except (OSError, WorktreeError):
+            claim = self.channel.claim
+            descriptor = self.channel.descriptor
+            if claim is None or descriptor is None or descriptor.patch_mode is None:
+                raise WorktreeError()
+            patch, change = await repo.save_change(
+                workspace.root,
+                deadline=deadline,
+                stop=stop,
+                publish=claim.publishes_change,
+            )
+            receipt = WorkerPatch.capture(
+                attempt, repo.project.rev, patch, descriptor.patch_mode
+            )
+            self.channel.patch = (
+                receipt
+                if change is None
+                else receipt.model_copy(
+                    update={"change": OpaqueObject(checked_projection(change))}
+                )
+            )
+        except (OSError, WorktreeError, UnicodeError):
             if stop.is_set():
                 raise PersonalTurnError("turn_stopped") from None
             raise PersonalResultError(ErrorClass.ARTIFACT_INVALID) from None
@@ -258,6 +291,14 @@ class PersonalWorker:
             if request is not None
             else min(90.0, (lease.lease_until - now).total_seconds() - 15)
         )
+        if isinstance(report, ReportRequest) and report.command is not None:
+            timeout = claim.resolved_config.get("timeout_seconds")
+            if (
+                type(timeout) is not int
+                or not 1 <= timeout <= report.command.max_timeout_seconds
+            ):
+                raise AgentExecutionRefused()
+            budget = float(timeout)
         stall = claim.limits.get("stall_after_us")
         if isinstance(stall, str) and stall.isdecimal():
             budget = min(budget, int(stall) / 1_000_000)
@@ -283,11 +324,22 @@ class PersonalWorker:
         elif report is not None:
             try:
                 async with self._attempt_stop(
-                    client, attempt, heartbeat
+                    client, attempt, heartbeat, lease_until=lease.lease_until
                 ) as attempt_stop:
                     extension = report.extension
                     cutoff = asyncio.get_running_loop().time() + budget
-                    if isinstance(extension, Module):
+                    duration = None
+                    if report.command is not None:
+                        raw, duration = await run_trusted(
+                            claim,
+                            report.command,
+                            report.summaries,
+                            self.channel.repositories,
+                            cutoff,
+                            attempt_stop,
+                            closure,
+                        )
+                    elif isinstance(extension, Module):
                         raw = await run_module(
                             self.registry.parent.parent,
                             claim,
@@ -313,13 +365,19 @@ class PersonalWorker:
                             closure=closure,
                         )
                 outcome = ReportResult(
-                    raw, (self.clock.monotonic_ns() - started) // 1_000_000
+                    raw,
+                    duration
+                    if duration is not None
+                    else (self.clock.monotonic_ns() - started) // 1_000_000,
                 )
             except (ApiError, ClientError):
                 outcome = ErrorClass.INFRASTRUCTURE
+            except CommandTimeout:
+                outcome = ErrorClass.TIMEOUT
             except ReportInvalid as invalid:
                 if (
                     report.builtin
+                    and report.command is None
                     and report.extension is None
                     and invalid.execution_reason is None
                 ):
@@ -337,7 +395,12 @@ class PersonalWorker:
             except ReportProcessError as failure:
                 if closure.awaiting_launch:
                     await complete(asyncio.to_thread(self._unstarted, closure))
-                outcome = ErrorClass.COMMAND_FAILED
+                outcome = (
+                    ErrorClass.ARTIFACT_INVALID
+                    if failure.execution_reason
+                    == ExecutionFailureReason.WORKSPACE_UNAVAILABLE
+                    else ErrorClass.COMMAND_FAILED
+                )
                 reason = (
                     ExecutionFailureReason.WORKER_SHUTDOWN
                     if self.stop.is_set()
@@ -429,6 +492,9 @@ class PersonalWorker:
                     if failure.args == ("claude_authentication_failed",):
                         outcome = ErrorClass.CONFIG_ERROR
                     log_claude_login_required(claim)
+                elif failure.args == ("workspace_unavailable",):
+                    outcome = ErrorClass.HARNESS_ERROR
+                    reason = ExecutionFailureReason.WORKSPACE_UNAVAILABLE
                 elif failure.args == ("server_failed",):
                     reason = ExecutionFailureReason.NONZERO_EXIT
                 elif harness in ("codex", "pi") and failure.args not in (

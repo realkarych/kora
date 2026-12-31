@@ -633,3 +633,42 @@ def attempt_patches_available(
         return connection.execute(_PATCH_SQLITE).one() == (count, count, 0)
     absent, exact = connection.execute(_PATCH_POSTGRES).one()
     return (absent if previous else exact) is True
+
+
+_REVISION = metadata.tables["run_repository_revision"]
+_REVISION_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=(
+            (
+                _REVISION.name,
+                str(CreateTable(_REVISION).compile(dialect=sqlite_dialect())).strip(),
+            ),
+        ),
+    )
+)
+_REVISION_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam("names", expanding=True, value=(_REVISION.name,)),
+    owner_index="",
+    objects=1,
+    indexes=1,
+    special=0,
+    columns=_columns((_REVISION,)),
+    constraints=(
+        "ck_run_repository_revision_resolved_rev_domain:CHECK "
+        "(resolved_rev::text !~ '[^0-9a-f]'::text)",
+        "ck_run_repository_revision_resolved_rev_size:CHECK "
+        "(octet_length(resolved_rev::text) = ANY (ARRAY[40, 64]))",
+        "fk_run_repository_revision_run_id_run:FOREIGN KEY (run_id) REFERENCES run(id)",
+        "pk_run_repository_revision:PRIMARY KEY (run_id, repo)",
+    ),
+)
+
+
+def run_revisions_available(connection: Connection, *, previous: bool = False) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else 1
+        return connection.execute(_REVISION_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_REVISION_POSTGRES).one()
+    return (absent if previous else exact) is True
