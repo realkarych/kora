@@ -24,6 +24,37 @@ const report: Matrix = {
   ],
 }
 
+await test('graph prices take priority, then coverage, with ties going to tokens', () => {
+  const code = { ...base, id: 'code', cost: '0', version: null, profile: null, tokens: 0 }
+  const subscription = { ...base, cost: null, known: '0' }
+  const other = { ...subscription, id: 'other' }
+  const cases = [
+    [code, subscription, other],
+    [code, subscription, { ...other, tokens: null }],
+    [code, { ...subscription, tokens: null, latency: null }],
+    [code, { ...base, cost: '0' }, other],
+    [code, subscription, { ...other, cost: '0.1' }],
+    [base, { ...base, id: 'other' }],
+  ]
+
+  const charts = cases.map(scores => renderToStaticMarkup(createElement(Scatter, { report: { ...report, scores } })))
+
+  assert.deepEqual(charts.map(html => /aria-label="Pass rate by ([^"]+)"/u.exec(html)?.[1]),
+    ['Tokens', 'Latency (ms)', 'Cost USD', 'Cost USD', 'Cost USD', 'Cost USD'])
+})
+
+await test('mean latency keeps the full millisecond value alongside the compact units', () => {
+  const scores = [0, 0.009925, 12.3456789, 30930.788, 257600, 5400000, null].map((latency, i) =>
+    ({ ...base, id: i ? 'variant-' + String(i) : base.id, latency }))
+
+  const html = renderToStaticMarkup(createElement(Scatter, { report: { ...report, scores } }))
+
+  assert.match(html, /0 ms.*9\.925 µs.*12\.35 ms.*30\.9 s.*4\.3 min.*1\.5 h.*Unknown latency/u)
+  for (const { latency } of scores) {
+    if (latency !== null) assert(html.includes('title="' + String(latency) + ' ms"'))
+  }
+})
+
 await test('equal pass rates retain both changes and show exact savings', () => {
   const element = createElement(Scatter, { report })
 

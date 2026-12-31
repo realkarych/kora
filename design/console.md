@@ -210,6 +210,8 @@ In **Build a Quality vs Cost benchmark**, load reviewed cases that include this 
 
 **Recorded only** checks distinct saved outputs with unverified model identity. Both this mode and **Compare recorded variants** accept up to 64 attempts and 400 events per recording. **Live inference** uses configured profiles. Review the checker, trial counts, cost warning and any incompatible cases before authorizing spend. Preview makes no inference calls. Editing the plan clears the preview and confirmations. The [report](eval-analysis.md#compare-models-on-one-pinned-version) keeps incomplete pairs visible. A proposal or local graph draft leaves release to a separate review.
 
+The [Quality vs Cost plot](console-workflow-views.md#quality-vs-cost) starts on **Cost USD** if any graph variant has a price, including zero. The optional plain check and known subtotals do not count. Otherwise the plot starts on the measure available for more graph variants, preferring **Tokens** on a tie and **Cost USD** if both measures are missing. **Refresh review** preserves the axis you choose for each benchmark.
+
 ### Downloading a Team Git patch
 
 On a Team run, [Git patches](../web/src/RunPatches.tsx) lists changes from successful local Git attempts, including attempts on earlier event pages and runs that later failed. Match the step path and attempt ID, check the byte count and expand **SHA-256** for the full digest and base revision. The attempt inspector shows just the selected attempt’s patch. Personal runs and runs without patches omit this section. The saved result is independent.

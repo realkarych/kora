@@ -8,6 +8,7 @@ import { isRecord } from './api/runEvents'
 import { judgeSettings } from './api/judgeSettings'
 import AssessmentForm from './AssessmentForm'
 import BenchmarkBuilder from './BenchmarkBuilder'
+import type { Axis } from './BenchmarkScatter'
 import { BenchmarkScatter, DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
 
@@ -16,6 +17,7 @@ type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: b
 
 export default function RunReview(scope: Props) {
   const [view, show] = useState<Review | null>(null)
+  const [axes, setAxes] = useState(new Map<string, Axis>())
   const [message, inform] = useState('')
   const [judgeSaved, setJudgeSaved] = useState(false)
   const [draft, setDraft] = useState('')
@@ -137,7 +139,8 @@ export default function RunReview(scope: Props) {
       <p className="workflow-context"><bdi>{view.graph}</bdi> · <code>{scope.version}</code> · {view.unavailable
         ?? (view.outcomes ? 'Expected outcomes supplied by this version.' : 'Built-in review check.')}</p>
       {view.operator && <BenchmarkBuilder scope={scope} sample={view.sample} profiles={view.profiles} refresh={() => { void load() }} />}
-      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} />)}
+      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
+        setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />)}
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>

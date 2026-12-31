@@ -172,8 +172,7 @@
   .judge-line input[role="switch"]:checked::before { margin-inline-start: auto; }
 }
 
-.benchmark-plot { overflow-x: auto; }
-.benchmark-plot svg { display: block; width: 100%; min-width: 510px; font: 13px var(--font-sans); fill: var(--text); }
+.benchmark-plot svg { display: block; width: 100%; font: 13px var(--font-sans); fill: var(--text); }
 .benchmark-plot [role="button"] { cursor: pointer; }
 .benchmark-plot [aria-pressed="true"] circle { stroke: var(--text); stroke-width: 2; }
 .benchmark-plot [role="button"]:focus-visible circle { stroke: var(--attention); stroke-width: 4; }

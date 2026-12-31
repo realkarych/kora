@@ -851,6 +851,7 @@ export async function runTopologyChecks(output: string) {
     diagnostics.check()
   }, true, true)
   await checkJudgeSettings(output)
+  await checkBenchmarkScatter(output)
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
@@ -1594,6 +1595,116 @@ export async function checkFirstScreen(output: string) {
     assert.equal(await page.locator('.step-outcome .run-state').innerText(), 'Failed')
     diagnostics.check()
   }, true, true, true)
+}
+
+export async function checkBenchmarkScatter(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const axis = page.getByLabel('Horizontal axis')
+    const plot = page.locator('.benchmark-plot')
+    const points = plot.getByRole('button')
+    const cards = page.locator('.benchmark-key button')
+    const scores = ['code', 'original', 'small', 'medium', 'large'].map((variant_id, index) => ({
+      variant_id, version_id: index ? pin.graph_version_id : null,
+      profile: index ? { name: variant_id, harness: 'local', model: 'test', skills: [], subscription: true } : null,
+      pass_rate: index ? 1 : 0, first_round_pass: index ? 1 : 0, all_round_stability: index ? 1 : 0,
+      incomplete: 0, defect_masked: false, pareto: !index, usd_estimate: index ? null : '0', known_usd: '0',
+      human_minutes: null, tokens: [0, 45212, 36949, null, null][index],
+      latency_ms: [0.01, 257586.669, 489254.116, 223541.921, 546116.743][index],
+    }))
+    const matrix = { mode: 'live', checker: 'a'.repeat(64), baseline: 'original', state: 'finished',
+      completed: 5, trials: 5, scores, rows: [] }
+    const entry = { run_id: run, version_id: pin.graph_version_id, at: recorded, action: 'matrix_run', key: 'sample', matrix }
+    const complete = { ...entry, matrix: { ...matrix, scores: scores.map((score, i) => ({ ...score, tokens: i ? 12000 + i : 0 })) } }
+    let current: typeof entry = complete
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', route => route.fulfill({ json: {
+      run_id: run, version_id: pin.graph_version_id, graph: pin.graph, sample: [run], can_review: false, judge_enabled: false,
+      elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+      known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], entries: [current], causes: [],
+    } }))
+    const checkPlot = async (width: number) => {
+      await page.setViewportSize({ width, height: 844 })
+      await plot.scrollIntoViewIfNeeded()
+      await page.evaluate(async () => { await document.fonts.ready })
+      const prefix = current === complete ? 'complete-' : 'mixed-'
+      await plot.screenshot({ path: join(output, prefix + await axis.inputValue() + '-' + String(width) + '.png') })
+
+      assert.equal(await points.count(), 5)
+      assert.deepEqual(await plot.locator('.benchmark-mark').allTextContents(), ['A', 'B', 'C', 'D', 'E'])
+      assert(await plot.evaluate(element => {
+        const box = element.getBoundingClientRect()
+        const circles = Array.from(element.querySelectorAll('circle'), circle => circle.getBoundingClientRect())
+        return circles.length === 5 && box.right <= innerWidth && box.left >= 0 && element.scrollWidth <= element.clientWidth
+          && Array.from(element.querySelectorAll('circle, text')).every(item => {
+            const rect = item.getBoundingClientRect()
+            return rect.left >= box.left && rect.right <= box.right && rect.top >= box.top && rect.bottom <= box.bottom && rect.height >= 12
+          }) && circles.every((rect, i) => circles.slice(0, i).every(other => Math.hypot(rect.x - other.x, rect.y - other.y) >= rect.width))
+      }))
+    }
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.goto(url)
+    await button('More').press('Enter')
+
+    await button('Task waits and process review').press('Enter')
+    await plot.waitFor()
+
+    assert.equal(await axis.inputValue(), 'tokens')
+    assert.equal(await page.getByText(/Pareto frontier/u).count(), 0)
+    assert.equal(await plot.locator('polyline').count(), 0)
+    assert.match(await cards.first().innerText(), /USD 0 · 0 tokens · 10 µs/u)
+    assert.match(await cards.last().innerText(), /Unknown price · Known USD 0 · 12004 tokens · 9\.1 min/u)
+    await checkPlot(320)
+    await checkPlot(390)
+
+    current = entry
+
+    await button('Refresh review').press('Enter')
+    await plot.waitFor()
+
+    assert.equal(await axis.inputValue(), 'latency')
+    assert.match(await cards.last().innerText(), /Unknown tokens · 9\.1 min/u)
+    await checkPlot(320)
+    await checkPlot(390)
+    await checkPlot(1280)
+
+    await axis.selectOption('tokens')
+    await points.last().press('Space')
+
+    assert.equal(await cards.last().getAttribute('aria-pressed'), 'true')
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /546116\.743 ms/u)
+    assert.equal(await plot.getByRole('button', { name: /Unknown tokens/iu }).count(), 2)
+    await checkPlot(320)
+    await checkPlot(390)
+
+    await axis.selectOption('cost')
+    await button('Refresh review').press('Enter')
+    await plot.waitFor()
+
+    assert.equal(await axis.inputValue(), 'cost')
+    assert.equal(await plot.locator('polyline').count(), 1)
+    assert.equal(await cards.getByText('Pareto frontier · USD').count(), 1)
+    assert(await plot.evaluate(element => {
+      const edge = element.querySelector('rect')?.getBoundingClientRect().left
+      return edge !== undefined && Array.from(element.querySelectorAll('circle')).every((circle, i) =>
+        i ? circle.getBoundingClientRect().left > edge : circle.getBoundingClientRect().right < edge)
+    }))
+    await checkPlot(320)
+    await checkPlot(390)
+    await checkPlot(1280)
+
+    await axis.selectOption('latency')
+    await axis.press('Tab')
+    await page.keyboard.press('Enter')
+
+    await checkKeyboardFocus(points.first())
+    assert.equal(await page.getByText(/Pareto frontier/u).count(), 0)
+    assert.equal(await plot.locator('polyline').count(), 0)
+    assert.equal(await cards.first().getAttribute('aria-pressed'), 'true')
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /0\.01 ms/u)
+    diagnostics.check()
+  }, false, true)
 }
 
 export async function checkJudgeSettings(output: string) {

@@ -81,6 +81,8 @@ Use the toolbar above the graph or steps. On narrow screens, open **More** to fi
 
 On `master` after v0.1.3, open **More → Task waits and process review** to [set up the AI judge](./improve.md#set-up-an-ai-judge) for your assessments. To compare a protected classifier against its candidate on a recorded Team installation, use [Team paired evaluations](./compare.md#team-paired-evaluations-and-experiments).
 
+In **Quality vs Cost**, the plot starts on **Cost USD** when any graph variant has a price. Without graph prices, it uses **Tokens** or **Latency (ms)** when available, preferring the measure with more data. Missing values appear separately from zero. Change **Horizontal axis** to compare another measure. Only **Cost USD** shows the Pareto frontier. Select a letter or card for the exact mean latency in milliseconds.
+
 On Team (`master` after v0.1.3), find **Git patches** in the run or inspect one attempt. Expand **SHA-256** to compare the full digest and base commit. **No changes** means a zero-byte patch. **Download patch** saves a verified copy for manual review. For access, expiry and the original worker file, see [Get a Team patch](./coding.md#team-patches).
 
 ## Launch a pinned version in Graphs
