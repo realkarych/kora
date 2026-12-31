@@ -1,11 +1,14 @@
 import json
 from copy import deepcopy
 from datetime import timedelta
+from hashlib import sha256
 
 import httpx
 import pytest
 from sqlalchemy import insert, select, update
 
+from kora.api.review_contract import review_source
+from kora.api.review_matrix import prepare as prepare_benchmark
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import (
@@ -15,12 +18,14 @@ from kora.db.tables import (
     graph_version,
     run,
     run_inputs,
+    run_review,
 )
+from kora.engine.eval_benchmark import TrialLimits
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.graphs import OpaqueObject
-from kora.models.improvement import Pair, Recording
-from kora.models.run_review import ReviewReceipt, RunReview
+from kora.models.improvement import Pair, Propose, Recording
+from kora.models.run_review import ReviewCommand, ReviewEntry, ReviewReceipt, RunReview
 from kora.protocols.eval_cases import ReviewedCase
 from tests.api.run_read_support import authorization, token
 from tests.api.support import api_capture, client_for
@@ -35,7 +40,7 @@ from tests.api.test_run_review import (
 )
 from tests.cli.process import kora
 from tests.client.support import running_app
-from tests.db.seed import START
+from tests.db.seed import START, Seeder
 from tests.engine.graph_output_cases import child
 from tests.engine.test_improvement_proposals import graphs, prepare
 from tests.mcp.session import start
@@ -244,6 +249,93 @@ async def proposal_commands(
         },
     }
     return proposal, benchmark, draft, view
+
+
+async def four_attempt_approval(
+    client: httpx.AsyncClient, saved: Saved, *, changed_report: bool
+) -> tuple[JsonObject, JsonObject]:
+    proposal, benchmark, draft, _ = await commands(client, saved)
+    request = Propose.model_validate(proposal["operation"])
+    identity = request.cases[0].example.run_id
+    path = PATH.format(run=identity)
+    proposed = await client.post(path, json=proposal, headers=HEADERS)
+    verified = await client.post(path, json=benchmark, headers=HEADERS)
+    assert proposed.status_code == verified.status_code == 200
+    report = child(verified.json(), "entry")
+    assert child(report, "comparison")["state"] == "finished"
+    if changed_report:
+        child(report, "comparison")["reason"] = "regression"
+    async with saved.database.transaction() as writer:
+        source = await review_source(writer, saved.namespace, identity[4:])
+        prepared = await prepare_benchmark(
+            writer, saved.namespace, source, request.cases, request.soft_usd, START
+        )
+        limits = TrialLimits(
+            max_trials=36,
+            max_attempts=4,
+            max_events=400,
+            timeout_seconds=5,
+            max_parallel=1,
+        )
+        plan = prepared.plan.model_copy(update={"limits": limits})
+        pairs = "|".join(pair.model_dump_json() for pair in request.cases)
+        digest = sha256(
+            f"{plan.fingerprint}{pairs}|{request.soft_usd}".encode()
+        ).hexdigest()
+        assert digest != request.plan_digest
+        previous = child(proposed.json(), "entry")
+        for command, entry, field in (
+            (proposal, previous, "proposal"),
+            (benchmark, report, "comparison"),
+        ):
+            child(command, "operation")["plan_digest"] = digest
+            child(entry, field)["plan_digest"] = digest
+            document = ReviewEntry.model_validate(entry)
+            body = ReviewCommand.model_validate(command).model_dump_json()
+            request_digest = sha256((document.actor_digest + body).encode()).hexdigest()
+            await writer.execute(
+                update(run_review)
+                .where(
+                    run_review.c.run_id == identity[4:],
+                    run_review.c.request_key == document.key,
+                )
+                .values(
+                    document=document.model_dump_json(), request_digest=request_digest
+                )
+            )
+    return draft, child(previous, "proposal")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["none", "budget", "report", "attempts"])
+async def test_graph_draft_replays_four_attempt_approval(
+    database: Database, api_capture: Capture, change: str
+) -> None:
+    saved = await comparison(database)
+    path = PATH.format(run=saved.request.cases[0].baseline_run_id)
+    control = saved.request.cases[3].candidate_run_id
+    async with client_for(saved.app(api_capture)) as client:
+        draft, proposal = await four_attempt_approval(
+            client, saved, changed_report=change == "report"
+        )
+        if change == "budget":
+            child(draft, "operation")["soft_usd"] = "1"
+        elif change == "attempts":
+            async with database.transaction() as writer:
+                seed = Seeder(writer)
+                node = await seed.node(control[4:], "extra", "succeeded", True)
+                for number in range(1, 5):
+                    status = "succeeded" if number == 4 else "failed"
+                    await seed.attempt(node, status, number)
+
+        response = await client.post(path, json=draft, headers=REVIEW_HEADERS)
+
+    if change == "none":
+        assert response.status_code == 200, response.text
+        assert response.json()["entry"]["graph_draft"]["proposal"] == proposal
+    else:
+        assert response.status_code == 409, response.text
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio

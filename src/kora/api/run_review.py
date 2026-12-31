@@ -43,6 +43,7 @@ from kora.api.review_contract import contract, review_source
 from kora.api.review_history import events, history, unpack
 from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
 from kora.api.review_matrix import (
+    LEGACY_RECORDED_ATTEMPTS,
     Prepared,
     RunId,
     prepare,
@@ -172,6 +173,30 @@ def _command_digest(actor: str, command: ReviewCommand) -> str:
     if isinstance(command.operation, Assess) and command.operation.judge is False:
         body = b"assess.opt-out.v1\0" + body
     return sha256(actor.encode() + body).hexdigest()
+
+
+def _legacy_command_digest(actor: str, command: ReviewCommand) -> str | None:
+    operation = command.operation
+    if (
+        isinstance(operation, Assess)
+        and operation.judge is not True
+        and operation.judge_revision is MISSING
+    ):
+        previous = Assess.model_validate({**operation.model_dump(), "judge": False})
+    elif (
+        isinstance(operation, MatrixRequest)
+        and operation.action == "matrix_run"
+        and operation.mode == "recorded"
+        and "max_attempts" not in operation.limits.model_fields_set
+    ):
+        limits = operation.limits.model_copy(
+            update={"max_attempts": LEGACY_RECORDED_ATTEMPTS}
+        )
+        previous = operation.model_copy(update={"limits": limits})
+    else:
+        return None
+    body = ReviewCommand(key=command.key, operation=previous).model_dump_json()
+    return sha256(actor.encode() + body.encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -584,9 +609,15 @@ class Action:
                         or benchmark.action != "benchmark"
                         or not benchmark.comparison
                         or benchmark.comparison.state != "finished"
-                        or benchmark.comparison.plan_digest
-                        != prepared.preview.plan_digest
                     ):
+                        raise Refused()
+                    digest = benchmark.comparison.plan_digest
+                    if (
+                        isinstance(operation, GraphDraft)
+                        and digest != prepared.preview.plan_digest
+                    ):
+                        prepared = prepared.legacy_approval(operation.soft_usd)
+                    if prepared is None or digest != prepared.preview.plan_digest:
                         raise Refused()
                     draft = None
                     if isinstance(operation, GraphDraft):
@@ -819,27 +850,11 @@ class Action:
                 reader, selected.id, access.now, key=self.command.key
             )
             if saved:
-                if saved[0].digest != self.digest:
-                    if (
-                        not isinstance(operation, Assess)
-                        or operation.judge is True
-                        or operation.judge_revision is not MISSING
-                    ):
-                        raise Refused(Code.IDEMPOTENCY_MISMATCH)
-                    previous = ReviewCommand(
-                        key=self.command.key,
-                        operation=Assess.model_validate(
-                            {**operation.model_dump(), "judge": False}
-                        ),
-                    )
-                    if (
-                        saved[0].digest
-                        != sha256(
-                            self.entry.actor_digest.encode()
-                            + previous.model_dump_json().encode()
-                        ).hexdigest()
-                    ):
-                        raise Refused(Code.IDEMPOTENCY_MISMATCH)
+                digest = saved[0].digest
+                if digest != self.digest and digest != _legacy_command_digest(
+                    self.entry.actor_digest, self.command
+                ):
+                    raise Refused(Code.IDEMPOTENCY_MISMATCH)
                 return ReviewReceipt(
                     run_id=self.entry.run_id,
                     key=self.entry.key,

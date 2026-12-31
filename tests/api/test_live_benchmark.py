@@ -53,13 +53,15 @@ from tests.api.support import (
     deployment_services,
 )
 from tests.api.test_eval_compare import Saved
+from tests.api.test_improvement_routes import REVIEW_HEADERS, add_reviewer
 from tests.api.test_run_review import DRAFT, HEADERS, PATH, recorded
 from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.seed import START, Seeder
 from tests.engine.graph_output_cases import child
-from tests.mcp.session import start
+from tests.mcp.session import StdioSession, start
 from tests.plugins.authentication.support import AuthorityClock
+from tests.support.observability import ProcessResult
 
 __all__ = ["api_capture", "preparer"]
 
@@ -871,6 +873,122 @@ async def test_partial_results_do_not_restart_or_publish(
     )
 
 
+async def matrix_clients(
+    origin: str, session: StdioSession, identity: str, command: JsonObject
+) -> tuple[ProcessResult, JsonObject]:
+    review = ["eval", "review", identity, "--namespace", "default"]
+    cli = await kora(
+        [*review, "--action", "--json"],
+        {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
+        stdin=canonical_bytes(command),
+    )
+    mcp = await session.request(
+        "tools/call",
+        {
+            "name": "kora_run_review",
+            "arguments": {
+                "namespace": "default",
+                "run_id": identity,
+                "command": command,
+            },
+        },
+    )
+    return cli, mcp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [False, True], ids=["omitted", "partial"])
+async def test_four_attempt_recorded_matrix_replay(
+    database: Database, api_capture: Capture, partial: bool
+) -> None:
+    saved = await recorded(database)
+    await add_reviewer(saved)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    limits: JsonObject = {"max_parallel": 2} if partial else {}
+    async with client_for(saved.app(api_capture)) as client:
+        (case,) = await examples(client, (identity,))
+        matrix = recorded_matrix(saved, case)
+        original: JsonObject = {**limits, "max_attempts": 4}
+        preview = await send(client, path, "plan", {**matrix, "limits": original})
+        assert preview.status_code == 200, preview.text
+        operation: JsonObject = {
+            **matrix,
+            "action": "matrix_run",
+            "plan_digest": preview.json()["entry"]["matrix"]["plan_digest"],
+            "accept_unknown_or_over": True,
+        }
+        created = await send(client, path, "run", {**operation, "limits": original})
+        assert created.status_code == 200, created.text
+    reads = saved.reads.copy()
+    if partial:
+        operation["limits"] = limits
+    retry: JsonObject = {"key": "run", "operation": operation}
+
+    def explicit(attempts: int) -> JsonObject:
+        return {
+            "key": "run",
+            "operation": {**operation, "limits": {**limits, "max_attempts": attempts}},
+        }
+
+    mismatches: list[tuple[httpx.Response, ProcessResult, JsonObject]] = []
+    async with (
+        running_app(saved.app(api_capture)) as origin,
+        httpx.AsyncClient(base_url=origin, trust_env=False) as client,
+    ):
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+
+        try:
+            replay = await client.post(path, json=retry, headers=HEADERS)
+            cli, mcp = await matrix_clients(origin, session, identity, retry)
+            same = await client.post(path, json=explicit(4), headers=HEADERS)
+            for attempts in (64, 8):
+                changed = explicit(attempts)
+                http = await client.post(path, json=changed, headers=HEADERS)
+                errors = await matrix_clients(origin, session, identity, changed)
+                mismatches.append((http, *errors))
+            actor = await client.post(path, json=retry, headers=REVIEW_HEADERS)
+            tampered = await send(
+                client, path, "run", {**operation, "plan_digest": "f" * 64}
+            )
+            other = await send(
+                client, path, "run", {**operation, "limits": {"max_parallel": 3}}
+            )
+        finally:
+            code, stderr = await session.close()
+
+    assert replay.status_code == same.status_code == 200, replay.text
+    assert code == cli.code == 0, stderr
+    assert (
+        created.json()
+        == replay.json()
+        == same.json()
+        == json.loads(cli.stdout)
+        == child(mcp, "result", "structuredContent")
+    )
+    report = replay.json()["entry"]["matrix"]
+    assert report["state"] == "finished"
+    assert report["limits"]["max_attempts"] == 4
+    assert report["limits"]["max_parallel"] == (2 if partial else 1)
+    for refused in (actor, tampered, other):
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "API004"
+    for http, cli_error, mcp_error in mismatches:
+        assert http.status_code == 409, http.text
+        assert cli_error.code == 1
+        assert child(mcp_error, "result")["isError"] is True
+        assert (
+            http.json()["error"]["code"]
+            == json.loads(cli_error.stdout)["error"]["code"]
+            == child(mcp_error, "result", "structuredContent", "error")["code"]
+            == "API004"
+        )
+    assert saved.reads == reads
+    assert database.units_in_flight() == 0
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fresh", [False, True])
 async def test_matrix_http_cli_mcp(
@@ -922,30 +1040,7 @@ async def test_matrix_http_cli_mcp(
         )
         try:
             response = await client.post(path, json=command, headers=HEADERS)
-            cli = await kora(
-                [
-                    "eval",
-                    "review",
-                    identity,
-                    "--namespace",
-                    "default",
-                    "--action",
-                    "--json",
-                ],
-                {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
-                stdin=canonical_bytes(command),
-            )
-            mcp = await session.request(
-                "tools/call",
-                {
-                    "name": "kora_run_review",
-                    "arguments": {
-                        "namespace": "default",
-                        "run_id": identity,
-                        "command": command,
-                    },
-                },
-            )
+            cli, mcp = await matrix_clients(origin, session, identity, command)
         finally:
             code, stderr = await session.close()
 
