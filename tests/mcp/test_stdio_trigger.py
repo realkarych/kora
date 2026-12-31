@@ -55,8 +55,7 @@ async def test_operating_stdio_refuses_lossy_number_tokens_before_transport() ->
         **target,
         "action": "set",
         "graph_version": "gv_" + "0" * 26,
-        "day": "fri",
-        "time": "09:00",
+        "cron": "0 9 * * FRI",
         "timezone": "UTC",
     }
     tokens = (
@@ -378,6 +377,7 @@ async def test_mcp_trigger(
         "kora_resolve_run",
         "kora_cost",
         "kora_attempt_trace",
+        "kora_prune_worktrees",
         "kora_patches",
         "kora_inputs",
         "kora_result",

@@ -1,4 +1,4 @@
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal, Self, cast
 
 from pydantic import Field, StrictInt, StrictStr
 
@@ -53,6 +53,23 @@ class ClaimExecutionContext(WireRecord):
 
 
 class WorkerClaim(ClaimSystem):
+    resolved_rev: (
+        Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+
+    def with_resolved_rev(self, resolved_rev: str | None) -> Self:
+        return type(self).model_validate(
+            {**self.model_dump(mode="python"), "resolved_rev": resolved_rev}
+        )
+
+    @property
+    def publishes_change(self) -> bool:
+        return any(
+            isinstance(contract := entry.get("contract"), dict)
+            and contract.get("declared_type") == "VcsRef"
+            for entry in self.output_contract
+        )
+
     params: OpaqueObject
     resolved_config: OpaqueObject
     execution_context: ClaimExecutionContext

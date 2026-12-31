@@ -398,12 +398,11 @@ async def test_isolated_prompt_registration_preserves_every_released_identity(
         )
         schedules = [
             await http.put(
-                PATH + "/triggers/weekly",
+                PATH + "/triggers/cron",
                 json={
                     "graph_version": version,
                     "params": {"message": "Synthetic"},
-                    "day": "fri",
-                    "time": "09:00",
+                    "cron": "0 9 * * FRI",
                     "timezone": "Europe/Moscow",
                 },
                 headers=headers(stand.viewer),

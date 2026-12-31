@@ -382,6 +382,7 @@ async def _outputs(
     source: str | None,
     kind: str,
     structured_name: str | None = None,
+    has_change: bool = False,
 ) -> None:
     item = artifact_version.c
     selection = item.node_instance_id == current.node.id
@@ -409,6 +410,9 @@ async def _outputs(
     statement = select(
         func.count(),
         func.count().filter(
+            valid, item.output_name == "change", item.type_name == "VcsRef"
+        ),
+        func.count().filter(
             valid,
             item.output_name == (structured_name or first),
             item.type_name == "StructuredOutput",
@@ -417,7 +421,12 @@ async def _outputs(
             valid, item.output_name == second, item.type_name == receipt
         ),
     ).where(selection)
-    if (await authority.connection.execute(statement)).one() != (2, 1, 1):
+    if (await authority.connection.execute(statement)).one() != (
+        2 + int(has_change),
+        int(has_change),
+        1,
+        1,
+    ):
         raise AgentCompletionRefused()
 
 
@@ -739,6 +748,7 @@ async def record_attempt_completion(
     local_team: bool = False,
     retrying: bool = False,
     structured_name: str | None = None,
+    has_change: bool = False,
     reason: ExecutionFailureReason | None = None,
     diagnosis: ValidationDiagnosis | None = None,
 ) -> None:
@@ -762,7 +772,9 @@ async def record_attempt_completion(
         raise AgentCompletionRefused()
     if await _request_digest(authority, current, cancelled) != request_digest:
         raise AgentCompletionRefused()
-    await _outputs(authority, current, source_binding_digest, kind, structured_name)
+    await _outputs(
+        authority, current, source_binding_digest, kind, structured_name, has_change
+    )
     now = normalise_timestamp(authority.clock())
     body = personal_body
     if body is not None and (
@@ -1113,6 +1125,7 @@ async def finish_agent(
     graph: tuple[GraphVersionPin, ExecutionContractReadLimits] | None = None,
     inputs: BranchInputs | None = None,
     structured_name: str | None = None,
+    has_change: bool = False,
     personal_codex: bool = True,
     local_team: bool = False,
     checked_reviews: bool = False,
@@ -1152,6 +1165,7 @@ async def finish_agent(
             reason=reason,
             diagnosis=diagnosis,
             structured_name=structured_name,
+            has_change=has_change,
             personal_body=body,
             local_team=local_team,
             retrying=retrying,

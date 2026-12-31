@@ -11,6 +11,7 @@ from kora.ir.record import IrRecord
 class ExecutionFailureReason(StrEnum):
     CEL_BOUND_EXCEEDED = "cel_bound_exceeded"
     WORKER_SHUTDOWN = "worker_shutdown"
+    WORKSPACE_UNAVAILABLE = "workspace_unavailable"
     NONZERO_EXIT = "nonzero_exit"
     INVALID_TOPIC = "invalid_topic"
     UNKNOWN_MESSAGE_ID = "unknown_message_id"

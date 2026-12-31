@@ -542,8 +542,7 @@ async def test_weekly_report_runs_the_command_and_returns_only_final_results(
                         namespace="default",
                         graph="weekly_report",
                         graph_version=version,
-                        day="fri",
-                        time="09:00",
+                        cron="0 9 * * FRI",
                         timezone="Europe/Moscow",
                         params=params,
                     )

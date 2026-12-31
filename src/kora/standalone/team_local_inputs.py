@@ -5,7 +5,12 @@ from kora.api.run_result_route import RunResultUnavailable
 from kora.api.worker_agent_http import LocalPreparation
 from kora.engine.agent_records import AgentArtifact
 from kora.engine.report_inputs import SummarySource
-from kora.ir.agent_workspace import HARNESS_FIELDS, RepositoryGrant
+from kora.ir.agent_workspace import (
+    HARNESS_FIELDS,
+    RepositoryGrant,
+    authorize_command,
+    trusted_command,
+)
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.feedback import feedback_config
 from kora.ir.json import JsonShapeError
@@ -21,8 +26,9 @@ from kora.models.first_agent import (
     UnavailableDraft,
     check_personal_grant,
     prepare_personal_request,
+    workspace_change,
 )
-from kora.models.team_http_worker import WorkerCommandResult, WorkerInputs
+from kora.models.team_http_worker import WorkerCommandResult, WorkerInputs, WorkerPatch
 from kora.models.worker_claims import WorkerClaim
 from kora.protocols.common import ProtocolContext
 from kora.protocols.first_agent import FirstAgentMismatch
@@ -40,6 +46,7 @@ class LocalRequest:
     agent: PersonalRequest | None = None
     stdin: bytes | None = None
     builtin: bool = False
+    command: ReportRequest | None = None
 
 
 def local_request(
@@ -61,7 +68,7 @@ def local_request(
         check_personal_grant(claim, installation, "command")
         config = dict(claim.resolved_config)
         builtin = config != feedback_config()
-        if builtin:
+        if builtin and not trusted_command(config):
             builtin_operation(config)
         if (
             layout not in ("command", "feedback")
@@ -81,6 +88,31 @@ def local_request(
             dict(claim.input_bindings) if layout == "command" else None,
             config if layout == "command" else None,
         )
+        if trusted_command(config):
+            try:
+                profile = authorize_command(config, projects, team=True)
+                summaries = decode_strict_json(inputs.data.encode(), 1024**2, 32)
+                if not isinstance(summaries, dict) or not all(
+                    isinstance(value, dict) for value in summaries.values()
+                ):
+                    raise FirstAgentMismatch()
+                _, patch_sha256 = workspace_change(config, summaries)
+                report = ReportRequest(
+                    replace(
+                        source,
+                        resolved_rev=claim.resolved_rev,
+                        patch_sha256=patch_sha256,
+                    ),
+                    {
+                        name: value
+                        for name, value in summaries.items()
+                        if isinstance(value, dict)
+                    },
+                    command=profile,
+                )
+                return LocalRequest(report.sealed(claim, installation), command=report)
+            except ValueError:
+                raise FirstAgentMismatch() from None
         if source.bindings() != claim.input_bindings:
             raise FirstAgentMismatch()
         payload = source.report_request(
@@ -143,6 +175,11 @@ class LocalTeamRecords:
     harness: TeamHarness
     projects: tuple[RepositoryGrant, ...]
 
+    async def save_change(
+        self, ctx: ProtocolContext, claim: WorkerClaim, patch: WorkerPatch
+    ) -> AgentArtifact:
+        return await self.records.storage.save_change(ctx, claim, patch)
+
     def _sealed_report(
         self, claim: WorkerClaim, request: ReportRequest, digest: str | None
     ) -> tuple[bytes, str]:
@@ -176,7 +213,11 @@ class LocalTeamRecords:
             if claim.execution_context.kind == "command":
                 report = await self.records.prepare_report(claim)
                 source = report.source
-                data = report.stdin()
+                data = (
+                    canonical_bytes(dict(report.summaries))
+                    if report.command is not None
+                    else report.stdin()
+                )
                 if len(data) > 1024**2:
                     raise RunResultUnavailable()
                 inputs = WorkerInputs(

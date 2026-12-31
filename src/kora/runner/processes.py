@@ -681,6 +681,7 @@ class GatedProcess:
         raw_stdio: bool = False,
         separate_stdin: bool = False,
         stdout_sink: Callable[[bytes], None] | None = None,
+        stderr_sink: Callable[[bytes], None] | None = None,
         wait_owner: DirectWaitOwner | None = None,
         supervisor: SupervisorDescriptors | None = None,
     ) -> None:
@@ -721,6 +722,7 @@ class GatedProcess:
             raw_stdio,
             separate_stdin,
             stdout_sink,
+            stderr_sink,
             supervisor,
         )
 
@@ -796,6 +798,7 @@ class GatedProcess:
         raw_stdio: bool,
         separate_stdin: bool,
         stdout_sink: Callable[[bytes], None] | None,
+        stderr_sink: Callable[[bytes], None] | None,
         supervisor: SupervisorDescriptors | None,
     ) -> None:
         asyncio.get_running_loop()
@@ -840,7 +843,9 @@ class GatedProcess:
                         self._launch.stdout, child_descriptors, stdout_sink
                     )
                 )
-                errors = self._output_descriptor(self._launch.stderr, child_descriptors)
+                errors = self._output_descriptor(
+                    self._launch.stderr, child_descriptors, stderr_sink
+                )
                 environment = {
                     "KORA_GATE_CONTROL_FD": str(child.fileno()),
                     "KORA_GATE_CWD_FD": str(directory),
@@ -1542,6 +1547,7 @@ def start_gated(
     raw_stdio: bool = False,
     separate_stdin: bool = False,
     stdout_sink: Callable[[bytes], None] | None = None,
+    stderr_sink: Callable[[bytes], None] | None = None,
     wait_owner: DirectWaitOwner | None = None,
     supervisor: SupervisorDescriptors | None = None,
 ) -> GatedProcess:
@@ -1560,7 +1566,9 @@ def start_gated(
         raise ProcessError(ProcessCondition.START_FAILED)
     if raw_stdio and (stdio_limit is not None or launch.stdout is not None):
         raise ProcessError(ProcessCondition.START_FAILED)
-    if stdout_sink is not None and launch.stdout is not ProcessOutput.CAPTURE:
+    if (stdout_sink is not None and launch.stdout is not ProcessOutput.CAPTURE) or (
+        stderr_sink is not None and launch.stderr is not ProcessOutput.CAPTURE
+    ):
         raise ProcessError(ProcessCondition.START_FAILED)
     if native_reap_wait and child_probe is None and child_watch is None:
         child_probe, child_watch = native_direct_child_wait()
@@ -1578,6 +1586,7 @@ def start_gated(
         raw_stdio=raw_stdio,
         separate_stdin=separate_stdin,
         stdout_sink=stdout_sink,
+        stderr_sink=stderr_sink,
         wait_owner=wait_owner,
         supervisor=supervisor,
     )

@@ -254,6 +254,7 @@ async def draft_current(
             item.contract_digest,
         )
     agent = item.producer_kind == "agent"
+    change = item.type_name == "VcsRef" and item.output == "change" and agent
     summary = artifact_version.c
     session = artifact_version.alias("session").c
     validation = summary.validation_result
@@ -263,13 +264,19 @@ async def draft_current(
             summary.id == item.version_id,
             summary.run_id == run_id,
             summary.output_name == item.output,
-            summary.type_name == "StructuredOutput",
+            summary.type_name == ("VcsRef" if change else "StructuredOutput"),
             summary.digest == summary.payload_digest,
             validation["outcome"].as_string() == "valid",
             validation["execution_contract_digest"].as_string() == contract,
             validation["attempt_id"].as_string() == summary.attempt_id,
             validation["worker_id"].as_string() == summary.worker_id,
-            validation["summary_digest" if agent else "report_digest"].as_string()
+            validation[
+                "change_digest"
+                if change
+                else "summary_digest"
+                if agent
+                else "report_digest"
+            ].as_string()
             == summary.digest,
             validation["session_digest" if agent else "result_digest"].as_string()
             == session.digest,

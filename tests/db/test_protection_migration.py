@@ -5,7 +5,6 @@ from alembic import command
 from sqlalchemy import insert, select
 
 from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
-from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.connection import (
     Database,
     DatabaseSettings,
@@ -23,6 +22,7 @@ from kora.db.protection import (
 )
 from kora.db.protection_v1 import PROTECTION_REVISION
 from kora.db.run_list_v1 import RUN_LIST_REVISION
+from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.tables import (
     graph_default,
     graph_protection,
@@ -70,7 +70,7 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
     try:
         with pytest.raises(
             RuntimeError,
-            match="^restore a compatible backup to downgrade attempt patches$",
+            match="^restore a compatible backup to downgrade run revisions$",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
@@ -89,8 +89,8 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         RUN_LIST_REVISION,
-        ATTEMPT_PATCHES_REVISION,
-        7,
+        RUNTIME_FOUNDATIONS_REVISION,
+        8,
     )
     assert repeat.steps == 0
     assert ready
@@ -258,8 +258,8 @@ async def test_evaluation_upgrade_preserves_guard_and_refuses_index_loss(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         PROTECTION_REVISION,
-        ATTEMPT_PATCHES_REVISION,
-        6,
+        RUNTIME_FOUNDATIONS_REVISION,
+        7,
     )
     assert current == expected
     assert ready

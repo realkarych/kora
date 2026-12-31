@@ -36,6 +36,7 @@ __all__ = ["api_capture", "preparer", "client", "signer"]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("catch_up", [False, True])
 @pytest.mark.parametrize("change", ["operator", "account", "profile", "overlap"])
 async def test_scheduled_team_authority_after_token_expiry(
     database: Database,
@@ -45,6 +46,7 @@ async def test_scheduled_team_authority_after_token_expiry(
     directory: TeamDirectory,
     accounts: GraphAccounts,
     change: str,
+    catch_up: bool,
 ) -> None:
     async with database.transaction() as writer:
         namespace_id = await Seeder(writer).namespace()
@@ -100,9 +102,11 @@ async def test_scheduled_team_authority_after_token_expiry(
                 )
             async with database.transaction() as writer:
                 await writer.execute(update(directory.membership).values(viewer=False))
-            configured = await http.put(
-                SET, headers=headers, json={**schedule(version), "params": {}}
-            )
+            settings = schedule(version)
+            settings["params"] = {}
+            if catch_up:
+                settings.update(cron="* * * * *", misfire="fire_once")
+            configured = await http.put(SET, headers=headers, json=settings)
             assert configured.status_code == 200, configured.text
             assert configured.json() == {"items": []}
             denied = await http.get(PATH, headers=headers)
@@ -113,6 +117,7 @@ async def test_scheduled_team_authority_after_token_expiry(
             clock.moment = DUE
             assert token.expires_at < clock.now()
             first = await WeeklyRunner(services, clock).tick()
+            replay = await WeeklyRunner(services, clock).tick()
             clock.moment += timedelta(weeks=1)
             async with database.transaction() as writer:
                 if change == "operator":
@@ -133,11 +138,17 @@ async def test_scheduled_team_authority_after_token_expiry(
                 revisions = (await reader.scalars(select(run_account.c.revision))).all()
 
     assert first
+    assert not replay
     assert second
     assert revisions == [1]
     assert len(rows["run"]) == 1
     assert shown.status_code == 200
     last = shown.json()["items"][0]["last"]
+    if catch_up:
+        assert last["scheduled_at"] == "2026-12-18T06:01:00.000000Z"
+        assert shown.json()["items"][0]["next_fire_at"] == "2026-12-25T06:01:00.000000Z"
+    else:
+        assert last["scheduled_at"] == "2026-12-25T06:00:00.000000Z"
     assert last["run_id"] is None
     if change == "overlap":
         assert (last["outcome"], last["reason"]) == ("skipped", "overlap")

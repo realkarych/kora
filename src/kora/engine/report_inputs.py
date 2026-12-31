@@ -52,6 +52,8 @@ class SummarySource:
     branch_values: tuple[BranchValue, ...] = field(default=(), compare=False)
     branch_pending: frozenset[str] = field(default=frozenset(), compare=False)
     topics: FeedbackTopics | None = None
+    resolved_rev: str | None = None
+    patch_sha256: str | None = None
 
     def resolve(self, summaries: dict[str, JsonObject]) -> JsonObject:
         if self.bound is None:
@@ -118,6 +120,11 @@ class SummarySource:
             "inputs": self.bindings(),
             "params": self.params,
         }
+        if self.config is not None and "timeout_seconds" in self.config:
+            common["rendered"] = {
+                "workspace_revision": self.resolved_rev,
+                "patch_sha256": self.patch_sha256,
+            }
         if self.bound is not None:
             return canonical_bytes(
                 {

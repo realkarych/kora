@@ -12,6 +12,8 @@ from pydantic import ValidationError
 from kora.client.errors import ApiError, ClientError
 from kora.ir import ErrorClass
 from kora.ir.json import JsonObject, JsonShapeError
+from kora.ir.node import ExecutionFailureReason
+from kora.ir.vcs_ref import VcsRef, checked_projection
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import PersonalRequest
 from kora.models.graphs import OpaqueObject
@@ -65,7 +67,13 @@ from kora.standalone.personal_repositories import (
     PersonalRepositories,
     RepositoryConfigurationError,
 )
-from kora.standalone.report_process import ReportInvalid, ReportProcessError, run_report
+from kora.standalone.report_process import (
+    CommandTimeout,
+    ReportInvalid,
+    ReportProcessError,
+    run_report,
+    run_trusted,
+)
 from kora.standalone.team_harness import TeamHarness, supported_team_harness
 from kora.standalone.team_http_worker_loop import (
     HttpWorkerConfigError,
@@ -177,7 +185,7 @@ class LocalWorker:
         authorize: Callable[[], Awaitable[None]],
         deadline: float,
         stop: asyncio.Event,
-    ) -> tuple[PersonalResult, bytes | None]:
+    ) -> tuple[PersonalResult, bytes | None, VcsRef | None]:
         directory = self.agent_dir
         repo = None
         worktree = None
@@ -190,7 +198,12 @@ class LocalWorker:
                 raise PersonalTurnError("agent_unavailable")
             if request.repository is not None:
                 repo, worktree = await self.repositories.prepare(
-                    request.repository, claim.attempt_id, stop=stop, deadline=deadline
+                    request.repository,
+                    claim.attempt_id,
+                    stop=stop,
+                    deadline=deadline,
+                    change=request.change,
+                    patch_sha256=request.patch_sha256,
                 )
             secret = self.diagnostics.register_secret(key)
         except (
@@ -311,9 +324,15 @@ class LocalWorker:
         finally:
             secret.release()
         patch = None
+        change = None
         if repo is not None and worktree is not None:
-            patch = await repo.save_patch(worktree.root, deadline=deadline, stop=stop)
-        return result, patch
+            patch, change = await repo.save_change(
+                worktree.root,
+                deadline=deadline,
+                stop=stop,
+                publish=claim.publishes_change,
+            )
+        return result, patch, change
 
     async def execute_local(
         self,
@@ -337,12 +356,31 @@ class LocalWorker:
         sink.billing = "api_key"
         sink.message = f"{self.harness}-team-turn"
         error: WorkerErrorValue = "artifact_invalid"
+        unavailable = False
         try:
             await asyncio.to_thread(
                 NativeIdentityReader().command_prelaunch,
                 sweep.baseline,
                 self.clock.monotonic_ns() + 5_000_000_000,
             )
+            if request.command is not None and request.command.command is not None:
+                await authorize()
+                data, duration = await run_trusted(
+                    claim,
+                    request.command.command,
+                    request.command.summaries,
+                    self.repositories,
+                    deadline,
+                    stop,
+                    closure,
+                    marker,
+                )
+                return WorkerExecutionOutcome(
+                    command=WorkerCommandResult(
+                        output=data.decode(), duration_ms=duration
+                    ),
+                    closure=closure.evidence,
+                )
             if request.stdin is not None:
                 started = self.clock.monotonic_ns()
                 data = await run_report(
@@ -361,7 +399,7 @@ class LocalWorker:
                     closure=closure.evidence,
                 )
             if request.agent is not None:
-                result, patch = await self._agent(
+                result, patch, change = await self._agent(
                     claim,
                     request.agent,
                     sink,
@@ -382,14 +420,18 @@ class LocalWorker:
                     usage_coverage=result.usage_coverage,
                     closure=closure.evidence,
                     patch=patch,
+                    change=OpaqueObject(checked_projection(change)) if change else None,
                 )
             await asyncio.to_thread(self._unstarted, closure)
-        except TimeoutError:
+        except (TimeoutError, CommandTimeout):
             error = "timeout"
         except ReportInvalid:
             error = "artifact_invalid"
-        except ReportProcessError:
-            error = "command_failed"
+        except ReportProcessError as failure:
+            unavailable = (
+                failure.execution_reason == ExecutionFailureReason.WORKSPACE_UNAVAILABLE
+            )
+            error = "artifact_invalid" if unavailable else "command_failed"
         except PersonalResultError as failure:
             mapping: dict[ErrorClass, WorkerErrorValue] = {
                 ErrorClass.HARNESS_ERROR: "harness_error",
@@ -397,7 +439,10 @@ class LocalWorker:
                 ErrorClass.PROVIDER_LIMITED: "provider_limited",
             }
             error = mapping.get(failure.error_class, "artifact_invalid")
-        except (ValidationError, WorktreeError, UnicodeError):
+        except WorktreeError:
+            unavailable = True
+            error = "artifact_invalid"
+        except (ValidationError, UnicodeError):
             error = "artifact_invalid"
         except (
             ApiError,
@@ -425,6 +470,8 @@ class LocalWorker:
             error = "infrastructure"
         return WorkerExecutionOutcome(
             error_class=error,
+            workspace_unavailable=unavailable
+            and error in ("artifact_invalid", "harness_error"),
             closure=closure.evidence,
             usage=sink.ledger.rows(),
             usage_coverage=sink.ledger.coverage(result_seen=False)
@@ -482,6 +529,8 @@ def open_local_worker(
             environment.get("PATH", os.defpath),
             Path.home(),
             team=True,
+            state=state,
+            commands=environment.get("KORA_TEAM_COMMANDS"),
         )
         if os.getpgrp() != os.getpid():
             os.setpgid(0, 0)

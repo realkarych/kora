@@ -11,7 +11,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.api.routes import RouteName
-from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import (
     Database,
@@ -24,6 +23,7 @@ from kora.db.experiments_v1 import EXPERIMENTS_REVISION
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.tables import attempt, attempt_trace, node_instance, run
 from kora.db.team_authentication import TeamDirectory
 from kora.db.team_authorization_schema import (
@@ -164,8 +164,8 @@ async def test_fresh_schema_enforces_one_bounded_trace_per_attempt(
 
         assert (report.from_revision, report.to_revision, report.steps) == (
             None,
-            ATTEMPT_PATCHES_REVISION,
-            47,
+            RUNTIME_FOUNDATIONS_REVISION,
+            48,
         )
         assert initial == []
         assert saved.attempt_id == first
@@ -219,14 +219,14 @@ async def test_0043_upgrade_preserves_attempts_and_never_invents_evidence(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         EXPERIMENTS_REVISION,
-        ATTEMPT_PATCHES_REVISION,
-        4,
+        RUNTIME_FOUNDATIONS_REVISION,
+        5,
     )
     assert (
         repeated.from_revision
         == repeated.to_revision
         == revision
-        == ATTEMPT_PATCHES_REVISION
+        == RUNTIME_FOUNDATIONS_REVISION
     )
     assert repeated.steps == 0
     assert ready
@@ -340,8 +340,8 @@ async def test_interrupted_0044_rolls_back_before_retry(
 
     assert revision == EXPERIMENTS_REVISION
     assert not exists
-    assert retry.steps == 4
-    assert retry.to_revision == ATTEMPT_PATCHES_REVISION
+    assert retry.steps == 5
+    assert retry.to_revision == RUNTIME_FOUNDATIONS_REVISION
 
 
 async def recorded_turn(pilot: Pilot) -> str:

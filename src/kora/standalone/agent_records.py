@@ -12,6 +12,7 @@ from kora.db.cost_reads import CostReadRefused, required_text
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.retention import RetentionSnapshotError
 from kora.db.retention_reads import read_payload_retentions
+from kora.db.run_revisions import RevisionUnavailable, read_revision
 from kora.engine.agent_records import (
     AgentArtifact,
     AgentPayloadMissing,
@@ -36,7 +37,13 @@ from kora.engine.quote_evidence import QuotePayloadMissing
 from kora.engine.report_inputs import BranchValue, MissingSelection, SummarySource
 from kora.engine.run_input_values import RunInputValueRejected
 from kora.ir.agent_chain import AgentChain
-from kora.ir.agent_workspace import repository_request
+from kora.ir.agent_workspace import (
+    RepositoryGrant,
+    authorize_command,
+    commit_id,
+    repository_request,
+    trusted_command,
+)
 from kora.ir.checked_review import QuoteUnavailable
 from kora.ir.command_result import CommandResultValidationError
 from kora.ir.cost import UsageCoverage, UsageRow
@@ -47,6 +54,7 @@ from kora.ir.personal_dag import personal_extension
 from kora.ir.personal_extensions import Signal, SimulationSpec
 from kora.ir.structured_output import same_descriptor
 from kora.ir.transforms import InvalidTransform
+from kora.ir.vcs_ref import VcsRefValidationError, parse_vcs_ref
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import MAX_CHAIN_INPUT_BYTES, NamedInputs, PersonalDraft
 from kora.models.graphs import OpaqueObject
@@ -74,13 +82,31 @@ from kora.standalone.personal_publication import simulate, simulation_action
 from kora.standalone.report_result import ReportRequest, command_receipt
 
 
+def _summaries(
+    source: SummarySource, results: dict[str, JsonObject]
+) -> dict[str, JsonObject]:
+    workspace = (source.config or {}).get("workspace")
+    change = (
+        isinstance(workspace, dict) and workspace.get("from_ref") == "inputs.change"
+    )
+    values: dict[str, JsonObject] = {}
+    for item in source.inputs:
+        key = item.version_id if item.name == "change" and change else item.node_path
+        if key not in results:
+            raise RunResultUnavailable()
+        values[item.name] = results[key]
+    return values
+
+
 class SelectionUnavailable(RunResultUnavailable):
     def __init__(self, failure: MissingSelection) -> None:
         self.diagnosis = failure.diagnosis
         super().__init__()
 
 
-def _sealed_prompt(original: JsonObject, expected: str) -> bool:
+def _sealed_prompt(
+    original: JsonObject, expected: str, revision: str | None = None
+) -> bool:
     config = original.get("config")
     repository = repository_request(config) if isinstance(config, dict) else None
     return same_descriptor(
@@ -88,7 +114,7 @@ def _sealed_prompt(original: JsonObject, expected: str) -> bool:
         {
             "prompt": expected,
             "system_prompt_append": None,
-            "workspace_revision": repository.rev if repository is not None else None,
+            "workspace_revision": revision if repository is not None else None,
         },
     )
 
@@ -100,6 +126,7 @@ def _sealed_inputs(
     parameter: str | None,
     *,
     legacy_report: bool,
+    revision: str | None = None,
 ) -> bool:
     bindings = original.get("input_bindings")
     if not legacy_report and same_descriptor(bindings, inputs.descriptors):
@@ -119,7 +146,7 @@ def _sealed_inputs(
         expected = (
             prompt + "\n\nInput data (JSON)\n" + canonical_bytes(inputs.params).decode()
         )
-    return _sealed_prompt(original, expected)
+    return _sealed_prompt(original, expected, revision)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +157,7 @@ class AgentRecords:
     identifiers: IdentifierGenerator
     team_namespace: str | None = None
     local_team: bool = False
+    projects: tuple[RepositoryGrant, ...] = ()
 
     @property
     def rules(self) -> AgentRecordRules:
@@ -277,6 +305,19 @@ class AgentRecords:
         ]
         if draft is not None:
             bindings.append(draft.binding())
+        revision = None
+        if (
+            isinstance(config, dict)
+            and (repo := repository_request(config)) is not None
+        ):
+            async with self.database.read_snapshot() as reader:
+                revision = await read_revision(
+                    reader, summary.run_id, repo.repo, repo.rev
+                )
+            if revision is None:
+                if not commit_id(repo.rev):
+                    raise RunResultUnavailable()
+                revision = repo.rev
         chain = saved.successor
         if isinstance(chain, AgentChain):
             expected = chain.producer_config if draft is None else chain.consumer_config
@@ -304,6 +345,7 @@ class AgentRecords:
                 else prompt
                 + "\n\nInput data (JSON)\n"
                 + canonical_bytes(params).decode("utf-8"),
+                revision,
             )
         ):
             raise RunResultUnavailable()
@@ -346,9 +388,7 @@ class AgentRecords:
     def _named(
         self, source: SummarySource, outputs: dict[str, JsonObject]
     ) -> NamedInputs:
-        values = source.resolve(
-            {item.name: outputs[item.node_path] for item in source.inputs}
-        )
+        values = source.resolve(_summaries(source, outputs))
         return NamedInputs(
             source.run_id,
             source.graph_version_id,
@@ -362,6 +402,15 @@ class AgentRecords:
     async def _resolve_extension(
         self, namespace: str, attempt_id: str, request: ReportRequest
     ) -> ReportRequest:
+        config = request.source.config or {}
+        if trusted_command(config):
+            try:
+                profile = authorize_command(
+                    config, self.projects, team=self.team_namespace is not None
+                )
+            except ValueError:
+                raise RunResultUnavailable() from None
+            return replace(request, command=profile)
         spec = request.extension
         if isinstance(spec, Signal):
             async with self.database.read_snapshot() as reader:
@@ -419,16 +468,34 @@ class AgentRecords:
                         prompt,
                         inputs,
                         snapshot.legacy_parameter,
+                        revision=source.resolved_rev,
                         legacy_report=snapshot.legacy_parameter is not None
                         and len(snapshot.sources) > 1,
                     )
                 ):
                     raise RunResultUnavailable()
+                if summary.change is not None:
+                    value = await self._load(namespace, summary.change)
+                    ref = parse_vcs_ref(value)
+                    repo = repository_request(config)
+                    if (
+                        repo is None
+                        or ref.repo != repo.repo
+                        or ref.base_commit != source.resolved_rev
+                        or ref.branch != "kora/change/" + summary.attempt_id
+                    ):
+                        raise RunResultUnavailable()
+                    results[required_text(summary.change.version_id)] = {
+                        **value,
+                        "patch_sha256": summary.change.validation_result[
+                            "patch_sha256"
+                        ],
+                    }
                 usage.extend(saved.usage(evidence))
             else:
                 request = ReportRequest(
                     source,
-                    {item.name: results[item.node_path] for item in source.inputs},
+                    _summaries(source, results),
                 )
                 request = await self._resolve_extension(
                     namespace, summary.attempt_id, request
@@ -440,8 +507,15 @@ class AgentRecords:
                 if saved.rows:
                     raise RunResultUnavailable()
                 duration = evidence.get("duration_ms")
-                if type(duration) is not int or not same_descriptor(
-                    evidence, command_receipt(revision, duration)
+                if (
+                    type(duration) is not int
+                    or (
+                        request.command is not None
+                        and duration != output.get("duration_ms")
+                    )
+                    or not same_descriptor(
+                        evidence, command_receipt(revision, duration)
+                    )
                 ):
                     raise RunResultUnavailable()
             results[name] = output
@@ -557,8 +631,17 @@ class AgentRecords:
                 source, outputs = dag
                 request = ReportRequest(
                     source,
-                    {item.name: outputs[item.node_path] for item in source.inputs},
+                    _summaries(source, outputs),
                 )
+                if source.config and trusted_command(source.config):
+                    if self.local_team:
+                        request = replace(
+                            request,
+                            source=replace(source, resolved_rev=claim.resolved_rev),
+                        )
+                    return await self._resolve_extension(
+                        claim.namespace_id, claim.attempt_id, request
+                    )
                 try:
                     request.document()
                 except InvalidTransform as error:
@@ -859,6 +942,8 @@ def _coverage(records: tuple[SavedAgentRecords, ...], attempt_id: str) -> UsageC
 
 
 _READ_FAILURES = (
+    RevisionUnavailable,
+    VcsRefValidationError,
     RetentionSnapshotError,
     InvalidTransform,
     AgentArtifactError,

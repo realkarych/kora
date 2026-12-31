@@ -31,6 +31,7 @@ from kora.client.transport import (
     ListedArtifacts,
     ListedRunEvents,
     ListedRuns,
+    PrunedWorktrees,
     ResolvedRun,
     ReviewResult,
     RunCancellationPreview,
@@ -80,6 +81,7 @@ from kora.models.team_admin import (
     AdminTokensCommand,
 )
 from kora.models.webhooks import WebhookCommand
+from kora.models.worktrees import PruneRequest
 from kora.observability import ProcessDiagnostics
 from kora.protocols.identity import Sha256
 from kora.protocols.inbox import (
@@ -106,6 +108,7 @@ RESOLVE_TOOL = "kora_resolve_run"
 CANCEL_TOOL = "kora_cancel"
 COST_TOOL = "kora_cost"
 TRACE_TOOL = "kora_attempt_trace"
+PRUNE_TOOL = "kora_prune_worktrees"
 PATCHES_TOOL = "kora_patches"
 INPUTS_TOOL = "kora_inputs"
 RESULT_TOOL = "kora_result"
@@ -395,6 +398,15 @@ class OperatingTools:
                     input_schema=TraceArguments.model_json_schema(),
                 ),
                 types.Tool(
+                    name=PRUNE_TOOL,
+                    description=(
+                        "Remove Kora worktrees, branches and patches "
+                        "of terminal Personal runs. Set dry_run to preview "
+                        "the count. Requires platform authorization."
+                    ),
+                    input_schema=PruneRequest.model_json_schema(),
+                ),
+                types.Tool(
                     name=PATCHES_TOOL,
                     description=(
                         "List Team Git patch metadata with namespace and run_id. "
@@ -534,9 +546,11 @@ class OperatingTools:
                 types.Tool(
                     name=SCHEDULE_TOOL,
                     description=(
-                        "Manage one weekly schedule. Set needs graph_version, day "
-                        "(mon to sun), time (HH:MM), timezone (IANA) and optional "
-                        "params. Show, pause and resume use namespace and graph. "
+                        "Manage one cron schedule. Set needs graph_version, cron "
+                        "(five fields or macro) and timezone (IANA). Optional inputs "
+                        "include params, misfire (skip or fire_once) and "
+                        "misfire_grace_seconds (60 to 86400, default 300 for skip). "
+                        "Show, pause and resume use namespace and graph. "
                         "New schedules start active. Updating a paused schedule "
                         "with set preserves paused=true until you call resume."
                     ),
@@ -625,6 +639,7 @@ class OperatingTools:
         handler = {
             RUNS_TOOL: self._runs,
             TRACE_TOOL: self._trace,
+            PRUNE_TOOL: self._prune,
             PATCHES_TOOL: self._patches,
             LAUNCHABLE_TOOL: self._launchable_graphs,
             TRIGGER_TOOL: self._trigger,
@@ -682,7 +697,7 @@ class OperatingTools:
         try:
             command = ScheduleCommand.model_validate(arguments)
         except ValidationError:
-            return usage_error("Invalid weekly schedule arguments.")
+            return usage_error("Invalid cron schedule arguments.")
         return await self.invoke(SCHEDULE_TOOL, self.client.schedule(command))
 
     async def _webhook(self, arguments: dict[str, object]) -> types.CallToolResult:
@@ -927,6 +942,18 @@ class OperatingTools:
                 cancel.namespace,
                 cancel.run_id,
                 CancelRunRequest(revision=cancel.revision, reason=cancel.reason),
+            ),
+        )
+
+    async def _prune(self, arguments: dict[str, object]) -> types.CallToolResult:
+        try:
+            options = PruneRequest.model_validate(arguments)
+        except ValidationError:
+            return usage_error("The worktree pruning arguments are invalid.")
+        return await self.invoke(
+            PRUNE_TOOL,
+            self.client.prune_worktrees(
+                older_than_seconds=options.older_than_seconds, dry_run=options.dry_run
             ),
         )
 
@@ -1201,6 +1228,7 @@ class OperatingTools:
             | SavedArtifactDetail
             | SavedAttemptTrace
             | SavedRunPatches
+            | PrunedWorktrees
             | ListedArtifactLineage
             | TriggeredRun
             | CancelledRun

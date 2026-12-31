@@ -111,7 +111,8 @@ class AdmissionProcessor:
         inputs = [entry for entry in node.inputs if entry.producer != "$params"]
         if self.installation.supports_dag:
             if node.kind not in ("agent", "command") or any(
-                item.type_name != "StructuredOutput" or item.output is None
+                item.type_name not in ("StructuredOutput", "VcsRef")
+                or item.output is None
                 for item in inputs
             ):
                 raise ClaimWireRejected()

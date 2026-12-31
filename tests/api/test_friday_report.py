@@ -199,8 +199,7 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
             {
                 **inputs,
                 "action": "set",
-                "day": "fri",
-                "time": "09:00",
+                "cron": "0 9 * * FRI",
                 "timezone": "Europe/Moscow",
             },
             error="API005",
@@ -214,10 +213,8 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
                 "weekly_report",
                 "--graph-version",
                 version,
-                "--day",
-                "fri",
-                "--time",
-                "09:00",
+                "--cron",
+                "0 9 * * FRI",
                 "--timezone",
                 "Europe/Moscow",
                 "--param",
@@ -234,9 +231,8 @@ async def test_personal_cli_schedules_the_verified_friday_report_for_mcp(
         assert schedule.graph_version == version
         assert schedule.last is None
         assert not schedule.paused
-        assert (schedule.day, schedule.time, schedule.timezone) == (
-            "fri",
-            "09:00",
+        assert (schedule.cron, schedule.timezone) == (
+            "0 9 * * FRI",
             "Europe/Moscow",
         )
         await tool(mcp, "kora_schedule", {**TARGET, "action": "pause"}, error="API005")

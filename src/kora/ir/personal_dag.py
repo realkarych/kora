@@ -7,7 +7,12 @@ from typing import Literal
 from pydantic import MISSING
 
 from kora.ir.agent_chain import literal_agent_config, literal_parameter
-from kora.ir.agent_workspace import PERSONAL_HARNESSES
+from kora.ir.agent_workspace import (
+    PERSONAL_HARNESSES,
+    command_argv,
+    project_name,
+    trusted_command,
+)
 from kora.ir.config import Retry
 from kora.ir.declarations import InputRef
 from kora.ir.feedback import (
@@ -178,7 +183,10 @@ def general_graph(graph: Graph) -> bool:
     ):
         return True
     commands = [node for node in nodes if isinstance(node, CommandNode)]
-    if any(node.config.cmd[0] == BUILTIN for node in commands):
+    if any(
+        node.config.cmd[0] == BUILTIN or node.config.timeout_seconds is not MISSING
+        for node in commands
+    ):
         return True
     if any(
         not isinstance(node, AgentNode | BranchNode | CommandNode) for node in nodes
@@ -200,6 +208,7 @@ def general_graph(graph: Graph) -> bool:
         and legacy_parameter(graph) is None
         and (
             node.trigger_rule is not MISSING
+            or any(entry.type == "VcsRef" for entry in node.outputs.values())
             or "summary" not in node.outputs
             or (
                 node.inputs is not MISSING
@@ -563,6 +572,28 @@ def _validate_node(
                 ("trigger_rule",),
                 JOIN_HINT,
             )
+        if ref.type == "VcsRef":
+            producer = (
+                graph.nodes.get(ref.from_) if isinstance(ref.from_, str) else None
+            )
+            if (
+                not isinstance(producer, AgentNode)
+                or port != "change"
+                or ref.output != "change"
+                or "change" not in producer.outputs
+                or producer.outputs["change"].type != "VcsRef"
+                or ref.optional is True
+                or ref.path is not MISSING
+                or not isinstance(node, (AgentNode, CommandNode))
+                or node.config.workspace.from_ref != "inputs.change"
+                or (producer.config.workspace.repo, producer.config.workspace.rev)
+                != (node.config.workspace.repo, node.config.workspace.rev)
+            ):
+                raise InvalidTransform(
+                    "Bind the required change from the same repository and revision."
+                )
+            schemas[port] = {"type": "object"}
+            continue
         try:
             schemas[port] = input_schema(graph, ref, params)
         except InvalidInputField as error:
@@ -570,6 +601,12 @@ def _validate_node(
             return DagIssue(name, str(error), ("inputs", port, error.field), hint)
         except InvalidTransform as error:
             return DagIssue(name, str(error), ("inputs", port), INPUT_HINT)
+    if (
+        isinstance(node, (AgentNode, CommandNode))
+        and node.config.workspace.from_ref is not MISSING
+        and ("change" not in node.inputs or node.inputs["change"].type != "VcsRef")
+    ):
+        raise InvalidTransform("Bind the workspace to a declared change.")
     if isinstance(node, AgentNode):
         if not literal_agent_config(node, named=True):
             raise InvalidTransform(
@@ -611,10 +648,28 @@ def _validate_node(
             raise InvalidTransform(
                 "Declare one structured output with an object schema within 64 KiB."
             )
+        raw = node.config.model_dump(mode="json", by_alias=True)
+        if trusted_command(raw):
+            if raw.keys() - {"cmd", "workspace", "timeout_seconds", "output_file"} or (
+                node.config.output_file is not MISSING
+                and not project_name(node.config.output_file)
+            ):
+                raise InvalidTransform(
+                    "Use a registered workspace and a simple output filename."
+                )
+            if node.config.cmd[0] == "kora-profile":
+                if len(node.config.cmd) != 2 or not project_name(node.config.cmd[1]):
+                    raise InvalidTransform("Use one named command profile.")
+            else:
+                try:
+                    command_argv(raw["cmd"])
+                except ValueError:
+                    raise InvalidTransform(
+                        "Use static arguments and a direct executable."
+                    ) from None
+            return None
         try:
-            op, ports, spec = builtin_operation(
-                node.config.model_dump(mode="json", by_alias=True)
-            )
+            op, ports, spec = builtin_operation(raw)
             if op in EXTENSIONS and (
                 isinstance(graph, Subgraph)
                 or node.retry is not MISSING

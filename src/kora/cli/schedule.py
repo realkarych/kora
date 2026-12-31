@@ -35,14 +35,17 @@ FINISHED = CATALOG.register(
 
 def summary(result: ScheduleResult, action: str) -> str:
     if not result.response.items:
-        return "No weekly schedule." if action == "show" else "Weekly schedule updated."
+        return "No cron schedule." if action == "show" else "Cron schedule updated."
     item = result.response.items[0]
     next_fire = (
         "paused"
         if item.next_fire_at is None
         else f"next {item.next_fire_at.isoformat()}"
     )
-    text = f"{item.graph_version} {item.day} {item.time} {item.timezone}, {next_fire}"
+    policy = item.misfire
+    if policy == "skip":
+        policy = f"skip after {item.misfire_grace_seconds}s or the next occurrence"
+    text = f"{item.graph_version} {item.cron} {item.timezone}, {policy}, {next_fire}"
     if item.last is not None:
         last = item.last
         text += (
@@ -77,11 +80,17 @@ def schedule_command(
         if action == "set":
             missing = [
                 "--" + name.replace("_", "-")
-                for name, value in fields.items()
-                if value is None
+                for name in ("graph_version", "cron", "timezone")
+                if fields[name] is None
             ]
             if missing:
                 invalid_argument(f"schedule set requires {', '.join(missing)}", as_json)
+        options: dict[str, str | int] = {
+            k: v for k, v in fields.items() if v is not None
+        }
+        grace = fields["misfire_grace_seconds"]
+        if grace and grace.isascii() and grace.isdecimal() and len(grace) <= 5:
+            options["misfire_grace_seconds"] = int(grace)
         try:
             command = ScheduleCommand.model_validate(
                 {
@@ -90,7 +99,7 @@ def schedule_command(
                     else environment.get(NAMESPACE_VARIABLE, "default"),
                     "graph": graph,
                     "action": action,
-                    **{k: v for k, v in fields.items() if v is not None},
+                    **options,
                     **({"params": trigger_parameters(params)} if params else {}),
                 }
             )
@@ -105,12 +114,13 @@ def schedule_command(
             if "timezone" in invalid:
                 _invalid_timezone(as_json)
             for name, expected in (
-                ("day", "mon through sun"),
-                ("time", "24-hour HH:MM"),
+                ("cron", "valid five-field cron expression or macro"),
+                ("misfire", "skip or fire_once"),
+                ("misfire_grace_seconds", "60 to 86400 seconds"),
                 ("graph_version", "gv_... version ID"),
             ):
                 if name in invalid:
-                    flag = name.replace("_", "-")
+                    flag = name.removesuffix("_seconds").replace("_", "-")
                     invalid_argument(
                         f"invalid --{flag} (expected {expected})",
                         as_json,

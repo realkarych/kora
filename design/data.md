@@ -199,6 +199,12 @@ For a finished run with a server copy, listing the patch and reading each page r
 
 The `ix_attempt_patch_due` index orders checks within a namespace by `next_check_at`, then `attempt_id`. Each pass takes up to 16 due records and checks the run's frozen retention policy before deleting bytes. Unfinished runs and unreadable policies get another check after 30 seconds. For finished runs, the earlier transcript or artifact deadline applies. Two indefinite periods require no further checks.
 
+#### Run repository revisions
+
+Revision [`runtime_foundations_0048`](../src/kora/db/migrations/versions/0048_runtime_foundations.py) adds the empty [`run_repository_revision` table](../src/kora/db/run_revisions.py) on SQLite and PostgreSQL under the ordinary and exclusive migration leases. It checks all catalogs through `attempt_patch` before creating the table and verifies the new catalog before advancing the revision. Restore a compatible backup to downgrade.
+
+Each row binds `(run_id, repo_name)` to the exact resolved full Git commit SHA (40 or 64 lowercase hex characters), requested ref (`requested_ref`), optional upstream mirror source (`source_ref`), and resolution timestamp (`resolved_at`). Resolution happens once per `(run_id, repo_name)` — at run start in Personal and at first attempt seal in Team — and stays pinned across retries, dependent steps, verification commands and publication even if the underlying branch moves later.
+
 #### Personal SQLite backups and upgrades
 
 On a personal Mac, [install the new release](../scripts/install_personal.sh) in a fresh application directory. Stop the service and back up the database and artifact store together. Protect the backup like the original private state. Upgrade in place with the original state directory, ownership and permissions intact.

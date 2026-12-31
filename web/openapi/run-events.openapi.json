@@ -384,6 +384,7 @@
         "enum": [
           "cel_bound_exceeded",
           "worker_shutdown",
+          "workspace_unavailable",
           "nonzero_exit",
           "invalid_topic",
           "unknown_message_id",
@@ -570,7 +571,7 @@
           },
           "field_path": {
             "maxLength": 256,
-            "pattern": "^(?:params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*|cursor|limit|follow|timezone|graph|target|status|since|until)$",
+            "pattern": "^(?:params(?:\\.[A-Za-z_][A-Za-z0-9_]{0,63}|\\[[0-9]{1,6}\\])*|cron|misfire|misfire_grace_seconds|cursor|limit|follow|timezone|graph|target|status|since|until)$",
             "title": "Field Path",
             "type": "string"
           },
@@ -619,6 +620,7 @@
           "invalid_timestamp",
           "invalid_interval",
           "unsupported_option",
+          "invalid_cron",
           "invalid_timezone"
         ],
         "title": "ParameterRule",

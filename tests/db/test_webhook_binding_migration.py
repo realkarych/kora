@@ -6,12 +6,12 @@ from alembic import command
 from sqlalchemy import insert, select
 from sqlalchemy.exc import IntegrityError
 
-from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.connection import Database, DatabaseSettings, SqliteOrdinaryUpgradeRefused
 from kora.db.cron import DueCron, DueCronSweep, occurrence_key
 from kora.db.graph_default_v1 import GRAPH_DEFAULT_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
+from kora.db.run_revisions import RUNTIME_FOUNDATIONS_REVISION
 from kora.db.tables import graph_default, trigger_binding
 from tests.db.seed import START, Seeder
 from tests.db.test_ordinary_sqlite_upgrade import prepare_revision
@@ -92,8 +92,8 @@ async def test_weekly_binding_retains_its_version_and_cursor(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         GRAPH_DEFAULT_REVISION,
-        ATTEMPT_PATCHES_REVISION,
-        10,
+        RUNTIME_FOUNDATIONS_REVISION,
+        11,
     )
     assert repeat.steps == 0
     assert ready

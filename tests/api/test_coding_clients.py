@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -110,10 +111,16 @@ async def test_cli_and_mcp_deploy_and_start_an_agent_in_a_registered_repository(
             saved = RunResult.model_validate(
                 await saved_result(operator, report.run_id)
             )
+            preview = await kora(["worktrees", "prune", "--dry-run", "--json"], env)
+            await tool(
+                operator, "kora_prune_worktrees", {"dry_run": True}, error="API005"
+            )
     finally:
         await database.close_sqlite_serving()
 
     assert all(claim.resolved_config["harness"] == harness for claim in claims)
+    assert preview.code == 0, preview.stderr
+    assert json.loads(preview.stdout) == {"worktrees": 3, "dry_run": True}
     assert len(turns) == len(edited) == 3
     assert len({item.root for item in edited}) == 3
     assert via_mcp.output == via_cli.output == report.output

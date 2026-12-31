@@ -63,6 +63,11 @@ class AgentStep(StructuredStep):
     """An agent that produces a validated JSON answer."""
 
     @property
+    def change(self) -> Change:
+        """Use the explicitly declared change as an isolated workspace."""
+        static_only()
+
+    @property
     def summary(self) -> Port:
         """Read the default agent answer validated against output_schema."""
         static_only()
@@ -114,6 +119,10 @@ class ReportStep(CommandStep):
     def report(self) -> Port:
         """Read the structured report written by the command."""
         static_only()
+
+
+class ChangeCommandStep(GateStep, ReportStep):
+    """A change check usable as a gate or a trusted verification report."""
 
 
 class SelectorStep(CommandStep):

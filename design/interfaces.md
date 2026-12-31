@@ -24,7 +24,7 @@ For team HTTP deployments, `KORA_TEAM_WORKER_HARNESS` selects `codex` (default),
 
 Set `KORA_REPOSITORIES` before starting a personal service. The fallback is `KORA_PERSONAL_CODING`. Supply one trusted checkout path or up to 32 paths separated by commas or colons. Each canonical directory name becomes a unique project name. Startup pins its current Git HEAD commit and disables native MCP. Kora places worktrees under `$KORA_STATE_DIR/worktrees/<project>`. The graph must still name that project and commit. Restart after advancing HEAD to register a new revision.
 
-For explicit aliases, revisions or MCP permission, supply a strict JSON object mapping each project name to `path` (absolute canonical Git root), `rev` (full commit ID) and optional `mcp` (boolean, default false). Both Personal forms store worktrees and patches under the state directory by default (the working directory for manual service startup). Set `KORA_WORKTREES_DIR` to override the root with a trusted absolute path. Team retains `~/src/worktrees/<checkout-name>`. Both forms have a 64 KiB limit. The worktree parent must be outside the checkout and pass directory checks at registration and before use. See the [walkthrough](../docs/src/content/docs/coding.md). Team registration always requires JSON.
+For explicit aliases, revisions, live refs, command profiles or MCP permission, supply a strict JSON object mapping each project name to `path` (absolute canonical Git root), `rev` (full commit ID) and/or `refs` (explicit allowlisted branch/ref names such as `HEAD`, `master` or `origin/HEAD`), optional `upstream` (`true` for `origin` or `{"remote": "..."}` via a Kora-managed bare mirror under `$KORA_STATE_DIR/mirrors/`), optional `commands` (named `{argv, max_timeout_seconds}` profiles, or `true` in Personal for static literal `cmd`), and optional `mcp` (boolean, default false). Personal path registration also permits `HEAD`. Each run resolves and pins one full commit SHA per repository in `run_repository_revision` (at run promotion in Personal and at first worker seal in Team) so retries, downstream `VcsRef` handoffs and checks stay on that exact commit. Both Personal forms store worktrees and patches under the state directory by default (the working directory for manual service startup). Set `KORA_WORKTREES_DIR` to override the root with a trusted absolute path, and use `POST /api/v1/worktrees/prune` (`kora worktrees prune` / `kora_prune_worktrees`) or optional `KORA_WORKTREE_TTL_SECONDS` to clean finished Kora-owned worktrees safely. Team retains `~/src/worktrees/<checkout-name>`. Both forms have a 64 KiB limit. The worktree parent must be outside the checkout and pass directory checks at registration and before use. See the [walkthrough](../docs/src/content/docs/coding.md). Team registration always requires JSON.
 
 Apply the [project name rules](graph.md#work-on-a-trusted-project) to the directory name for path registration or the key for JSON registration. To register a directory with spaces, use a JSON alias and reference it in `repo`. The patch directory still uses the checkout name. Two JSON aliases may point at the same checkout with different full commits. Each alias has its own revision and MCP grant. A request must satisfy all three fields of one grant. Personal startup distinguishes an invalid project name, a bad checkout path and an unsafe worktree root in its hints without printing supplied values. These failures retain `API003` and exit status 78.
 
@@ -356,25 +356,27 @@ Use the exact active version from `kora launchable-graphs weekly_report`. The fo
 
 ```sh
 kora schedule set weekly_report --graph-version gv_ID \
-  --day fri --time 09:00 --timezone Europe/Moscow \
+  --cron "0 9 * * FRI" --timezone Europe/Moscow \
   --param 'messages=[{"id":"M1","customer_id":"C1","text":"Late delivery"}]'
 kora schedule show weekly_report --json
 kora schedule pause weekly_report
 kora schedule resume weekly_report
 ```
 
-Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_schedule` takes `namespace`, `graph` and `action`. For `set`, pass `graph_version`, `day` (`mon` through `sun`), `time` (24-hour `HH:MM`), `timezone` (IANA name) and optional `params` (defaults to `{}`). All four operations require a user bearer credential. See [schedule permissions](trust.md#schedule-permissions).
+Each command accepts `--namespace` and `--json`. The operating MCP tool `kora_schedule` takes `namespace`, `graph` and `action`. For `set`, pass `graph_version`, `cron` and `timezone` (IANA name). Optional fields are `params` (defaults to `{}`), `misfire` (`skip` by default or `fire_once`) and `misfire_grace_seconds` (60–86400, default 300). The CLI exposes the policy as `--misfire` and `--misfire-grace`. All four operations require a user bearer credential. See [schedule permissions](trust.md#schedule-permissions).
 
-If `kora schedule set` lacks required options, it exits with status 2 and lists the missing flags on stderr or in the JSON error on stdout with `--json`. With all four options present, `--json` reports an invalid value as `API003` on stdout without echoing the value.
+The cron fields are minute, hour, day of month, month and weekday. They accept integers, wildcards, lists, ranges and steps on wildcards or ranges. Month and weekday names use case-insensitive three-letter English abbreviations. Sunday is 0 or 7. When both day fields are restricted, either match suffices. The macros `@hourly`, `@daily`, `@weekly` (Sunday), `@monthly`, `@yearly` and `@annually` select local period boundaries. Invalid expressions and impossible dates return `API003` with rule `invalid_cron`. See [occurrence handling](execution.md#weekly-occurrences) for clock changes and downtime.
+
+If `kora schedule set` lacks required options, it exits with status 2 and lists the missing flags on stderr or in the JSON error on stdout with `--json`. With all three required options present, `--json` reports an invalid value as `API003` on stdout without echoing the value.
 
 | Action | HTTP under `/api/v1/namespaces/{ns}/graphs/{graph}` | Effect |
 | --- | --- | --- |
-| `set` | `PUT /triggers/weekly` | Send the five settings including `params` as JSON. Validate the release and inputs before saving. New schedules start active. Updating a paused schedule saves the new settings and keeps `paused=true` until explicit `resume`. Repeating the same settings with the same credential preserves the cursor and pause state. |
-| `show` | `GET /triggers` | Return an empty `items` array if no weekly schedule exists. |
-| `pause` | `POST /triggers/weekly/pause` | Stop future starts. Previously accepted runs continue. |
-| `resume` | `POST /triggers/weekly/resume` | Resume with the next future occurrence and the original initiating identity. |
+| `set` | `PUT /triggers/cron` | Send the settings including `params` as JSON. Validate the release and inputs before saving. New schedules start active. Updating a paused schedule saves the new settings and keeps `paused=true` until explicit `resume`. Repeating the same settings with the same credential preserves the cursor and pause state. |
+| `show` | `GET /triggers` | Return an empty `items` array if no schedule exists. |
+| `pause` | `POST /triggers/cron/pause` | Stop future starts. Previously accepted runs continue. |
+| `resume` | `POST /triggers/cron/resume` | Resume with the next future occurrence and the original initiating identity. |
 
-Successful responses contain `items` with at most one `weekly` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned.
+Successful responses contain `items` with at most one `cron` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned.
 
 The CLI and MCP check any returned settings against `set` and verify the pause state after `pause` or `resume`. The next occurrence must agree with the pause state. A contradiction yields `CLT003` with an unknown outcome. Check the saved schedule with Viewer access before retrying.
 

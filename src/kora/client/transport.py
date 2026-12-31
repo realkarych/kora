@@ -201,6 +201,7 @@ from kora.models.worker_claims import (
 from kora.models.worker_history import WorkerHistoryQuery
 from kora.models.worker_usage import AcceptedUsageReport, AcceptedUsageRow, UsageReport
 from kora.models.workers import RegisteredWorker, WorkerName, WorkerRegistration
+from kora.models.worktrees import PRUNE_PATH, PruneRequest, PruneResponse
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 from kora.protocols.history import (
     MAX_ENVELOPE_BYTES,
@@ -235,11 +236,9 @@ GRAPH_VERSIONS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/versions"
 DEPLOY_RESPONSE_BYTES: int = 2 * 1024 * 1024
 TRIGGERS_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers"
 WEBHOOK_PATH: str = TRIGGERS_PATH + "/webhooks/{trigger_name}"
-WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly"
-PAUSE_WEEKLY_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/pause"
-RESUME_WEEKLY_PATH: str = (
-    "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/weekly/resume"
-)
+CRON_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/cron"
+PAUSE_CRON_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/cron/pause"
+RESUME_CRON_PATH: str = "/api/v1/namespaces/{ns}/graphs/{graph}/triggers/cron/resume"
 LAUNCHABLE_GRAPHS_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs"
 LAUNCHABLE_GRAPH_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}"
 GRAPH_TOPOLOGY_PATH: str = "/api/v1/namespaces/{ns}/launchable-graphs/{graph}/topology"
@@ -373,7 +372,7 @@ class TriggeredRun:
 
 @dataclass(frozen=True, slots=True)
 class ScheduleResult:
-    """Weekly schedule with its next fire time and last outcome, if visible."""
+    """Cron schedule with its next fire time and last outcome, if visible."""
 
     response: ScheduleResponse
     document: JsonObject
@@ -556,6 +555,12 @@ class SavedAttemptTrace:
     """One trace view. Narrow `response` by its `view` before reading fields."""
 
     response: AttemptTraceResponse
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PrunedWorktrees:
+    response: PruneResponse
     document: JsonObject
 
 
@@ -1586,11 +1591,11 @@ class KoraClient:
         )
 
     async def schedule(self, command: ScheduleCommand) -> ScheduleResult:
-        """Show, set, pause or resume the graph's weekly schedule.
+        """Show, set, pause or resume the graph's cron schedule.
 
-        For `set`, supply a version ID, weekday, local HH:MM time, IANA zone
-        and optional fixed parameters. Updating a paused schedule keeps it
-        paused. Later deployments leave the pinned version unchanged.
+        For `set`, supply a version ID, cron expression, IANA zone,
+        optional misfire settings and fixed parameters. Updating a paused
+        schedule keeps it paused. Later deployments leave the pinned version unchanged.
         """
         if not all(
             NAMESPACE.fullmatch(name) for name in (command.namespace, command.graph)
@@ -1611,8 +1616,9 @@ class KoraClient:
                     raise ValueError("The schedule state contradicts the action.")
                 if command.action == "set" and (
                     item.graph_version != command.graph_version
-                    or item.day != command.day
-                    or item.time != command.time
+                    or item.cron != command.cron
+                    or item.misfire != command.misfire
+                    or item.misfire_grace_seconds != command.misfire_grace_seconds
                     or item.timezone != command.timezone
                 ):
                     raise ValueError(
@@ -1631,15 +1637,15 @@ class KoraClient:
         if command.action == "set":
             return await self._request_json(
                 "PUT",
-                WEEKLY_PATH.format(ns=ns, graph=graph),
+                CRON_PATH.format(ns=ns, graph=graph),
                 decode,
                 response_limit=COMPACT_RESPONSE_BYTES,
                 body=command.body().model_dump(mode="json"),
             )
         if command.action == "pause":
-            path = PAUSE_WEEKLY_PATH
+            path = PAUSE_CRON_PATH
         elif command.action == "resume":
-            path = RESUME_WEEKLY_PATH
+            path = RESUME_CRON_PATH
         else:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         return await self._request_json(
@@ -1994,6 +2000,23 @@ class KoraClient:
             decode,
             response_limit=PAGE_BYTES,
             query=tuple((name, str(item)) for name, item in values if item is not None),
+        )
+
+    async def prune_worktrees(
+        self, *, older_than_seconds: int = 0, dry_run: bool = False
+    ) -> PrunedWorktrees:
+        """Preview or remove private worktrees of finished Personal runs."""
+        request = PruneRequest(older_than_seconds=older_than_seconds, dry_run=dry_run)
+
+        def decode(value: JsonObject) -> PrunedWorktrees:
+            return PrunedWorktrees(PruneResponse.model_validate(value), value)
+
+        return await self._request_json(
+            "POST",
+            PRUNE_PATH,
+            decode,
+            response_limit=1024,
+            body=request.model_dump(mode="json"),
         )
 
     async def list_run_patches(

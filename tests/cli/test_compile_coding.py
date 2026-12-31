@@ -145,6 +145,45 @@ def test_plain_repository_requires_a_grant_even_without_attachments(
     ) == {"repo": "frontend", "rev": REVISION}
 
 
+@pytest.mark.parametrize("other", ["main", "HEAD"])
+def test_live_ref_grants_require_one_ref_per_repo(tmp_path: Path, other: str) -> None:
+    source = tmp_path / "graph.py"
+    source.write_text(
+        graph_source("codex", {"repo": "frontend", "rev": "main"})
+        + f"""
+    review = node.agent(
+        "review", harness=Harness.CODEX, prompt="Review the patch",
+        inputs=[Input("draft", change.summary)],
+        repo="frontend", rev={other!r}, output_schema=Status,
+    )
+"""
+    )
+    project = RepositoryGrant("frontend", REVISION, False, ("main", "HEAD"))
+    selection = DeploymentSelection(
+        "codex", UNENFORCED, personal=True, repository_grants=(project,)
+    )
+    exact = DeploymentSelection(
+        "codex",
+        UNENFORCED,
+        personal=True,
+        repository_grants=(RepositoryGrant("frontend", REVISION, False),),
+    )
+    compiled = compile_graph(source)
+    assert isinstance(compiled, CompiledGraph), compiled
+    document = GraphDocument.model_validate(compiled.document)
+
+    checked = check_deployment_document(document, selection, DEFAULT_POLICY)
+    refused = check_deployment_document(document, exact, DEFAULT_POLICY)
+
+    assert not refused.deployable
+    assert checked.deployable == (other == "main")
+    if other != "main":
+        assert any(
+            "one revision per repository" in error.message
+            for error in checked.diagnostics.errors
+        )
+
+
 def test_empty_options_keep_the_scratch_workspace(tmp_path: Path) -> None:
     source = tmp_path / "graph.py"
     source.write_text(graph_source("pi", {"images": [], "skills": [], "mcp": False}))
@@ -162,7 +201,7 @@ def test_empty_options_keep_the_scratch_workspace(tmp_path: Path) -> None:
     [
         {"repo": "local"},
         {"repo": "/private"},
-        {"rev": "main"},
+        {"rev": "main..other"},
         {"rev": "3a295ac"},
         {"images": ["../screenshot.png"]},
         {"images": ["file:///tmp/test.png"]},

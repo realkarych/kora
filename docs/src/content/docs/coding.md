@@ -187,6 +187,21 @@ A successful step saves a private patch up to 8 MiB, including new non-ignored f
 
 In Personal, stop the service when finished. This preserves run history. Remove reviewed worktrees with `git worktree remove "$worktree"` after saving your edits. Git refuses to remove a dirty worktree by default.
 
+## Follow live Git refs, hand off changes and run trusted checks
+
+To follow an allowlisted branch or `HEAD` without restarting Kora or republishing the graph, add `"refs"` (and optional `"upstream": true` for a Kora-managed bare mirror under `$KORA_STATE_DIR/mirrors/`) to the repository JSON entry. Simple path registration (`KORA_REPOSITORIES="$PWD"`) also allows `rev="HEAD"`. Kora resolves the ref once per run and pins that exact full commit SHA across retries, downstream steps and verification. If the ref or upstream source is unavailable, the run fails visibly without falling back to a stale checkout.
+
+To pass an agent's verified edit to downstream agents or checks, declare `outputs=[StructuredOutput("summary"), VcsRef("change")]` on the coding `node.agent(...)`. Downstream nodes select `workspace=step.change` and `inputs=[Input("change", step.change)]` so each step receives its own isolated worktree at that verified change. Empty patches are recorded explicitly.
+
+To run an operator-authorized test command on a checkout or change with a bounded timeout up to 1,800 seconds and automatic lease renewal, register named command profiles via `KORA_COMMANDS` (or `KORA_TEAM_COMMANDS` on Team) or `"commands"` in the repository JSON (Personal also permits static literal `cmd=[...]` when `"commands": true` is set on the project).
+
+To clean up finished Kora worktrees, branches and patches safely without touching active runs, open waits or user worktrees, run:
+
+```sh
+kora worktrees prune --dry-run --json
+kora worktrees prune --json
+```
+
 ```sh
 kora down
 unset KORA_REPOSITORIES KORA_STATE_DIR

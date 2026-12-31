@@ -8,6 +8,8 @@ from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from kora.api.action_status import RunActionsRoute
 from kora.api.agent_execution import AgentExecution
 from kora.api.application import create_application
@@ -47,6 +49,7 @@ from kora.api.weekly import WeeklyRunner
 from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
+from kora.api.worktrees import WorktreePruner
 from kora.cli.app import kora_version, write_stderr
 from kora.cli.first_use import VARIABLES, Harness
 from kora.client.personal import (
@@ -56,7 +59,7 @@ from kora.client.personal import (
     supported_platform,
 )
 from kora.client.personal import classify_executable_error as classify_executable_error
-from kora.db.connection import Database
+from kora.db.connection import Database, DatabaseSnapshotRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
@@ -64,6 +67,7 @@ from kora.ir.agent_workspace import PersonalHarness
 from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
 from kora.models.worker_claims import WorkerClaim
 from kora.models.workers import WorkerRegistration
+from kora.models.worktrees import PruneRequest
 from kora.observability import (
     CATALOG,
     ComponentLogger,
@@ -119,6 +123,16 @@ from kora.standalone.report_result import (
 from kora.standalone.webhook_keys import webhook_keys
 from kora.standalone.worker_dispatch import MAX_SLOTS, WorkerDispatch
 
+WORKTREE_PRUNE_DEFERRED = CATALOG.register(
+    EventSpec(
+        "standalone.worktree_prune.deferred",
+        COMPONENT,
+        Level.WARNING,
+        "worktree ttl prune pass deferred",
+        {"reason": FieldKind.STRING},
+    )
+)
+
 
 class PersonalService:
     worker_type: type[PersonalWorker] = PersonalWorker
@@ -138,12 +152,15 @@ class PersonalService:
         *,
         harness: PersonalHarness = "codex",
         repositories: PersonalRepositories | None = None,
+        worktree_ttl: int | None = None,
         additional_agents: Mapping[PersonalHarness, Path] | None = None,
         review_provider: Provider | None = None,
         judge_installation: JudgeInstallation | None = None,
         benchmark_provider: RemoteBenchmark | None = None,
     ) -> None:
         self.repositories = repositories or PersonalRepositories()
+        self.worktree_ttl = worktree_ttl
+        self.pruner = WorktreePruner(database, clock, self.repositories.prune)
         self.harness: PersonalHarness = harness
         self.database = database
         self.clock = clock
@@ -160,7 +177,11 @@ class PersonalService:
         self.recovery = PersonalRecovery(self.root, "domain-" + domain, clock)
         self.identifiers = IdentifierGenerator(clock.now)
         self.records = AgentRecords(
-            database, AgentArtifacts(self.root / "artifacts"), clock, self.identifiers
+            database,
+            AgentArtifacts(self.root / "artifacts"),
+            clock,
+            self.identifiers,
+            projects=self.repositories.projects,
         )
         self.stop_requested = asyncio.Event()
         profile = installed_worker_profile("2000", heartbeat=True)
@@ -221,6 +242,7 @@ class PersonalService:
             self.identifiers.new,
             deployment,
             webhook_keys=webhook_keys(webhook_secrets),
+            worktree_pruner=self.pruner,
             run_list=RunListRoute(database, self.clock),
             run_cancellation=RunCancellationRoutes(
                 database,
@@ -263,10 +285,26 @@ class PersonalService:
     async def run(self) -> None:
         async with asyncio.TaskGroup() as group:
             group.create_task(self.scheduler.run())
+            if self.worktree_ttl is not None:
+                group.create_task(self._sweep(self.worktree_ttl))
             try:
                 await self._work()
             finally:
                 self.stop()
+
+    async def _sweep(self, ttl: int) -> None:
+        while not self.stop_requested.is_set():
+            try:
+                await self.pruner.prune(PruneRequest(older_than_seconds=ttl))
+            except (SQLAlchemyError, DatabaseSnapshotRejected, OSError) as error:
+                self.diagnostics.logger(COMPONENT).emit(
+                    WORKTREE_PRUNE_DEFERRED, reason=type(error).__name__
+                )
+            try:
+                async with asyncio.timeout(min(max(60, ttl), 3600)):
+                    await self.stop_requested.wait()
+            except TimeoutError:
+                continue
 
     def _installation(
         self, harness: PersonalHarness | None = None
@@ -539,6 +577,7 @@ def serve_personal(
             diagnostics,
             harness=harness,
             repositories=repositories,
+            worktree_ttl=ttl,
             additional_agents=agents,
             review_provider=provider,
             judge_installation=judge_installation,
@@ -560,6 +599,17 @@ def serve_personal(
         if refusal is not None:
             return _refuse_personal(diagnostics, log, refusal, harness)
         try:
+            configured_ttl = environment.get("KORA_WORKTREE_TTL_SECONDS")
+            ttl = None
+            if configured_ttl is not None:
+                if (
+                    not configured_ttl.isascii()
+                    or not configured_ttl.isdecimal()
+                    or len(configured_ttl) > 10
+                    or not 1 <= int(configured_ttl) <= 2147483647
+                ):
+                    raise RepositoryConfigurationError()
+                ttl = int(configured_ttl)
             worktrees = environment.get("KORA_WORKTREES_DIR")
             root = Path.cwd() / "worktrees" if worktrees is None else Path(worktrees)
             if (
@@ -571,7 +621,12 @@ def serve_personal(
                     PersonalStartupRefusal.WORKTREES_DIRECTORY
                 )
             repositories = PersonalRepositories.configured(
-                repository_settings, search_path, Path.home(), worktrees=root
+                repository_settings,
+                search_path,
+                Path.home(),
+                worktrees=root,
+                state=Path(environment.get("KORA_STATE_DIR", str(Path.cwd()))),
+                commands=environment.get("KORA_COMMANDS"),
             )
         except RepositoryConfigurationError as error:
             return _refuse_personal(diagnostics, log, error.reason)

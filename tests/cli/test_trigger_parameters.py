@@ -96,10 +96,8 @@ async def test_lossy_trigger_and_schedule_arguments_fail_before_client_setup() -
         "report",
         "--graph-version",
         "gv_" + "0" * 26,
-        "--day",
-        "fri",
-        "--time",
-        "09:00",
+        "--cron",
+        "0 9 * * FRI",
         "--timezone",
         "UTC",
     ]
@@ -209,10 +207,8 @@ async def test_trigger_and_schedule_report_safe_json_usage_errors() -> None:
         "default",
         "--graph-version",
         "gv_" + "0" * 26,
-        "--day",
-        "fri",
-        "--time",
-        "09:00",
+        "--cron",
+        "0 9 * * FRI",
         "--json",
     ]
     timezones = ("Europe/Nowhere", "", "private" + "x" * 122)

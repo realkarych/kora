@@ -274,6 +274,22 @@ def lower(
             or any(node["kind"] == "command" for node in syntax.nodes.values())
             else ("AgentSession", "StructuredOutput")
         )
+        if any(
+            isinstance(outputs := node.get("outputs"), dict)
+            and outputs.get("change") == {"type": "VcsRef"}
+            for node in syntax.nodes.values()
+        ) or any(
+            isinstance(body, dict)
+            and isinstance(steps := body.get("nodes"), dict)
+            and any(
+                isinstance(step, dict)
+                and isinstance(ports := step.get("outputs"), dict)
+                and ports.get("change") == {"type": "VcsRef"}
+                for step in steps.values()
+            )
+            for body in syntax.subgraphs.values()
+        ):
+            types = (*types, "VcsRef")
     elif isinstance(syntax, ParameterGraph):
         types = ("AgentSession", "StructuredOutput")
         params = syntax.params

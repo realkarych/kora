@@ -78,6 +78,7 @@ from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
+from kora.api.worktrees import WorktreePruner
 from kora.db.types import NAME_LENGTH
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import ClaimOverloaded
@@ -218,6 +219,7 @@ _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
         RouteName.RUN_PATCHES,
+        RouteName.PRUNE_WORKTREES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.RUN_ARTIFACTS,
@@ -227,9 +229,9 @@ _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.CANDIDATES,
         RouteName.GRAPH_DEFAULT,
         RouteName.TRIGGERS,
-        RouteName.WEEKLY,
-        RouteName.PAUSE_WEEKLY,
-        RouteName.RESUME_WEEKLY,
+        RouteName.CRON,
+        RouteName.PAUSE_CRON,
+        RouteName.RESUME_CRON,
         RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_TOPOLOGY,
         RouteName.BOUND_INBOX,
@@ -265,9 +267,9 @@ _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.CANDIDATES,
         RouteName.GRAPH_DEFAULT,
         RouteName.TRIGGERS,
-        RouteName.WEEKLY,
-        RouteName.PAUSE_WEEKLY,
-        RouteName.RESUME_WEEKLY,
+        RouteName.CRON,
+        RouteName.PAUSE_CRON,
+        RouteName.RESUME_CRON,
         RouteName.LAUNCHABLE_GRAPH,
         RouteName.GRAPH_TOPOLOGY,
         RouteName.RUN_EVENTS,
@@ -280,6 +282,7 @@ _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
         RouteName.RUN_PATCHES,
+        RouteName.PRUNE_WORKTREES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,
@@ -494,6 +497,7 @@ def create_application(
     run_inputs: RunInputsRoute | None = None,
     attempt_trace: AttemptTraceRoute | None = None,
     run_patches: RunPatchesRoute | None = None,
+    worktree_pruner: WorktreePruner | None = None,
     run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
     review_provider: Provider | None = None,
@@ -968,6 +972,10 @@ def create_application(
         )
     if attempt_trace is not None:
         attempt_trace.register(framework, authenticator, clock, console)
+    if worktree_pruner is not None:
+        if team is not None or deployment is None or not deployment.selection.personal:
+            raise ValueError("Worktree cleanup requires a personal installation.")
+        worktree_pruner.register(framework, authenticator)
     if run_patches is not None:
         if team is None:
             raise ValueError("Patch downloads require Team authentication.")

@@ -43,6 +43,7 @@ from kora.db.first_claim_basis import (
 )
 from kora.db.identifiers import is_identifier
 from kora.db.run_input_reads import RunInputField, acquire_run_input_on_connection
+from kora.db.run_revisions import read_revision
 from kora.db.standalone_worker import read_attempt_status
 from kora.engine.agent_records import (
     AgentArtifact,
@@ -82,8 +83,10 @@ from kora.engine.team_execution import TeamExecution
 from kora.engine.worker_claim_poll import ClaimPollLimits
 from kora.engine.worker_history import HistoryAccessRejected
 from kora.ir import ErrorClass
+from kora.ir.agent_workspace import pinned_workspace
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.ir.node import ExecutionFailureReason
 from kora.ir.personal_dag import MAX_ATTEMPTS
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.team_http_worker import (
@@ -105,6 +108,7 @@ from kora.models.team_http_worker import (
     WorkerInputs,
     WorkerInputsRequest,
     WorkerOutcome,
+    WorkerPatch,
 )
 from kora.models.worker_claims import WorkerClaim, decoded_claim
 from kora.observability import ProcessDiagnostics
@@ -157,6 +161,10 @@ class LocalPreparation:
 
 
 class LocalRecords(Protocol):
+    async def save_change(
+        self, ctx: ProtocolContext, claim: WorkerClaim, patch: WorkerPatch
+    ) -> AgentArtifact: ...
+
     async def prepare(
         self,
         claim: WorkerClaim,
@@ -624,6 +632,13 @@ class WorkerAgentHttpRoute:
             claim = decoded_claim(ObjectReader(encoded.decode("utf-8")).object()).claim
             if claim is None:
                 raise ClaimSourcesRejected()
+            project = pinned_workspace(claim.resolved_config)
+            if project is not None and self.local is not None:
+                revision = await read_revision(
+                    reader, claim.run_id, project.repo, project.rev
+                )
+                if revision is not None:
+                    claim = claim.with_resolved_rev(revision)
             return _LoadedAttempt(
                 claim, descriptor, permitted, current.attempt.recovery
             )
@@ -739,6 +754,16 @@ class WorkerAgentHttpRoute:
         try:
             loaded = await self._load_attempt(attempt_id, principal, body, sealed=False)
             digest = "sha256:" + body.request_digest
+            if body.resolved_rev is not None:
+                if (
+                    self.local is None
+                    or pinned_workspace(loaded.claim.resolved_config) is None
+                ):
+                    raise AgentExecutionRefused()
+                loaded = replace(
+                    loaded,
+                    claim=loaded.claim.with_resolved_rev(body.resolved_rev),
+                )
             if self.local is not None:
                 payload = (
                     await self.local.prepare(loaded.claim, seal_digest=digest)
@@ -751,6 +776,17 @@ class WorkerAgentHttpRoute:
                 return self._conflict(request.method)
             if self.team.confirmed() is not True:
                 raise AgentExecutionRefused()
+            if body.resolved_rev is not None and self.local is not None:
+                winner = await self.execution.propose_revision(
+                    loaded.claim, principal, body.resolved_rev
+                )
+                if winner != body.resolved_rev:
+                    loaded = replace(
+                        loaded,
+                        claim=loaded.claim.with_resolved_rev(winner),
+                    )
+                    payload = (await self.local.prepare(loaded.claim)).payload
+                    digest = "sha256:" + sha256(payload).hexdigest()
             context = _protocol_context(
                 loaded.claim, digest, self.clock, self.diagnostics
             )
@@ -783,10 +819,11 @@ class WorkerAgentHttpRoute:
             )
         response = WorkerAgentSealResponse(
             accepted="seal",
+            resolved_rev=loaded.claim.resolved_rev,
             patch_mode=descriptor.patch_mode,
             attempt_trace_version=descriptor.attempt_trace_version,
             attempt_id=attempt_id,
-            request_digest=body.request_digest,
+            request_digest=digest.removeprefix("sha256:"),
         )
         return JSONResponse(response.model_dump(mode="json"), status_code=200)
 
@@ -846,6 +883,11 @@ class WorkerAgentHttpRoute:
             if not loaded.permitted:
                 error = ErrorClass.INFRASTRUCTURE
             elif body.error_class is not None:
+                if body.failure_reason and (
+                    self.local is None
+                    or pinned_workspace(loaded.claim.resolved_config) is None
+                ):
+                    raise AgentExecutionRefused()
                 error = ErrorClass(body.error_class)
             elif body.command is not None:
                 if (
@@ -908,6 +950,13 @@ class WorkerAgentHttpRoute:
                         model=body.result.model,
                         source_binding_digest=body.result.source_binding_digest,
                     )
+                    if loaded.claim.publishes_change:
+                        if self.local is None or patch is None:
+                            raise AgentExecutionRefused()
+                        change = await self.local.save_change(
+                            context, loaded.claim, patch.receipt
+                        )
+                        artifacts = (replace(artifacts[0], change=change), artifacts[1])
                     if prepared is not None and prepared.source is not None:
                         artifacts = (
                             replace(artifacts[0], draft_source=prepared.source),
@@ -956,6 +1005,9 @@ class WorkerAgentHttpRoute:
                 artifacts,
                 source,
                 error,
+                reason=ExecutionFailureReason.WORKSPACE_UNAVAILABLE
+                if loaded.permitted and body.failure_reason
+                else None,
                 diagnosis=diagnosis,
                 trace=trace,
                 patch=patch if error is None else None,

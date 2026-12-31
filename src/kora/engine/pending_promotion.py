@@ -11,6 +11,7 @@ from kora.db.connection import (
 )
 from kora.db.graph_value_json import GraphValueRejected, TextBudget
 from kora.db.identifiers import Clock, IdentifierGenerator, is_identifier
+from kora.db.run_revisions import pin_revision
 from kora.engine.graph_execution_contract import check_detached_execution_contract
 from kora.engine.graph_snapshot import GraphSnapshotLimits, acquire_graph_snapshot
 from kora.engine.graph_types import read_document
@@ -30,14 +31,33 @@ from kora.engine.run_promotion_read import (
     read_pending_promotion_scope,
 )
 from kora.ir.agent_secrets import UNENFORCED, execution_nodes
-from kora.ir.agent_workspace import PersonalHarness, RepositoryGrant
+from kora.ir.agent_workspace import (
+    PersonalHarness,
+    RepositoryGrant,
+    commit_id,
+    pinned_workspace,
+)
 from kora.ir.checked_review import KINDS
 from kora.ir.deployment_checks import DeploymentSelection, installation_findings
 from kora.ir.document import GraphDocument
 from kora.ir.personal_dag import MAX_NODES
-from kora.ir.topology import AgentNode
+from kora.ir.topology import AgentNode, CommandNode
 
 MAX_PROMOTION_NODES = 4
+
+
+async def _resolve_ref(
+    project: RepositoryGrant, ref: str, deadline: float
+) -> str | None:
+    if commit_id(ref):
+        return ref
+    if project.resolve is None or asyncio.get_running_loop().time() >= deadline:
+        return None
+    try:
+        async with asyncio.timeout_at(deadline):
+            return await project.resolve(ref)
+    except TimeoutError:
+        return None
 
 
 def staging_node_limit(*, personal_codex: bool, checked_reviews: bool) -> int:
@@ -185,6 +205,32 @@ class PendingPromotion:
                 {node.path: node.kind for node in materialization.nodes}
             ):
                 return PromotionOutcome.REFUSED
+            revisions: dict[str, tuple[str, str]] = {}
+            if self.personal_codex and self.repository_grants:
+                document = read_document(
+                    checked.canonical_ir,
+                    TextBudget(self.graph.graph.resources.logical.ir_bytes),
+                )
+                requested: set[str] = set()
+                now = asyncio.get_running_loop().time()
+                resolve_by = now + (deadline - now) * 0.75
+                for _, node, _ in execution_nodes(document):
+                    if not isinstance(node, (AgentNode, CommandNode)):
+                        continue
+                    request = pinned_workspace(
+                        node.config.model_dump(mode="json", by_alias=True)
+                    )
+                    if request is None or request.repo in requested:
+                        continue
+                    requested.add(request.repo)
+                    project = next(
+                        (p for p in self.repository_grants if p.permits(request)), None
+                    )
+                    if project is None:
+                        return PromotionOutcome.REFUSED
+                    result = await _resolve_ref(project, request.rev, resolve_by)
+                    if result is not None:
+                        revisions[request.repo] = (request.rev, result)
             del acquired, graph, checked
             if stopped():
                 return PromotionOutcome.REFUSED
@@ -198,7 +244,7 @@ class PendingPromotion:
                     )
                     if stopped():
                         return PromotionOutcome.REFUSED
-                    return await promote_pending_run(
+                    outcome = await promote_pending_run(
                         writer,
                         locks,
                         scope,
@@ -209,6 +255,12 @@ class PendingPromotion:
                         self.identifiers,
                         self.limits,
                     )
+                    if outcome == PromotionOutcome.APPLIED:
+                        for repo, (ref, revision) in revisions.items():
+                            await pin_revision(
+                                writer, run_id, repo, ref, revision, self.clock()
+                            )
+                    return outcome
         except (
             GraphValueRejected,
             MaterializationRejected,

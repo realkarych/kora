@@ -16,8 +16,11 @@ from kora.ir.agent_workspace import (
     HarnessOptions,
     PersonalHarness,
     RepositoryGrant,
+    authorize_command,
+    pinned_workspace,
     repository_request,
     requires_repository,
+    trusted_command,
 )
 from kora.ir.approval_defaults import validate_approval_defaults
 from kora.ir.approval_predicates import validate_approval_response_predicates
@@ -209,6 +212,7 @@ class InstallationChecks:
     def __init__(self, selection: DeploymentSelection) -> None:
         self.selection = selection
         self.personal_policy_refused = False
+        self.revisions: dict[str, str] = {}
         self.runtime_message = (
             f"Only the {selection.runtime_name} runtime is available "
             "in this installation."
@@ -222,6 +226,38 @@ class InstallationChecks:
 
     def node(self, node: Node, name: str, path: Path) -> None:
         config = node.config
+        if isinstance(config, (AgentConfig, CommandConfig)):
+            raw = config.model_dump(mode="json", by_alias=True)
+            workspace = pinned_workspace(raw)
+            if (
+                workspace
+                and self.revisions.setdefault(workspace.repo, workspace.rev)
+                != workspace.rev
+            ):
+                self.refuse(
+                    "IR028",
+                    "Use one revision per repository in a run.",
+                    path + ("config", "workspace", "rev"),
+                    node,
+                    name,
+                )
+            if isinstance(config, CommandConfig) and trusted_command(raw):
+                try:
+                    if not self.selection.supports_dag:
+                        raise ValueError()
+                    authorize_command(
+                        raw,
+                        self.selection.repository_grants,
+                        team=not self.selection.personal,
+                    )
+                except ValueError:
+                    self.refuse(
+                        "IR028",
+                        "The repository does not authorize this command and timeout.",
+                        path + ("config", "cmd"),
+                        node,
+                        name,
+                    )
         if (
             isinstance(config, CommandConfig)
             and len(config.cmd) == 3
@@ -276,7 +312,7 @@ class InstallationChecks:
             ):
                 self.refuse(
                     "IR028",
-                    "The agent needs a registered repository, matching commit and "
+                    "The agent needs a registered repository, matching revision and "
                     "permission for any requested MCP servers.",
                     path + ("config", "workspace"),
                     node,

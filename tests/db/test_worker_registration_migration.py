@@ -103,7 +103,7 @@ async def test_worker_registration_migration_preserves_existing_workers_and_even
             )
 
         assert result.from_revision == "0022"
-        assert result.to_revision == "attempt_patches_0047"
+        assert result.to_revision == "runtime_foundations_0048"
         assert after_worker == before_worker
         assert tuple(cursor) == (None, 0)
         assert after_event == before_event

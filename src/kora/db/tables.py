@@ -119,6 +119,7 @@ from kora.db.run_queue_index_v1 import (
     SQLITE_QUEUE_ROWS,
 )
 from kora.db.run_reviews_v1 import run_review_elements
+from kora.db.run_revisions import revision_elements
 from kora.db.storage_address_fence_v1 import TABLE_NAME as STORAGE_ADDRESS_FENCE_TABLE
 from kora.db.storage_address_fence_v1 import storage_address_fence_elements_v1
 from kora.db.team_authorization_v1 import TABLES as TEAM_AUTHORIZATION_TABLES
@@ -667,6 +668,10 @@ attempt: Table = Table(
 )
 
 attempt.append_column(Column("acknowledged_segment_offset", BigInteger, nullable=True))
+run_repository_revision: Table = Table(
+    "run_repository_revision", metadata, *revision_elements()
+)
+
 attempt_patch: Table = Table(
     "attempt_patch", metadata, *attempt_patch_elements(), Index(DUE_INDEX, *DUE_COLUMNS)
 )

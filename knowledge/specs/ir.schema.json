@@ -488,6 +488,12 @@
         "^x-": {}
       },
       "properties": {
+        "timeout_seconds": {
+          "maximum": 1800,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
         "cmd": {
           "items": {
             "type": "string"
