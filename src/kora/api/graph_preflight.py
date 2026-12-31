@@ -41,6 +41,8 @@ from kora.engine.authorization import NamespaceOperation, permits
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.namespace_policy import NamespacePolicyRefused, checked_policy
 from kora.engine.team_execution import supported_attempt_policy
+from kora.ir.deployment_checks import merge_diagnostics
+from kora.ir.document import GraphDocument
 from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, ValidationResult
 from kora.models.preflight import AccountStatus, ExecutorEvidence, PreflightResponse
 from kora.protocols.authentication import Principal
@@ -211,6 +213,11 @@ async def _preflight(
             account = await _account(connection, namespace_id, graph)
     if not editor.active(clock):
         return forbidden
+    if services.capability_check is not None and not team and not diagnostics.errors:
+        local = await asyncio.to_thread(
+            services.capability_check, GraphDocument.model_validate(dict(body.ir))
+        )
+        diagnostics = merge_diagnostics((diagnostics, local))
     return PreflightResponse(
         installation=ValidationResult.from_collection(diagnostics),
         ir_digest=digest,

@@ -16,7 +16,7 @@ from uuid import uuid4
 import httpx
 import typer
 
-from kora.cli.doctor import CheckName, CheckResult
+from kora.cli.doctor import CheckName, CheckResult, capability_checks
 from kora.cli.first_use import (
     CONFLICT,
     EXECUTABLE_ISSUES,
@@ -58,6 +58,11 @@ from kora.client.personal import PersonalStartupRefusal as Refusal
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref_json import unique_object
 from kora.observability.catalog import SCHEMA_VERSION
+from kora.protocols.personal_capabilities import (
+    NO_REQUIREMENTS,
+    CapabilityProbe,
+    CapabilityRequirements,
+)
 
 
 @dataclass(slots=True)
@@ -235,7 +240,10 @@ async def personal_checks(
     codex: str | None,
     pi: bool,
     claude: bool = False,
-) -> tuple[CheckResult, CheckResult]:
+    *,
+    probe: CapabilityProbe | None = None,
+    requirements: CapabilityRequirements = NO_REQUIREMENTS,
+) -> tuple[CheckResult, ...]:
     service, active = await _service_check(environment)
     harness = select_harness(
         environment, codex, pi, claude, default=active.harness if active else None
@@ -262,7 +270,8 @@ async def personal_checks(
         binary = CheckResult.passed(
             CheckName.HARNESS, f"Executable found. {harness.login}", harness.name
         )
-    return binary, service
+    checks = await capability_checks(harness.name, environment, probe, requirements)
+    return binary, service, *checks
 
 
 async def _existing(root: int) -> PersonalRuntime | None:

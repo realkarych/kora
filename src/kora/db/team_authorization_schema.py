@@ -24,6 +24,7 @@ from kora.db.first_claim_basis import (
     first_claim_basis_available,
 )
 from kora.db.personal_publication_v1 import TABLES as PERSONAL_TABLES
+from kora.db.state_rotation_v1 import TABLES as STATE_TABLES
 from kora.db.tables import metadata
 from kora.db.team_authorization_v1 import TABLES, TEAM_OWNER_INDEX
 from kora.db.types import POSTGRESQL, SQLITE
@@ -700,13 +701,20 @@ _PERSONAL_SQLITE = _SQLITE_SHAPE.bindparams(
 )
 
 
-def _personal_constraints() -> tuple[str, ...]:
+def _personal_constraints(tables: tuple[Table, ...]) -> tuple[str, ...]:
     checks: list[str] = []
-    for table in _PERSONAL_TABLES:
+    for table in tables:
         for constraint in table.constraints:
             name = postgres_dialect().identifier_preparer.format_constraint(constraint)
             if isinstance(constraint, CheckConstraint):
                 expression = str(constraint.sqltext)
+                for column in table.columns:
+                    expression = expression.replace(
+                        f"length({column.name})", f"length({column.name}::text)"
+                    )
+                expression = expression.replace(
+                    "CAST(value_json AS TEXT)", "value_json::text"
+                )
                 if " IN " in expression:
                     column, values = expression.removeprefix("CAST(").split(
                         " AS TEXT) IN "
@@ -743,7 +751,7 @@ _PERSONAL_POSTGRES = _POSTGRES_SHAPE.bindparams(
     indexes=6,
     special=0,
     columns=_columns(_PERSONAL_TABLES),
-    constraints=_personal_constraints(),
+    constraints=_personal_constraints(_PERSONAL_TABLES),
 )
 
 
@@ -754,4 +762,41 @@ def personal_publication_available(
         count = 0 if previous else len(_PERSONAL_TABLES)
         return connection.execute(_PERSONAL_SQLITE).one() == (count, count, 0)
     absent, exact = connection.execute(_PERSONAL_POSTGRES).one()
+    return (absent if previous else exact) is True
+
+
+_STATE_TABLES = tuple(metadata.tables[name] for name, _ in STATE_TABLES)
+_STATE_SQLITE = _SQLITE_SHAPE.bindparams(
+    bindparam(
+        "definitions",
+        expanding=True,
+        value=tuple(
+            (
+                table.name,
+                str(CreateTable(table).compile(dialect=sqlite_dialect())).strip(),
+            )
+            for table in _STATE_TABLES
+        ),
+    )
+)
+
+
+_STATE_POSTGRES = _POSTGRES_SHAPE.bindparams(
+    bindparam(
+        "names", expanding=True, value=tuple(table.name for table in _STATE_TABLES)
+    ),
+    owner_index="",
+    objects=3,
+    indexes=3,
+    special=0,
+    columns=_columns(_STATE_TABLES),
+    constraints=_personal_constraints(_STATE_TABLES),
+)
+
+
+def state_rotation_available(connection: Connection, *, previous: bool = False) -> bool:
+    if connection.dialect.name == SQLITE:
+        count = 0 if previous else len(_STATE_TABLES)
+        return connection.execute(_STATE_SQLITE).one() == (count, count, 0)
+    absent, exact = connection.execute(_STATE_POSTGRES).one()
     return (absent if previous else exact) is True

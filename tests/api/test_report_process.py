@@ -90,7 +90,7 @@ async def test_isolated_project_preserves_saved_command_revision(
         ),
     )
     request = ReportRequest(source, {})
-    saved_revision = "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
+    saved_revision = "183abbbbb7733355014dc5c33d4932e4bcd47b25c7f3fa6099047b018fce5414"
 
     raw = await run_report(
         payload=request.stdin(),
@@ -101,6 +101,9 @@ async def test_isolated_project_preserves_saved_command_revision(
     )
     output, receipt = ReportResult(raw, 0).checked(request)
 
+    request.verify_saved(
+        output, "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
+    )
     assert output == {"count": 7, "value": None}
     assert (
         receipt["commit"]

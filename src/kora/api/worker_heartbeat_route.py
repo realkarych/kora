@@ -107,7 +107,11 @@ class WorkerHeartbeatRoute:
             )
             await locks.acquire_run(parent.id)
             cancelled = await lock_heartbeat_worker(
-                authority, principal, self.limits, self.worker_bytes
+                authority,
+                principal,
+                self.limits,
+                self.worker_bytes,
+                personal_attempt=att if self.personal_codex else None,
             )
             response = await heartbeat_attempt(
                 authority,
@@ -134,10 +138,7 @@ class WorkerHeartbeatRoute:
                     self.worker_bytes,
                     run_id=parent.id,
                 )
-                if (
-                    current.run.status == "cancelled"
-                    and current.attempt.execution_state == "stopped"
-                ):
+                if current.attempt.execution_state == "stopped":
                     await close_cancelled_attempt(
                         authority,
                         current,

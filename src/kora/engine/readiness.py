@@ -15,7 +15,12 @@ from kora.ir.declarations import InputRef
 from kora.ir.first_slice_configuration import validate_first_slice_configuration
 from kora.ir.graph_links import validate_graph_links
 from kora.ir.json import JsonObject
-from kora.ir.personal_dag import supported_dag
+from kora.ir.personal_dag import (
+    builtin_operation,
+    is_builtin,
+    mapped_nodes,
+    supported_dag,
+)
 from kora.ir.topology import BranchNode, Graph, Node, Subgraph, SubgraphNode
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
@@ -69,6 +74,9 @@ class ReadinessNode:
     invariant: bool = False
     choices: tuple[tuple[str, ...], ...] = ()
     personal_dag: bool = False
+    batch: JsonObject | None = None
+    mapped: str | None = None
+    collect_skips: bool = False
 
     @property
     def instance_path(self) -> str:
@@ -245,6 +253,21 @@ def graph_readiness(
         name: _readiness_node(graph, name, node, body, personal_dag=personal_dag)
         for name, node in graph.nodes.items()
     }
+    if personal_dag and any(
+        is_builtin(node, "scatter") for node in graph.nodes.values()
+    ):
+        for child, owner_name in mapped_nodes(graph).items():
+            prepared[child] = replace(prepared[child], mapped=owner_name)
+        for name, node in graph.nodes.items():
+            if is_builtin(node, "scatter"):
+                _, _, spec = builtin_operation(
+                    node.config.model_dump(mode="json", by_alias=True)
+                )
+                prepared[name] = replace(prepared[name], batch=spec)
+            elif is_builtin(node, "collect"):
+                prepared[name] = replace(
+                    prepared[name], collect_skips=node.trigger_rule == "one_success"
+                )
     owned_targets: set[str] = set()
     for owner in prepared.values():
         for target in owner.targets:

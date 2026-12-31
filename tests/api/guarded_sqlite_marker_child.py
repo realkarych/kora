@@ -21,7 +21,7 @@ from kora.db.custody_schema import (
     ISOLATED_PARTICIPANT_REVISION,
 )
 from kora.db.migrations.environment import MIGRATIONS_DIRECTORY
-from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.standalone.custody import (
     isolated_marker_checkpoints,
     isolated_marker_owner_retained,
@@ -94,7 +94,7 @@ def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
         "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
     )
     graph = ScriptDirectory.from_config(config)
-    heads = {PERSONAL_PUBLICATION_REVISION, ISOLATED_PARTICIPANT_REVISION}
+    heads = {STATE_ROTATION_REVISION, ISOLATED_PARTICIPANT_REVISION}
     if set(graph.get_heads()) != heads or revision not in (
         ISOLATED_FRONTIER_REVISION,
         ISOLATED_PARTICIPANT_REVISION,

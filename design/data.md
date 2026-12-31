@@ -260,3 +260,9 @@ Revision [`personal_publication_0049`](../src/kora/db/migrations/versions/0049_p
 At startup, recovery leaves an invalid reservation in place, emits `standalone.personal_recovery_skipped` and continues with later rows. If a database, validation, publisher or I/O error interrupts the notification loop, the outbox emits `standalone.personal_outbox_retry` and retries after one second. Consecutive failures double the delay up to 30 seconds. Worker dispatch continues and shutdown interrupts the delay. Both [warnings](../src/kora/standalone/personal_diagnostics.py) omit exception details and stored content.
 
 Run `uv run --no-sync pytest tests/api/test_personal_publication.py -k 'outbox_retries or recovery_skips'` to check [retries, startup recovery and diagnostic privacy](../tests/api/test_personal_publication.py).
+
+## Graph state and fan-out items
+
+Migration 0050 adds three tables on SQLite and PostgreSQL. `graph_rotation_state` stores the next and last selected IDs, the last automatic run, count and timestamp by namespace and graph. `graph_state_entry` adds the state key and entry key to that scope. Keys are bounded to 64 and 256 characters respectively and the JSON value to 64 KiB. Seen records keep the first successful run, item digest, artifact reference and timestamps across graph versions.
+
+`fan_out_item` identifies an index from 0 to 63 within a run and collector node instance. It records input digest, child prefix, status, attempt count, optional error class, optional state identity and the successful artifact version. The normal attempt records remain authoritative for worker leases and recovery.

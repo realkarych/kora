@@ -38,6 +38,7 @@ from kora.engine.dependency_settlement import read_dependencies
 from kora.engine.expiry import observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import timeout_reached
+from kora.engine.fan_out import claim_item
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
 from kora.engine.personal_signals import wait_for_signal
@@ -406,6 +407,8 @@ async def _admit(
     await insert_claim_attempt(
         connection, context.locks, binding, values, prepared.sources, limits, now
     )
+    if prepared.node.mapped is not None:
+        await claim_item(connection, context.run_id, binding.node_path, now)
     if expected_wait_id is not None:
         await connection.execute(
             update(wait)

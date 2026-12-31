@@ -15,6 +15,7 @@ from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.graph_snapshot import AcquiredGraphSnapshot
 from kora.engine.graph_types import read_document
 from kora.engine.graph_version_identity import GraphVersionPin
+from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.start_capacity import (
     Overlap,
     resolve_manual_overlap,
@@ -47,7 +48,7 @@ from kora.ir.feedback import FEEDBACK_COMMAND
 from kora.ir.inbox import inbox_graph
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
 from kora.ir.runtime import Retention
-from kora.ir.topology import Node
+from kora.ir.topology import Node, Rotation
 from kora.observability.errors import raise_safe
 
 MAX_CODEX_PARAMETER_BYTES = 65_536
@@ -87,6 +88,7 @@ class ManualStartFacts:
         "retention",
         "_request_digest",
         "_candidate",
+        "rotation",
         "projection",
         "team",
     )
@@ -98,6 +100,7 @@ class ManualStartFacts:
     retention: Retention | MISSING
     _request_digest: str
     _candidate: ManualStartCandidate
+    rotation: Rotation | None
     projection: bytes
     team: TeamExecution | None
 
@@ -110,6 +113,7 @@ class ManualStartFacts:
         candidate: ManualStartCandidate,
         projection: bytes,
         team: TeamExecution | None = None,
+        rotation: Rotation | None = None,
     ) -> Self:
         if issuer is not _MANUAL_START_FACTS:
             del issuer, request, pin, settings, candidate, projection
@@ -123,6 +127,7 @@ class ManualStartFacts:
             ("timeout", settings[1]),
             ("retention", settings[2]),
             ("_candidate", candidate),
+            ("rotation", rotation),
             ("projection", projection),
             ("team", team),
             ("_request_digest", request.identity.request_digest),
@@ -279,6 +284,30 @@ def _facts(
                 return StartRefusal.PARAMETERS
             if (issue := check(parameters)) is not None:
                 return issue
+    rotation = document.graph.rotation
+    if rotation is MISSING:
+        if request.rotation_target_id is not None:
+            return StartRefusal.PARAMETERS
+    else:
+        params = request.parameters()
+        if (
+            not selection.personal
+            or "_rotation" in params
+            or (
+                request.rotation_target_id is not None
+                and request.rotation_target_id
+                not in {target.id for target in rotation.targets}
+            )
+        ):
+            return StartRefusal.PARAMETERS
+        try:
+            for target in rotation.targets:
+                encode_run_input_value(
+                    {**params, "_rotation": target.model_dump(mode="json")},
+                    max_bytes=MAX_CODEX_PARAMETER_BYTES,
+                )
+        except ValueError:
+            return StartRefusal.PARAMETERS
     runtime_limits = document.runtime.limits
     settings = (
         document.graph.overlap,
@@ -313,6 +342,7 @@ def _facts(
         selected.candidate,
         cut.projection_bytes(),
         team,
+        None if rotation is MISSING else rotation,
     )
 
 

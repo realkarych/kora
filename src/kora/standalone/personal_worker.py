@@ -5,21 +5,23 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import ClassVar, Protocol
 
 from kora.api.agent_execution import AgentExecutionRefused
 from kora.client.errors import ApiError, ClientError
 from kora.db.completion import complete
 from kora.ir import ErrorClass
-from kora.ir.agent_workspace import HarnessOptions, PersonalHarness
+from kora.ir.agent_workspace import LOCAL_FIELDS, HarnessOptions, PersonalHarness
 from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
-from kora.ir.personal_extensions import Module, PublicationSpec, Signal
+from kora.ir.personal_extensions import Discovery, Module, PublicationSpec, Signal
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref import checked_projection
 from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import (
     FirstAgentInstallation,
+    NamedInputs,
     PersonalRequest,
     UnavailableDraft,
     prepare_personal_request,
@@ -157,18 +159,41 @@ class PersonalWorker:
                 await complete(asyncio.to_thread(self._unstarted, closure))
                 raise PersonalTurnError("workspace_unavailable") from None
         operation = self.operation(self.channel.harness)
-        turn = await operation(
-            executable=self.executable,
-            prompt=request.prompt,
-            options=request.options,
-            output_schema=request.schema,
-            sink=sink,
-            deadline=deadline,
-            stop=stop,
-            closure=closure,
-            worktree=workspace,
-            search_path=self.channel.repositories.search_path,
-        )
+        claim = self.channel.claim
+        with TemporaryDirectory(prefix=f"kora-{attempt}-") as scratch:
+            if claim is not None and LOCAL_FIELDS.intersection(claim.resolved_config):
+                draft = self.channel.draft
+                inputs = (
+                    draft.values if isinstance(draft, NamedInputs) else claim.params
+                )
+                try:
+                    workspace = await complete(
+                        asyncio.to_thread(
+                            self.channel.repositories.attachments,
+                            dict(claim.resolved_config),
+                            inputs,
+                            workspace,
+                            Path(scratch).resolve(),
+                        )
+                    )
+                except asyncio.CancelledError:
+                    await complete(asyncio.to_thread(self._unstarted, closure))
+                    raise
+                except (ValueError, OSError, WorktreeError, RuntimeError):
+                    await complete(asyncio.to_thread(self._unstarted, closure))
+                    raise PersonalTurnError("media_unavailable") from None
+            turn = await operation(
+                executable=self.executable,
+                prompt=request.prompt,
+                options=request.options,
+                output_schema=request.schema,
+                sink=sink,
+                deadline=deadline,
+                stop=stop,
+                closure=closure,
+                worktree=workspace,
+                search_path=self.channel.repositories.search_path,
+            )
         if repo is None or workspace is None:
             return turn
         if isinstance(turn, SessionResult):
@@ -339,6 +364,29 @@ class PersonalWorker:
                             cutoff,
                             attempt_stop,
                             closure,
+                        )
+                    elif isinstance(extension, Discovery):
+                        try:
+                            inputs = report.source.resolve(report.summaries)
+                            snapshot = await complete(
+                                asyncio.to_thread(
+                                    self.channel.repositories.discover,
+                                    inputs.get("items"),
+                                    extension.extensions,
+                                )
+                            )
+                        except (OSError, ValueError, RuntimeError, WorktreeError):
+                            await complete(asyncio.to_thread(self._unstarted, closure))
+                            raise ReportProcessError() from None
+                        raw = await run_report(
+                            payload=canonical_bytes(snapshot),
+                            module_source=(
+                                b"import sys\nsys.stdout.write(sys.stdin.read())"
+                            ),
+                            builtin=True,
+                            deadline=cutoff,
+                            stop=attempt_stop,
+                            closure=closure,
                         )
                     elif isinstance(extension, PublicationSpec):
                         publications = self.channel.publications

@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 
@@ -8,18 +9,24 @@ from kora import harness
 from kora.cli.demo import SOURCE
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
-from kora.ir.agent_workspace import HarnessOptions
+from kora.ir.agent_workspace import HarnessOptions, repository_request
 from kora.ir.config import AgentConfig
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
-from kora.plugins.harness.claude.personal import claude_launch, claude_mcp_config
+from kora.plugins.harness.claude.personal import (
+    claude_input,
+    claude_launch,
+    claude_mcp_config,
+)
 from kora.plugins.harness.claude.personal_stream import MODEL
 from kora.plugins.harness.codex.personal import PersonalTurnError, personal_launch
 from kora.plugins.harness.pi.personal import mcp_config, pi_launch
 from kora.plugins.harness.workspace import AgentWorkspace
+from kora.standalone.personal_repositories import PersonalRepositories
 from tests.api.deployment_cases import DEFAULT_POLICY
 from tests.engine.graph_output_cases import child
 from tests.plugins.harness.pi.test_personal import profile
+from tests.plugins.vcs.test_personal_worktree import SCREEN
 
 
 def source(value: str) -> str:
@@ -78,6 +85,9 @@ def test_settings_reach_personal_ir_and_are_refused_on_team(
         "model=str(1)",
         'other="x"',
         "effort=harness.UNKNOWN",
+        'disabled_features=["plugins", "plugins"]',
+        'disabled_features=["--help"]',
+        'disabled_features=list("plugins")',
     ],
 )
 def test_harness_options_are_static_and_bounded(tmp_path: Path, options: str) -> None:
@@ -161,6 +171,37 @@ def test_launchers_forward_explicit_settings_and_keep_team_pins(tmp_path: Path) 
     assert "temperature" not in json.loads((team / "agent/settings.json").read_text())
 
 
+def test_local_claude_sends_skill_and_staged_image(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    skill = root / "skills" / "review" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("Check the screenshot.")
+    media = root / "media"
+    media.mkdir()
+    (media / "screen.png").write_bytes(SCREEN.read_bytes())
+    projects = PersonalRepositories(skills_root=root / "skills", media_root=media)
+    graph = root / "graph.py"
+    graph.write_text(
+        source('harness.Claude(), skills=["review/SKILL.md"], images=["screen.png"]')
+    )
+    compiled = compile_graph(graph)
+    assert isinstance(compiled, CompiledGraph), compiled
+    config = child(compiled.document, "graph", "nodes", "triage", "config")
+
+    workspace = projects.attachments(config, {}, None, root)
+    message = json.loads(claude_input("review", workspace))
+
+    assert config["workspace"] == {"repo": "local"}
+    assert repository_request(config) is None
+    assert workspace.skills == (skill,)
+    assert not workspace.images[0].is_relative_to(workspace.root)
+    assert workspace.images[0] != media / "screen.png"
+    _, instruction, image = message["message"]["content"]
+    assert instruction["text"] == "Skill review/SKILL.md\nCheck the screenshot."
+    assert image["source"]["media_type"] == "image/png"
+    assert base64.b64decode(image["source"]["data"]) == SCREEN.read_bytes()
+
+
 def test_only_personal_mcp_allows_readable_configuration(tmp_path: Path) -> None:
     path = tmp_path / "mcp.json"
     path.write_text("{}")
@@ -175,3 +216,22 @@ def test_only_personal_mcp_allows_readable_configuration(tmp_path: Path) -> None
 
     assert claude == pi == path
     assert path.stat().st_mode & 0o777 == 0o644
+
+
+def test_disable_personal_codex_features_without_checkout(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(source('harness.Codex(disabled_features=["plugins", "apps"])'))
+    personal = DeploymentSelection("codex", UNENFORCED, personal=True)
+    team = DeploymentSelection("codex", UNENFORCED, team_agent=True, local_team=True)
+
+    result = compile_graph(path)
+    assert isinstance(result, CompiledGraph), result
+    graph = GraphDocument.model_validate(result.document)
+    config = child(result.document, "graph", "nodes", "triage", "config")
+    settings = HarnessOptions.model_validate(
+        {"disabled_features": config["disabled_features"]}
+    )
+
+    assert settings.disabled_features == ("plugins", "apps")
+    assert check_deployment_document(graph, personal, DEFAULT_POLICY).deployable
+    assert not check_deployment_document(graph, team, DEFAULT_POLICY).deployable

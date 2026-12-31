@@ -69,11 +69,13 @@ class PreparedManualStartRequest:
         "_parameter_bytes",
         "_graph_version_id",
         "_allow_unenforced_secrets",
+        "rotation_target_id",
     )
     _identity: ManualStartIdentity
     _parameter_bytes: bytes
     _graph_version_id: str | None
     _allow_unenforced_secrets: bool
+    rotation_target_id: str | None
 
     def __new__(
         cls,
@@ -82,6 +84,7 @@ class PreparedManualStartRequest:
         parameter_bytes: bytes,
         graph_version_id: str | None,
         allow_unenforced_secrets: bool,
+        rotation_target_id: str | None = None,
     ) -> Self:
         if issuer is not _PREPARED_MANUAL_START:
             del (
@@ -90,6 +93,7 @@ class PreparedManualStartRequest:
                 parameter_bytes,
                 graph_version_id,
                 allow_unenforced_secrets,
+                rotation_target_id,
             )
             raise TypeError("manual start request requires checked preparation")
         request = super().__new__(cls)
@@ -99,6 +103,7 @@ class PreparedManualStartRequest:
         object.__setattr__(
             request, "_allow_unenforced_secrets", allow_unenforced_secrets
         )
+        object.__setattr__(request, "rotation_target_id", rotation_target_id)
         return request
 
     @property
@@ -230,6 +235,7 @@ def _prepare_manual_start_request(
     params: object,
     graph_version_id: str | None,
     allow_unenforced_secrets: bool,
+    rotation_target_id: str | None,
 ) -> PreparedManualStartRequest:
     scope = StartScope(namespace_id=namespace_id, graph_id=graph_id)
     if type(allow_unenforced_secrets) is not bool:
@@ -248,6 +254,10 @@ def _prepare_manual_start_request(
         "graph_version": selector,
         "allow_unenforced_secrets": allow_unenforced_secrets,
     }
+    if rotation_target_id is not None:
+        if not 1 <= len(rotation_target_id) <= 64:
+            refuse()
+        fixed_envelope["rotation_target_id"] = rotation_target_id
     prefix = canonical_bytes(fixed_envelope)[:-1] + PARAMETERS_MEMBER
     if (
         len(parameter_bytes) > MAX_PARAMS_BYTES
@@ -268,6 +278,7 @@ def _prepare_manual_start_request(
         parameter_bytes,
         graph_version_id,
         allow_unenforced_secrets,
+        rotation_target_id,
     )
 
 
@@ -278,13 +289,20 @@ def prepare_manual_start_request(
     *,
     graph_version_id: str | None = None,
     allow_unenforced_secrets: bool = False,
+    rotation_target_id: str | None = None,
 ) -> PreparedManualStartRequest:
     try:
         return _prepare_manual_start_request(
-            namespace_id, graph_id, params, graph_version_id, allow_unenforced_secrets
+            namespace_id,
+            graph_id,
+            params,
+            graph_version_id,
+            allow_unenforced_secrets,
+            rotation_target_id,
         )
     except (ValueError, TypeError, RecursionError, OverflowError):
         del namespace_id, graph_id, params, graph_version_id, allow_unenforced_secrets
+        del rotation_target_id
     raise_safe(StartRecordRejected())
 
 

@@ -31,6 +31,7 @@ from kora.engine.agent_records import (
 )
 from kora.engine.approval_cost_totals import weakest
 from kora.engine.attempt_inputs import AttemptInputsRejected
+from kora.engine.fan_out import unseen
 from kora.engine.personal_publication import (
     record_simulation,
     saved_action,
@@ -55,7 +56,7 @@ from kora.ir.feedback import ReportTarget
 from kora.ir.graph_json import GraphValueRejected
 from kora.ir.json import JsonObject, JsonShapeError, JsonValue
 from kora.ir.personal_dag import personal_extension
-from kora.ir.personal_extensions import PublicationSpec, Signal
+from kora.ir.personal_extensions import PublicationSpec, Signal, StateFilter
 from kora.ir.structured_output import same_descriptor
 from kora.ir.transforms import InvalidTransform
 from kora.ir.vcs_ref import VcsRefValidationError, parse_vcs_ref
@@ -431,6 +432,18 @@ class AgentRecords:
                 raise RunResultUnavailable() from None
             return replace(request, command=profile)
         spec = request.extension
+        if isinstance(spec, StateFilter):
+            items = request.source.resolve(request.summaries).get("items")
+            async with self.database.read_snapshot() as reader:
+                value = await unseen(
+                    reader,
+                    namespace,
+                    request.source.run_id,
+                    spec.state_key,
+                    spec.key,
+                    items,
+                )
+            return replace(request, resolved=value)
         if isinstance(spec, Signal):
             async with self.database.read_snapshot() as reader:
                 value = await signal_output(reader, attempt_id, spec)

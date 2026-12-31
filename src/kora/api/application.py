@@ -38,6 +38,7 @@ from kora.api.graph_deployment_route import deployment_handler
 from kora.api.graph_preflight import preflight_handler
 from kora.api.graph_protection import ProtectionSettings
 from kora.api.graph_services import GraphServices
+from kora.api.graph_state import graph_state_handler
 from kora.api.inbox import InboxRoutes
 from kora.api.judge_worker import JudgeInstallation, TeamJudgePeer
 from kora.api.launchable_graphs import LaunchableGraphsRoute
@@ -205,6 +206,8 @@ class ClaimWorkSlot:
 _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
     {
         RouteName.CURRENT_SESSION,
+        RouteName.GRAPH_ROTATION,
+        RouteName.GRAPH_STATE,
         RouteName.GRAPH_PREFLIGHT,
         RouteName.RUN_RESULT,
         RouteName.EVAL_COMPARE,
@@ -263,6 +266,8 @@ _SERVICE_ROUTES: frozenset[RouteName] = frozenset(
 _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
     {
         RouteName.WORKER_CLAIMS,
+        RouteName.GRAPH_ROTATION,
+        RouteName.GRAPH_STATE,
         RouteName.GRAPH_PREFLIGHT,
         RouteName.GRAPH_VERSIONS,
         RouteName.GRAPH_RUNS,
@@ -724,6 +729,16 @@ def create_application(
     )
     framework.router.responses[422] = {"model": ApiErrorEnvelope}
     if deployment is not None:
+        if team is None:
+            for route in (RouteName.GRAPH_ROTATION, RouteName.GRAPH_STATE):
+                framework.add_api_route(
+                    route.value,
+                    graph_state_handler(
+                        deployment.database, rotation=route == RouteName.GRAPH_ROTATION
+                    ),
+                    methods=["GET"],
+                    operation_id="get_" + route.name.lower(),
+                )
         graph_body = {
             "requestBody": {
                 "required": True,

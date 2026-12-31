@@ -7,10 +7,18 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from kora.conformance.harness import ConformanceSink, Trace
+from kora.harness import Claude, Codex, Pi
 from kora.ir.json import JsonObject
-from kora.plugins.harness.codex.chatgpt import PERSONAL_DISABLED, PERSONAL_ENABLED
+from kora.plugins.harness.codex.chatgpt import (
+    DISABLED_FEATURES,
+    PERSONAL_ENABLED,
+    TEAM_DISABLED,
+    ChatGPTRefused,
+    check_servers,
+)
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.personal import (
     FRAME_BYTES,
@@ -332,11 +340,11 @@ def test_personal_launch_uses_only_the_operator_sign_in(tmp_path: Path) -> None:
         "CODEX_HOME": str(home),
         "CODEX_SQLITE_HOME": str(root),
     }
-    assert set(PERSONAL_DISABLED) == {
-        arg
-        for flag, arg in zip(launch.argv, launch.argv[1:], strict=False)
-        if flag == "--disable"
-    }
+    assert "--disable" not in launch.argv
+    assert "skills.bundled.enabled=false" not in launch.argv
+    assert "include_apps_instructions=false" not in launch.argv
+    assert 'history.persistence="none"' in launch.argv
+    assert "analytics.enabled=false" in launch.argv
     assert set(PERSONAL_ENABLED) == {
         arg
         for flag, arg in zip(launch.argv, launch.argv[1:], strict=False)
@@ -399,3 +407,118 @@ def test_uncertain_start_cannot_produce_an_absent_runner_receipt(
 
     assert closure.evidence is None
     assert not list(closure.registry.glob("*.first-closure.v1.json"))
+
+
+@pytest.mark.parametrize("harness", [Codex, Claude, Pi])
+def test_declared_feature_names_are_bounded_and_immutable(
+    harness: type[Codex] | type[Claude] | type[Pi],
+) -> None:
+    names = ["f" + str(index) for index in range(31)] + ["a" * 64]
+
+    options = harness(disabled_features=names)
+    explicit = harness(disabled_features=("apps",))
+    names.clear()
+
+    assert len(options.model_dump()["disabled_features"]) == 32
+    assert explicit.disabled_features == ("apps",)
+    assert not harness().model_fields_set
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        "apps",
+        {"apps"},
+        [1],
+        [b"apps"],
+        ["apps", "apps"],
+        [f"f{i}" for i in range(33)],
+        ["_bad"],
+        ["a" * 65],
+        ["Upper"],
+        ["a\n"],
+        ["аpps"],
+        ["--enable"],
+        ["a.b"],
+    ],
+)
+def test_rejects_invalid_feature_lists(names: object) -> None:
+    options = {"disabled_features": names}
+
+    with pytest.raises(ValidationError) as error:
+        Codex.model_validate(options)
+
+    assert error.value.error_count() > 0
+
+
+def test_explicit_disables_override_default_enables(tmp_path: Path) -> None:
+    workspace = AgentWorkspace.scratch(tmp_path / "work", "/bin")
+    settings = Codex(disabled_features=["apps", "shell_tool", "bundled_skills"])
+
+    launch = personal_launch(
+        tmp_path / "codex", tmp_path / "home", tmp_path, workspace, settings=settings
+    )
+    pairs = tuple(zip(launch.argv, launch.argv[1:], strict=False))
+
+    assert tuple(name for flag, name in pairs if flag == "--disable") == (
+        "apps",
+        "shell_tool",
+        "bundled_skills",
+    )
+    assert ("--enable", "shell_tool") not in pairs
+    assert "skills.bundled.enabled=false" in launch.argv
+    assert "include_apps_instructions=false" in launch.argv
+
+
+def test_explicit_empty_disables_conflict_with_workspace_defaults(
+    tmp_path: Path,
+) -> None:
+    workspace = AgentWorkspace.scratch(
+        tmp_path / "work", "/bin", disabled_features=("hooks",)
+    )
+    executable, home = tmp_path / "codex", tmp_path / "home"
+    settings = Codex(disabled_features=())
+
+    with pytest.raises(PersonalTurnError, match="conflicting_disabled_features"):
+        personal_launch(executable, home, tmp_path, workspace, settings=settings)
+    launch = personal_launch(executable, home, tmp_path, workspace)
+
+    assert ("--disable", "hooks") in zip(launch.argv, launch.argv[1:], strict=False)
+
+
+def test_team_keeps_locked_profile_and_refuses_plugin_servers(tmp_path: Path) -> None:
+    workspace = AgentWorkspace.scratch(tmp_path / "work", "/bin")
+    response: dict[str, object] = {
+        "data": [
+            {
+                "name": "video",
+                "runtimeStatus": "connected",
+                "tools": {},
+                "pluginId": "video-tool",
+            }
+        ],
+        "nextCursor": None,
+    }
+    names = frozenset({"video"})
+
+    launch = personal_launch(
+        tmp_path / "codex", tmp_path / "home", tmp_path, workspace, team=True
+    )
+    pairs = tuple(zip(launch.argv, launch.argv[1:], strict=False))
+    with pytest.raises(ChatGPTRefused):
+        check_servers(response, names, enabled=names, team=True)
+    with pytest.raises(PersonalTurnError, match="invalid_team_settings"):
+        personal_launch(
+            tmp_path / "codex",
+            tmp_path / "home",
+            tmp_path,
+            workspace,
+            team=True,
+            settings=Codex(disabled_features=["plugins"]),
+        )
+
+    assert set(DISABLED_FEATURES) <= set(TEAM_DISABLED)
+    assert {name for flag, name in pairs if flag == "--disable"} == set(TEAM_DISABLED)
+    assert not any(flag == "--enable" and name in TEAM_DISABLED for flag, name in pairs)
+    assert "skills.bundled.enabled=false" in launch.argv
+    assert "include_apps_instructions=false" in launch.argv

@@ -238,7 +238,31 @@ class Subgraph(GraphBody):
     source: IrSourceLocation | MISSING = MISSING
 
 
+class RotationTarget(IrRecord):
+    id: NodeId
+    params: IrJsonObjectField
+
+
+def distinct_targets(values: tuple[RotationTarget, ...]) -> tuple[RotationTarget, ...]:
+    if len({value.id for value in values}) != len(values):
+        raise ValueError("Use distinct rotation targets.")
+    if any(len(value.model_dump_json().encode()) > 8192 for value in values):
+        raise ValueError("Limit each rotation target to 8 KiB.")
+    return values
+
+
+class Rotation(IrRecord):
+    targets: Annotated[
+        tuple[RotationTarget, ...],
+        Field(min_length=1, max_length=64),
+        BeforeValidator(require_array),
+        AfterValidator(distinct_targets),
+    ]
+    on_failure: Literal["advance", "hold"] | MISSING = MISSING
+
+
 class Graph(GraphBody):
+    rotation: Rotation | MISSING = MISSING
     review: ReviewRule | MISSING = MISSING
     id: NodeId
     version: StrictStr | MISSING = MISSING

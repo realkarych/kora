@@ -5,6 +5,8 @@ import select
 import signal
 import subprocess
 import sys
+import tomllib
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,8 +16,8 @@ from kora.conformance.harness import ConformanceSink, Trace
 from kora.plugins.harness.codex.app_server_rpc import Notification, RpcError, RpcFailure
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.chatgpt import (
-    PERSONAL_DISABLED,
     PERSONAL_ENABLED,
+    TEAM_DISABLED,
     ChatGPTFailure,
     ChatGPTRefused,
     ChatGPTTurn,
@@ -23,7 +25,11 @@ from kora.plugins.harness.codex.chatgpt import (
     ephemeral_thread,
     run_chatgpt_turn,
 )
-from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
+from kora.plugins.harness.codex.launch_configuration import (
+    CODEX_VERSION,
+    MODEL_PROVIDER,
+    CodexLaunchProfile,
+)
 from kora.plugins.harness.codex.personal import verify_binary
 from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.codex.usage_events import UsageStamp
@@ -62,17 +68,28 @@ HOME = Path("/fixture/codex")
 WORK = Path("/fixture/work")
 SCRATCH = Path("/fixture/scratch")
 WORKSPACE = AgentWorkspace(WORK, (), (), "/usr/bin:/bin", False)
+TEAM_PROFILE = CodexLaunchProfile(
+    "fixture", "https://responses.example/v1", "workspace-write"
+)
 TAGS = '{"M1":"delivery","M2":"billing","M3":"delivery","M4":"delivery"}'
 
 
 def start(
-    connection: Wire, stop: asyncio.Event, sink: ConformanceSink
+    connection: Wire,
+    stop: asyncio.Event,
+    sink: ConformanceSink,
+    *,
+    workspace: AgentWorkspace = WORKSPACE,
+    profile: CodexLaunchProfile | None = None,
 ) -> asyncio.Task[ChatGPTTurn]:
+    async def authorize() -> None:
+        return None
+
     return connection.start(
         run_chatgpt_turn(
             connection.rpc,
             home=HOME,
-            workspace=WORKSPACE,
+            workspace=workspace,
             scratch=SCRATCH,
             prompt="Classify the messages",
             output_schema={"type": "object"},
@@ -81,6 +98,8 @@ def start(
             source_time=lambda: datetime(2026, 12, 16, tzinfo=UTC),
             next_usage_stamp=lambda: UsageStamp("observation-1", 1),
             stop=stop,
+            profile=profile,
+            authorize=authorize if profile is not None else None,
         )
     )
 
@@ -95,11 +114,13 @@ def reply(index: int, value: object) -> bytes:
     return frame({"id": index, "result": value})
 
 
-def configuration(scratch: Path, *, fault: str = "") -> dict[str, object]:
-    features = dict.fromkeys(PERSONAL_DISABLED, False) | dict.fromkeys(
-        PERSONAL_ENABLED, True
-    )
+def configuration(
+    scratch: Path, *, fault: str = "", team: bool = False
+) -> dict[str, object]:
+    features: dict[str, bool] = {name: True for name in PERSONAL_ENABLED}
     features["shell_tool"] = fault != "shell"
+    if team:
+        features.update(dict.fromkeys(TEAM_DISABLED, False))
     return {
         "model_provider": "openai",
         "web_search": "live",
@@ -492,6 +513,84 @@ async def test_personal_reroute_records_the_answering_model() -> None:
     (event,) = sink.events
     assert isinstance(event, UsageEvent)
     assert event.data.model == turn.model == "next"
+
+
+@pytest.mark.parametrize(
+    "workspace",
+    [
+        replace(WORKSPACE, disabled_features=("hooks",)),
+        replace(WORKSPACE, media=(Path("/staged/video.mp4"),)),
+        replace(WORKSPACE, mcp=True, mcp_servers=("video",)),
+    ],
+    ids=["disabled_features", "media", "mcp_servers"],
+)
+@pytest.mark.asyncio
+async def test_team_refuses_personal_workspace_settings_before_startup(
+    workspace: AgentWorkspace,
+) -> None:
+    async with wire() as connection:
+        task = start(
+            connection,
+            asyncio.Event(),
+            ConformanceSink(32, Trace()),
+            workspace=workspace,
+            profile=TEAM_PROFILE,
+        )
+
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.CONFIG
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize("kind", ["plugin", "pluginToolCall"])
+@pytest.mark.parametrize("method", ["item/started", "item/completed"])
+@pytest.mark.asyncio
+async def test_team_refuses_plugin_items(method: str, kind: str) -> None:
+    config = configuration(SCRATCH, team=True)
+    config.update(tomllib.loads(TEAM_PROFILE.provider_config()))
+    config.update(model=TEAM_PROFILE.model, model_provider=MODEL_PROVIDER)
+    started = thread(WORK)
+    started["modelProvider"] = MODEL_PROVIDER
+    fields(started["thread"])["modelProvider"] = MODEL_PROVIDER
+    responses: dict[str, object] = {
+        "initialize": {
+            "userAgent": f"kora/{CODEX_VERSION} (test)",
+            "platformFamily": "unix",
+            "platformOs": "linux" if sys.platform == "linux" else "macos",
+            "codexHome": str(HOME),
+        },
+        "account/read": {"requiresOpenaiAuth": False, "account": None},
+        "config/read": {"config": config},
+        "thread/start": started,
+        "mcpServerStatus/list": {"data": [], "nextCursor": None},
+        "turn/start": STARTED,
+    }
+    params = {
+        "threadId": THREAD_ID,
+        "turnId": TURN,
+        "item": {"id": "call", "type": kind, "pluginId": "video"},
+    }
+    async with wire() as connection:
+        task = start(
+            connection,
+            asyncio.Event(),
+            ConformanceSink(32, Trace()),
+            profile=TEAM_PROFILE,
+        )
+        for index, (name, response) in enumerate(responses.items(), 1):
+            await request(connection, name)
+            await connection.send(reply(index, response))
+            if name == "initialize":
+                await request(connection, "initialized")
+
+        await connection.send(frame({"method": method, "params": params}))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
 
 
 @pytest.mark.asyncio

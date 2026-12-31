@@ -8,6 +8,32 @@
         "^x-": {}
       },
       "properties": {
+        "disabled_features": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "maxLength": 32,
+          "title": "Disabled Features",
+          "type": "array",
+          "uniqueItems": true
+        },
+        "media": {
+          "items": {
+            "type": "string"
+          },
+          "maxLength": 16,
+          "title": "Media",
+          "type": "array"
+        },
+        "required_mcp": {
+          "items": {
+            "type": "string"
+          },
+          "maxLength": 16,
+          "title": "Required Mcp",
+          "type": "array"
+        },
         "harness": {
           "pattern": "^[a-z][a-z0-9_]*(:[a-z0-9][a-z0-9_.-]*)?(?![\\s\\S])",
           "title": "Harness",
@@ -921,6 +947,22 @@
         "^x-": {}
       },
       "properties": {
+        "max_items": {
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Max Items",
+          "type": "integer"
+        },
+        "state_key": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
+          "title": "State Key",
+          "type": "string"
+        },
+        "key": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
+          "title": "Key",
+          "type": "string"
+        },
         "body": {
           "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
           "title": "Body",
@@ -932,6 +974,7 @@
           "type": "string"
         },
         "max_parallel": {
+          "maximum": 8,
           "minimum": 1,
           "title": "Max Parallel",
           "type": "integer"
@@ -1110,6 +1153,9 @@
           },
           "title": "Nodes",
           "type": "object"
+        },
+        "rotation": {
+          "$ref": "#/$defs/Rotation"
         },
         "review": {
           "$ref": "#/$defs/ReviewRule"
@@ -1926,6 +1972,59 @@
         "baseline"
       ],
       "title": "ReviewRule",
+      "type": "object"
+    },
+    "Rotation": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "targets": {
+          "items": {
+            "$ref": "#/$defs/RotationTarget"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Targets",
+          "type": "array"
+        },
+        "on_failure": {
+          "enum": [
+            "advance",
+            "hold"
+          ],
+          "title": "On Failure",
+          "type": "string"
+        }
+      },
+      "required": [
+        "targets"
+      ],
+      "title": "Rotation",
+      "type": "object"
+    },
+    "RotationTarget": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^x-": {}
+      },
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
+          "title": "Id",
+          "type": "string"
+        },
+        "params": {
+          "title": "Params",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "params"
+      ],
+      "title": "RotationTarget",
       "type": "object"
     },
     "RuntimeSection": {

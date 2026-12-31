@@ -83,11 +83,11 @@ async def test_admission_discovery_migration_preserves_history_and_resumes(
 
         assert (upgraded.from_revision, upgraded.to_revision, upgraded.steps) == (
             "0029",
-            "personal_publication_0049",
-            20,
+            "state_rotation_fan_out_0050",
+            21,
         )
         assert repeated.steps == 0
-        assert revision == "personal_publication_0049"
+        assert revision == "state_rotation_fan_out_0050"
         assert before == after
         assert len(page.node_ids) == 2
         assert await migration_lock_count(database) == 0

@@ -221,10 +221,14 @@ class BranchConfig(IrRecord):
 
 
 class FanOutConfig(IrRecord):
+    max_items: Annotated[StrictInt, Field(ge=1, le=64)] | MISSING = MISSING
+    state_key: NodeId | MISSING = MISSING
+    key: NodeId | MISSING = MISSING
     body: NodeId
     over: NodeId
     max_parallel: (
-        Annotated[StrictInt, Field(ge=1), BeforeValidator(require_integer)] | MISSING
+        Annotated[StrictInt, Field(ge=1, le=8), BeforeValidator(require_integer)]
+        | MISSING
     ) = MISSING
     skip_failures: StrictBool | MISSING = MISSING
 
@@ -267,7 +271,19 @@ HarnessModel = Annotated[
 ]
 
 
+Feature = Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+DisabledFeatures = Annotated[
+    tuple[Feature, ...],
+    BeforeValidator(require_array),
+    Field(max_length=32, json_schema_extra={"uniqueItems": True}),
+    AfterValidator(unique_skills),
+]
+
+
 class AgentConfig(IrRecord):
+    disabled_features: DisabledFeatures | MISSING = MISSING
+    media: Annotated[Strings, Field(max_length=16)] | MISSING = MISSING
+    required_mcp: Annotated[Strings, Field(max_length=16)] | MISSING = MISSING
     harness: HarnessName
     images: Annotated[Strings, Field(max_length=4)] | MISSING = MISSING
     mcp: StrictBool | MISSING = MISSING

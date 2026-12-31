@@ -126,6 +126,7 @@ from kora.db.run_queue_index_v1 import (
 )
 from kora.db.run_reviews_v1 import run_review_elements
 from kora.db.run_revisions import revision_elements
+from kora.db.state_rotation_v1 import item_elements, rotation_elements, state_elements
 from kora.db.storage_address_fence_v1 import TABLE_NAME as STORAGE_ADDRESS_FENCE_TABLE
 from kora.db.storage_address_fence_v1 import storage_address_fence_elements_v1
 from kora.db.team_authorization_v1 import TABLES as TEAM_AUTHORIZATION_TABLES
@@ -1108,3 +1109,10 @@ eval_suite, eval_plan, eval_job, eval_observation, eval_action = (
 experiment, experiment_ticket, experiment_action = (
     Table(name, metadata, *elements()) for name, elements in EXPERIMENT_TABLES
 )
+
+
+graph_rotation_state: Table = Table(
+    "graph_rotation_state", metadata, *rotation_elements()
+)
+graph_state_entry: Table = Table("graph_state_entry", metadata, *state_elements())
+fan_out_item: Table = Table("fan_out_item", metadata, *item_elements())

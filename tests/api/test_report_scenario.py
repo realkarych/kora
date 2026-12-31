@@ -1,6 +1,7 @@
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+import os
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -114,6 +115,7 @@ def recorded_service(
     projects: PersonalRepositories | None = None,
     additional_agents: dict[PersonalHarness, Path] | None = None,
     edit: Callable[[AgentWorkspace], None] | None = None,
+    environment: Mapping[str, str] = os.environ,
 ) -> PersonalService:
     agents = RecordedPair() if pair is None else pair
 
@@ -295,6 +297,7 @@ def recorded_service(
         api_capture.diagnostics,
         harness=harness,
         repositories=projects,
+        environment=environment,
         additional_agents=additional_agents,
     )
 

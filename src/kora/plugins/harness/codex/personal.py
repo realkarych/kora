@@ -9,6 +9,7 @@ import stat
 import tempfile
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from enum import Enum
 from functools import partial
 from itertools import count
@@ -32,8 +33,8 @@ from kora.plugins.harness.codex.app_server_tools import ToolFailure, ToolRefused
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.app_server_usage import UsageError
 from kora.plugins.harness.codex.chatgpt import (
-    PERSONAL_DISABLED,
     PERSONAL_ENABLED,
+    TEAM_DISABLED,
     ChatGPTRefused,
     ChatGPTTurn,
     NativeItemRefused,
@@ -46,7 +47,8 @@ from kora.plugins.harness.codex.launch_configuration import (
 )
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
-from kora.plugins.harness.workspace import AgentWorkspace
+from kora.plugins.harness.media_staging import InvalidMedia, stage_media
+from kora.plugins.harness.workspace import AgentWorkspace, checked_features
 from kora.protocols.harness import EventSink
 from kora.protocols.lifetime import (
     EnvironmentVariable,
@@ -155,6 +157,21 @@ def verify_binary(
         target.chmod(0o500)
 
 
+def _disabled(settings: HarnessOptions, workspace: AgentWorkspace) -> tuple[str, ...]:
+    if "disabled_features" not in settings.model_fields_set:
+        return workspace.disabled_features
+    names: object = settings.model_dump(include={"disabled_features"}).get(
+        "disabled_features"
+    )
+    try:
+        configured = checked_features(names)
+    except ValueError:
+        raise PersonalTurnError("invalid_disabled_features") from None
+    if workspace.disabled_features and configured != workspace.disabled_features:
+        raise PersonalTurnError("conflicting_disabled_features")
+    return configured
+
+
 def personal_launch(
     executable: Path,
     home: Path,
@@ -164,8 +181,14 @@ def personal_launch(
     team: bool = False,
     settings: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ProcessLaunch:
-    if team and settings.model_fields_set:
+    if team and (
+        settings.model_fields_set
+        or workspace.disabled_features
+        or workspace.media
+        or workspace.mcp_servers
+    ):
         raise PersonalTurnError("invalid_team_settings")
+    disabled = TEAM_DISABLED if team else _disabled(settings, workspace)
     scratch = root / "scratch"
     scratch.mkdir(mode=0o700)
     project = json.dumps(str(workspace.root), ensure_ascii=False)
@@ -181,7 +204,7 @@ def personal_launch(
     )
     options = (
         *overrides,
-        "projects={" + project + '={trust_level="trusted"}}',
+        "projects={" + project + '={trust_level="untrusted"}}',
         f'model_provider="{MODEL_PROVIDER if team else "openai"}"',
         'approval_policy="never"',
         'approvals_reviewer="user"',
@@ -193,9 +216,13 @@ def personal_launch(
         'web_search="live"',
         "project_doc_max_bytes=32768",
         "include_environment_context=true",
-        "include_apps_instructions=false",
+        *(("include_apps_instructions=false",) if "apps" in disabled else ()),
         "skills.include_instructions=true",
-        "skills.bundled.enabled=false",
+        *(
+            ("skills.bundled.enabled=false",)
+            if team or "bundled_skills" in disabled
+            else ()
+        ),
         "allow_login_shell=false",
         'shell_environment_policy.inherit="none"',
         "shell_environment_policy.include_only=" + json.dumps(list(shell)),
@@ -219,8 +246,13 @@ def personal_launch(
         "--log-dir",
         str(root),
         *(arg for value in options for arg in ("-c", value)),
-        *(arg for name in PERSONAL_DISABLED for arg in ("--disable", name)),
-        *(arg for name in PERSONAL_ENABLED for arg in ("--enable", name)),
+        *(arg for name in disabled for arg in ("--disable", name)),
+        *(
+            arg
+            for name in PERSONAL_ENABLED
+            if name not in disabled
+            for arg in ("--enable", name)
+        ),
     )
     return app_server_launch(
         executable,
@@ -480,6 +512,16 @@ async def personal_process(
                 raise PersonalTurnError("executable_unavailable")
             verified = executable
         workspace = worktree or AgentWorkspace.scratch(root / "workspace", search_path)
+        if workspace.media:
+            if profile != ".codex":
+                raise PersonalTurnError("media_unsupported")
+            try:
+                staged = await joined(
+                    asyncio.to_thread(stage_media, workspace.media, root)
+                )
+            except (InvalidMedia, OSError):
+                raise PersonalTurnError("media_unavailable") from None
+            workspace = replace(workspace, media=staged)
         if stop.is_set():
             raise PersonalTurnError("turn_stop_before_start")
         remaining = deadline - asyncio.get_running_loop().time()
@@ -555,7 +597,9 @@ async def run_personal_turn(
         return await run_gated_chatgpt_turn(
             gate,
             home=home,
-            workspace=workspace,
+            workspace=replace(
+                workspace, disabled_features=_disabled(options, workspace)
+            ),
             scratch=root / "scratch",
             prompt=prompt,
             output_schema=output_schema,

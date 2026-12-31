@@ -72,3 +72,9 @@ kora schedule resume classify_support --json
 ```
 
 Убедитесь, что `"paused": false` и в `next_fire_at` появилась новая дата в UTC. Полный пример пятничного отчёта с CLI и MCP разобран в [`examples/friday-report/README.md`](https://github.com/realkarych/kora/blob/master/examples/friday-report/README.md).
+
+## Чередование целей по расписанию
+
+В Personal добавьте в `@graph` параметр `rotation=Rotation(targets=[RotationTarget(id="api", params={"path":"src/api"}), RotationTarget(id="cli", params={"path":"src/cli"})])`. Импортируйте оба класса из `kora.graph`. Идентификатор и параметры цели доступны в поле `_rotation` объекта `PARAMS`. При автоматическом выборе очередь сдвигается один раз при принятии запуска. Повторные попытки, пропуски и предварительные проверки её не меняют. Для повтора цели после ошибки задайте `on_failure="hold"`.
+
+Команда `kora rotation show component_hardening --json` показывает следующую цель. Ручной запуск `kora trigger component_hardening --rotation-target cli` сохраняет очередь.

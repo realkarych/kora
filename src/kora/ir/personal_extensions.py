@@ -16,7 +16,7 @@ from kora.ir.standard_schema_validation import validate_standard_schema
 from kora.ir.transforms import InvalidTransform
 
 Alias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
-EXTENSIONS = ("step", "wait", "evaluate", "publish")
+EXTENSIONS = ("step", "wait", "evaluate", "publish", "state_filter", "discover")
 
 
 class Extension(BaseModel):
@@ -36,6 +36,19 @@ class WorkerStep(Module):
 
 class Evaluator(Module):
     kind: Literal["evaluate"]
+
+
+class Discovery(Extension):
+    kind: Literal["discover"]
+    extensions: list[Annotated[str, Field(pattern=r"^\.[a-z0-9]{1,8}$")]] = Field(
+        min_length=1, max_length=16
+    )
+
+
+class StateFilter(Extension):
+    kind: Literal["state_filter"]
+    state_key: Alias
+    key: Alias = "id"
 
 
 class Signal(Extension):
@@ -102,7 +115,9 @@ class PublicationSpec(Extension):
         return self
 
 
-PersonalExtension = WorkerStep | Evaluator | Signal | PublicationSpec
+PersonalExtension = (
+    WorkerStep | Evaluator | Signal | PublicationSpec | StateFilter | Discovery
+)
 _SPEC = TypeAdapter(Annotated[PersonalExtension, Field(discriminator="kind")])
 
 

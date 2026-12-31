@@ -1,0 +1,102 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from kora.ir.agent_workspace import PersonalHarness
+from kora.plugins.harness.codex.probes import probe_capabilities
+from kora.protocols.personal_capabilities import CapabilityRequirements
+
+
+def test_codex_reports_only_enabled_capabilities_without_executing(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / ".codex"
+    home.mkdir()
+    env = {"HOME": str(tmp_path), "PATH": str(tmp_path)}
+    (tmp_path / "ffprobe").symlink_to(sys.executable)
+    (home / "config.toml").write_text(
+        '[plugins."video-tool@local"]\nenabled = true\n'
+        "[plugins.hidden]\nenabled = false\n"
+        '[mcp_servers.local]\ncommand = "ffprobe"\nargs = ["private-canary"]\n'
+        '[mcp_servers.hidden]\ncommand = "missing"\nenabled = false\n'
+        '[mcp_servers.remote]\nurl = "https://example.org/private-canary"\n'
+    )
+    requirements = CapabilityRequirements(
+        ("video-tool@local",), ("local", "remote"), ("ffprobe",)
+    )
+
+    report = probe_capabilities("codex", env, requirements)
+
+    assert report.failure is None
+    assert report.plugins == 1
+    assert report.mcp_servers == 2
+    assert report.media_tools == ("ffprobe",)
+    assert "private-canary" not in repr(report)
+
+
+@pytest.mark.parametrize("setting", ["enabled = false", "disabled = true"])
+def test_disabled_server_is_missing_only_when_explicitly_requested(
+    tmp_path: Path, setting: str
+) -> None:
+    home = tmp_path / ".codex"
+    home.mkdir()
+    (home / "config.toml").write_text(
+        f'[mcp_servers.hidden]\ncommand = "missing"\nrequired = true\n{setting}\n'
+    )
+    env = {"HOME": str(tmp_path), "PATH": str(tmp_path)}
+    required = CapabilityRequirements(mcp_servers=("hidden",))
+
+    report = probe_capabilities("codex", env)
+    requested = probe_capabilities("codex", env, required)
+
+    assert report.failure is None
+    assert report.mcp_servers == requested.mcp_servers == 0
+    assert requested.missing_mcp_servers == 1
+
+
+@pytest.mark.parametrize("agent", ["claude", "pi"])
+def test_personal_mcp_profile_detects_missing_dependencies(
+    tmp_path: Path, agent: PersonalHarness
+) -> None:
+    profile = tmp_path / (".claude" if agent == "claude" else ".pi/agent")
+    profile.mkdir(parents=True)
+    env = {"HOME": str(tmp_path), "PATH": str(tmp_path)}
+    (profile / "settings.json").write_text('{"enabledPlugins":{"available":true}}')
+    servers = {
+        "unavailable": {"command": "missing", "required": True},
+        "disabled": {"command": sys.executable, "disabled": True},
+    }
+    (profile / "mcp.json").write_text(json.dumps({"mcpServers": servers}))
+    required = CapabilityRequirements(("absent",), ("disabled", "absent"), ("ffmpeg",))
+
+    report = probe_capabilities(agent, env, required)
+
+    assert report.failure == "personal_capability_missing"
+    assert report.plugins == report.mcp_servers == 1
+    assert report.missing_plugins == report.missing_media_tools == 1
+    assert report.missing_mcp_servers == 3
+
+
+@pytest.mark.parametrize("fault", ["malformed", "oversize", "symlink", "writable"])
+def test_invalid_user_configuration_is_bounded_and_private(
+    tmp_path: Path, fault: str
+) -> None:
+    home = tmp_path / ".codex"
+    home.mkdir()
+    config = home / "config.toml"
+    if fault == "symlink":
+        config.symlink_to(tmp_path / "private-canary")
+    elif fault == "oversize":
+        config.write_bytes(b" " * (2**20 + 1))
+    elif fault == "writable":
+        config.touch()
+        config.chmod(0o622)
+    else:
+        config.write_text("private-canary = [")
+
+    report = probe_capabilities("codex", {"HOME": str(tmp_path)})
+
+    assert report.failure == "personal_capability_config_invalid"
+    assert "private-canary" not in repr(report)

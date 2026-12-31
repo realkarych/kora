@@ -12,11 +12,13 @@ from kora.ir.agent_secrets import (
 )
 from kora.ir.agent_workspace import (
     HARNESS_FIELDS,
+    LOCAL_FIELDS,
     PERSONAL_HARNESSES,
     HarnessOptions,
     PersonalHarness,
     RepositoryGrant,
     authorize_command,
+    local_options,
     pinned_workspace,
     repository_request,
     requires_repository,
@@ -262,7 +264,7 @@ class InstallationChecks:
             isinstance(config, CommandConfig)
             and len(config.cmd) == 3
             and config.cmd[0] == "kora-builtin"
-            and config.cmd[1] in EXTENSIONS
+            and config.cmd[1] in (*EXTENSIONS, "scatter", "collect", "rank")
             and not self.selection.personal
         ):
             self.refuse(
@@ -294,6 +296,33 @@ class InstallationChecks:
                 self.refuse(
                     "IR028",
                     "Team harness settings are pinned by the installation.",
+                    path + ("config",),
+                    node,
+                    name,
+                )
+        if isinstance(config, AgentConfig):
+            options = config.model_fields_set & LOCAL_FIELDS
+            if (
+                options
+                and config.workspace.repo == "local"
+                and (
+                    not self.selection.personal
+                    or not local_options(config.model_dump(mode="json"))
+                )
+            ) or (
+                (
+                    config.disabled_features is not MISSING
+                    or options & {"media", "required_mcp"}
+                )
+                and (
+                    not self.selection.personal
+                    or config.harness != "codex"
+                    or not local_options(config.model_dump(mode="json"))
+                )
+            ):
+                self.refuse(
+                    "IR028",
+                    "Use valid local inputs on a Personal Codex installation.",
                     path + ("config",),
                     node,
                     name,
@@ -446,6 +475,15 @@ def installation_findings(
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
+    if graph.rotation is not MISSING and not selection.personal:
+        checks.collector.add(
+            Diagnostic(
+                code="IR028",
+                message="Rotation requires a Personal installation.",
+                path=("graph", "rotation"),
+                hint=INSTALLATION_HINT,
+            )
+        )
     if (
         not selection.supports_dag
         and supported_dag(graph)

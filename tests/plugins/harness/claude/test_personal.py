@@ -139,6 +139,26 @@ def test_claude_sends_checked_attachments_in_stdin(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("attachment", ["skill", "image"])
+def test_checkout_rejects_external_attachments(tmp_path: Path, attachment: str) -> None:
+    root = tmp_path.resolve() / "work"
+    root.mkdir()
+    skill = root.parent / "SKILL.md"
+    skill.write_text("Private instructions")
+    workspace = AgentWorkspace(
+        root,
+        (SCREEN.resolve(),) if attachment == "image" else (),
+        (skill,) if attachment == "skill" else (),
+        "/bin",
+        False,
+    )
+
+    with pytest.raises(PersonalTurnError, match="invalid_attachment") as failure:
+        claude_input("review", workspace)
+
+    assert str(root.parent) not in str(failure.value)
+
+
 @pytest.mark.parametrize("fault", ["outside", "symlink", "oversized", "invalid"])
 def test_invalid_skill_is_refused_before_dispatch(tmp_path: Path, fault: str) -> None:
     root = tmp_path.resolve() / "work"

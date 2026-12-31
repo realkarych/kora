@@ -972,3 +972,41 @@ def routing():
     assert assessment["output_tokens"] == 10
     assert json.loads(invalid)["entry"]["assessment"]["judge"] == "error"
     assert b"private-canary" not in checked + invalid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [True, False])
+async def test_personal_doctor_reports_capability_checks_without_profile_values(
+    tmp_path: Path, missing: bool
+) -> None:
+    from kora.cli.doctor import DoctorReport
+    from kora.cli.personal import personal_checks
+    from kora.plugins.harness.codex.probes import probe_capabilities
+    from kora.protocols.personal_capabilities import CapabilityRequirements
+
+    profile = tmp_path / ".codex"
+    profile.mkdir()
+    (profile / "config.toml").write_text(
+        '[mcp_servers.test]\ncommand="codex"\nargs=["private-canary"]\n'
+    )
+    (tmp_path / "codex").symlink_to(sys.executable)
+    environment = {"HOME": str(tmp_path), "PATH": str(tmp_path)}
+    requirements = CapabilityRequirements(
+        mcp_servers=("absent" if missing else "test",)
+    )
+
+    checks = await personal_checks(
+        environment, None, False, probe=probe_capabilities, requirements=requirements
+    )
+    report = DoctorReport(checks)
+    rendered = report.render(as_json=True)
+    output = report.render(as_json=False)
+    check = json.loads(rendered)["checks"][-1]
+
+    assert check["check"] == "capabilities"
+    assert check["harness"] == "codex"
+    assert check["status"] == ("failed" if missing else "passed")
+    assert check["reason"] == ("personal_capability_missing" if missing else None)
+    assert "MCP servers 1" in output
+    assert "private-canary" not in rendered + output
+    assert str(tmp_path) not in rendered + output

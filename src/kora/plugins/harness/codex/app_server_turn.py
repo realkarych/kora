@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -16,6 +17,8 @@ from kora.plugins.harness.codex.app_server_rpc import (
     ControlRequest,
     Notification,
 )
+from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure, ChatGPTRefused
+from kora.plugins.harness.media_staging import MEDIA_TYPES
 from kora.plugins.harness.trace_capture import bind_codex
 
 TerminalStatus = Literal["completed", "failed", "interrupted"]
@@ -129,6 +132,18 @@ def terminal_observation(params: object, thread_id: str) -> TurnCompletion:
 def reject_premature_completion(notification: Notification) -> None:
     if notification.method == TERMINAL_METHOD:
         raise TurnError(TurnFailure.PREMATURE_COMPLETION)
+
+
+def media_prompt(prompt: str, media: tuple[Path, ...]) -> str:
+    if not media:
+        return prompt
+    attachments: list[dict[str, str]] = []
+    for path in media:
+        mime = MEDIA_TYPES.get(path.suffix.lower())
+        if mime is None:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        attachments.append({"path": str(path), "mime": mime})
+    return prompt + "\n\nRead-only local attachments (JSON)\n" + json.dumps(attachments)
 
 
 async def observe_app_server_turn(

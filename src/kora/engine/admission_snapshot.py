@@ -56,7 +56,7 @@ from kora.engine.graph_snapshot import (
 from kora.engine.locks import COMPONENT
 from kora.engine.readiness import PreparedReadiness
 from kora.engine.start_records import MAX_PARAMS_BYTES
-from kora.ir.personal_dag import MAX_NODES
+from kora.ir.personal_dag import MAX_EXPANDED_NODES
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
 
@@ -93,7 +93,7 @@ class AdmissionDependencies:
         self._run = run
         self._predecessors = (
             {node.path: node.predecessors for node in readiness.nodes}
-            if len(readiness.nodes) <= MAX_NODES
+            if len(readiness.nodes) <= MAX_EXPANDED_NODES
             else {}
         )
 

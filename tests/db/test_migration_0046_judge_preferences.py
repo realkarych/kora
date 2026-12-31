@@ -16,9 +16,9 @@ from kora.db.judge_preferences import StoredPreference, read_preference, save_pr
 from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
-from kora.db.personal_publication_v1 import PERSONAL_PUBLICATION_REVISION
 from kora.db.run_reviews import reserve
 from kora.db.run_reviews_v1 import RUN_REVIEWS_REVISION
+from kora.db.state_rotation_v1 import STATE_ROTATION_REVISION
 from kora.db.tables import judge_preference, run_review
 from kora.db.team_authorization_schema import judge_preferences_available
 from tests.db.cancel_cause_support import migration_lock_count
@@ -67,8 +67,8 @@ async def test_0045_upgrade_preserves_reviews_and_requires_explicit_opt_in(
     assert not prior_ready
     assert (upgrade.from_revision, upgrade.to_revision, upgrade.steps) == (
         RUN_REVIEWS_REVISION,
-        PERSONAL_PUBLICATION_REVISION,
-        4,
+        STATE_ROTATION_REVISION,
+        5,
     )
     assert ready
     assert current == history
@@ -81,7 +81,7 @@ async def test_0045_upgrade_preserves_reviews_and_requires_explicit_opt_in(
         repeat.from_revision
         == repeat.to_revision
         == revision
-        == PERSONAL_PUBLICATION_REVISION
+        == STATE_ROTATION_REVISION
     )
     assert actual == value
 
@@ -210,5 +210,5 @@ async def test_cancelled_0046_releases_lease_and_rolls_back_ddl_before_retry(
     assert held == ledger.outstanding == migrating.units_in_flight() == 0
     assert revision == RUN_REVIEWS_REVISION
     assert absent
-    assert retry.steps == 4
-    assert retry.to_revision == PERSONAL_PUBLICATION_REVISION
+    assert retry.steps == 5
+    assert retry.to_revision == STATE_ROTATION_REVISION

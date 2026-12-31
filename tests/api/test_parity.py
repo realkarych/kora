@@ -118,6 +118,8 @@ async def test_run_list_action_artifact_and_lineage_operations_are_in_parity(
     paths = await openapi_paths(database, app)
 
     operations = schema_operations(paths)
+    assert ("GET", "/api/v1/namespaces/{}/graphs/{}/rotation") in operations
+    assert ("GET", "/api/v1/namespaces/{}/graphs/{}/state") in operations
     assert ("GET", "/api/v1/namespaces/{}/personal-inbox") in operations
     assert ("POST", "/api/v1/namespaces/{}/personal-inbox/{}/ack") in operations
     assert ("GET", "/api/v1/namespaces/{}/runs") in operations

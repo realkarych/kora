@@ -1,9 +1,17 @@
+import asyncio
 import enum
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from kora.cli.app import CLI_COMPONENT
+from kora.ir.agent_workspace import PersonalHarness
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.protocols.personal_capabilities import (
+    NO_REQUIREMENTS,
+    CapabilityProbe,
+    CapabilityRequirements,
+)
 
 DOCTOR_CHECK_FINISHED: EventSpec = CATALOG.register(
     EventSpec(
@@ -46,6 +54,7 @@ class CheckName(enum.StrEnum):
     STATE_ROOT = "state_root"
     INSTALLATION = "installation"
     HARNESS = "harness"
+    CAPABILITIES = "capabilities"
 
 
 class CheckStatus(enum.StrEnum):
@@ -84,17 +93,68 @@ class CheckResult:
             "status": self.status.value,
             "reason": self.reason,
             "detail": self.detail,
-            **({"harness": self.subject} if self.name is CheckName.HARNESS else {}),
+            **(
+                {"harness": self.subject}
+                if self.name in (CheckName.HARNESS, CheckName.CAPABILITIES)
+                else {}
+            ),
         }
 
     def line(self) -> str:
         label = self.name.value
-        if self.name is CheckName.HARNESS and self.subject is not None:
+        if self.subject is not None:
             label += f" {self.subject}"
         if self.status is CheckStatus.PASSED:
             return f"{label} passed {self.detail}"
         hint = f". {self.detail}" if self.detail else ""
         return f"{label} failed {self.reason}{hint}"
+
+
+async def capability_checks(
+    harness: PersonalHarness,
+    environment: Mapping[str, str],
+    probe: CapabilityProbe | None = None,
+    requirements: CapabilityRequirements = NO_REQUIREMENTS,
+) -> tuple[CheckResult, ...]:
+    if probe is None:
+        if requirements == NO_REQUIREMENTS:
+            return ()
+        return (
+            CheckResult.failed(CheckName.CAPABILITIES, "probe_unavailable", harness),
+        )
+    report = await asyncio.to_thread(probe, harness, environment, requirements)
+    name = CheckName.CAPABILITIES
+    if report.invalid_config:
+        return (
+            CheckResult.failed(
+                name,
+                "personal_capability_config_invalid",
+                harness,
+                detail="Check your harness configuration and file permissions.",
+            ),
+        )
+    if report.failure:
+        return (
+            CheckResult.failed(
+                name,
+                report.failure,
+                harness,
+                detail=(
+                    f"Missing required plugins {report.missing_plugins}, "
+                    f"MCP servers {report.missing_mcp_servers}, "
+                    f"media tools {report.missing_media_tools}."
+                ),
+            ),
+        )
+    tools = ", ".join(report.media_tools) or "none"
+    return (
+        CheckResult.passed(
+            name,
+            f"Configured plugins {report.plugins}, MCP servers {report.mcp_servers}. "
+            f"Local media tools {tools}. Connections have not been tested.",
+            harness,
+        ),
+    )
 
 
 @dataclass(frozen=True)

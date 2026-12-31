@@ -9,12 +9,14 @@ from pydantic import Field, StrictInt, StringConstraints
 from kora.ir.agent_workspace import (
     AGENT_FIELDS,
     HARNESS_FIELDS,
+    LOCAL_FIELDS,
     PERSONAL_HARNESSES,
     HarnessOptions,
     PersonalHarness,
     RepositoryGrant,
     RepositoryRequest,
     commit_id,
+    local_options,
     pinned_workspace,
     repository_request,
 )
@@ -420,6 +422,8 @@ def _literal_request(
     except ValueError:
         raise FirstAgentMismatch() from None
     keys.update(supplied)
+    if not team and repository is None and local_options(config):
+        keys.update(config.keys() & LOCAL_FIELDS)
     policy: JsonObject = {}
     if team:
         keys.add("tool_policy")

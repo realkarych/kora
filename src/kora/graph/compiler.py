@@ -354,6 +354,11 @@ def lower(
                 "namespace": syntax.namespace,
                 "source": location(syntax.line),
                 "params": params,
+                **(
+                    {"rotation": syntax.rotation}
+                    if isinstance(syntax, DagSyntax) and syntax.rotation
+                    else {}
+                ),
                 "triggers": [{"kind": "manual"}],
                 "nodes": nodes,
                 **(

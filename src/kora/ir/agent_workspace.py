@@ -2,12 +2,20 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from hashlib import sha256
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import MISSING, BaseModel, ConfigDict
+from pydantic import (
+    MISSING,
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+)
 
-from kora.ir.config import Effort, HarnessModel, Temperature
+from kora.ir.config import Effort, Feature, HarnessModel, Temperature
 from kora.ir.json import JsonObject, JsonValue, fits_utf8
+from kora.ir.record import require_array
 from kora.ir.topology import AgentNode
 from kora.ir.vcs_ref_json import canonical_bytes
 
@@ -16,9 +24,24 @@ PERSONAL_HARNESSES: tuple[PersonalHarness, ...] = ("codex", "pi", "claude")
 AGENT_FIELDS = frozenset({"harness", "workspace", "output_schema", "prompt"})
 
 
+def _features(values: tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    if len(set(values)) != len(values):
+        raise ValueError("duplicate_disabled_feature")
+    return tuple(values)
+
+
 class HarnessOptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
+    disabled_features: (
+        Annotated[
+            tuple[Feature, ...] | list[Feature],
+            BeforeValidator(require_array),
+            Field(max_length=32),
+            AfterValidator(_features),
+        ]
+        | MISSING
+    ) = MISSING
     model: HarnessModel | MISSING = MISSING
     effort: Effort | MISSING = MISSING
     temperature: Temperature | MISSING = MISSING
@@ -91,33 +114,57 @@ def _files(value: JsonValue, maximum: int) -> tuple[str, ...] | None:
     return tuple(result)
 
 
+LOCAL_FIELDS = frozenset({"images", "skills", "mcp", "required_mcp", "media"})
+
+
+def local_options(config: JsonObject) -> bool:
+    images = _files(config.get("images", []), 4)
+    skills = _files(config.get("skills", []), 16)
+    media = _files(config.get("media", []), 16)
+    servers = _files(config.get("required_mcp", []), 16)
+    return (
+        images is not None
+        and all(name.lower().endswith(IMAGE_SUFFIXES) for name in images)
+        and skills is not None
+        and all(name.endswith("/SKILL.md") for name in skills)
+        and media is not None
+        and all(
+            not name.startswith("inputs.")
+            or re.fullmatch(
+                r"inputs[.][a-z][a-z0-9_]*(?:[.][A-Za-z_][A-Za-z0-9_]*)*", name
+            )
+            for name in media
+        )
+        and servers is not None
+        and all(project_name(server) for server in servers)
+        and isinstance(config.get("mcp", False), bool)
+        and (not servers or config.get("mcp") is True)
+    )
+
+
 def requires_repository(node: AgentNode) -> bool:
     config = node.config
     return (
-        config.images is not MISSING
-        or config.mcp is not MISSING
-        or (
-            config.harness in PERSONAL_HARNESSES
-            and not (
-                config.harness == "claude"
-                and any(output.type == "VcsRef" for output in node.outputs.values())
-                and (
-                    config.trust_repo_config is False
-                    or not any(
-                        output.type == "StructuredOutput"
-                        for output in node.outputs.values()
-                    )
+        config.harness in PERSONAL_HARNESSES
+        and not (
+            config.harness == "claude"
+            and any(output.type == "VcsRef" for output in node.outputs.values())
+            and (
+                config.trust_repo_config is False
+                or not any(
+                    output.type == "StructuredOutput"
+                    for output in node.outputs.values()
                 )
             )
-            and config.workspace.repo != "local"
-            and config.output_schema is not MISSING
         )
+        and config.workspace.repo != "local"
+        and config.output_schema is not MISSING
     )
 
 
 def repository_request(config: JsonObject) -> RepositoryRequest | None:
     if (
-        frozenset(config) - HARNESS_FIELDS - {"skills", "images", "mcp"} != AGENT_FIELDS
+        frozenset(config) - HARNESS_FIELDS - LOCAL_FIELDS != AGENT_FIELDS
         or config.get("harness") not in PERSONAL_HARNESSES
     ):
         return None

@@ -1405,6 +1405,7 @@ async def doctor_checks(
         from kora.cli.first_use import PLATFORM_HINT
         from kora.cli.personal import personal_checks
         from kora.client.personal import supported_platform
+        from kora.plugins.harness.codex.probes import probe_capabilities
 
         if supported_platform():
             record(CheckResult.passed(CheckName.PLATFORM, sys.platform))
@@ -1420,6 +1421,7 @@ async def doctor_checks(
             settings.codex,
             settings.pi,
             settings.claude,
+            probe=probe_capabilities,
         ):
             record(check)
         return DoctorReport(tuple(checks))
@@ -2120,6 +2122,40 @@ def compose_application(
             topology,
         )
 
+    rotation_app = typer.Typer(no_args_is_help=True)
+    app.add_typer(
+        rotation_app, name="rotation", help="Inspect Personal graph rotation."
+    )
+
+    @rotation_app.command(name="show")
+    def rotation_show(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.graphs import graph_state_command
+
+        graph_state_command(
+            profile(state_dir), diagnostics, namespace, graph, as_json, rotation=True
+        )
+
+    state_app = typer.Typer(no_args_is_help=True)
+    app.add_typer(state_app, name="state", help="Inspect Personal graph state.")
+
+    @state_app.command(name="show")
+    def state_show(
+        graph: str,
+        namespace: str | None = typer.Option(None, "--namespace"),
+        state_dir: StateDir = None,
+        as_json: bool = typer.Option(False, "--json"),
+    ) -> None:
+        from kora.cli.graphs import graph_state_command
+
+        graph_state_command(
+            profile(state_dir), diagnostics, namespace, graph, as_json, rotation=False
+        )
+
     @app.command(
         name="run",
         short_help="Deploy a graph, start it and wait for the saved result.",
@@ -2139,6 +2175,7 @@ def compose_application(
             typer.Option("--param", metavar="KEY=JSON", help="Repeat for each input."),
         ] = None,
         timeout: WaitTimeout = None,
+        rotation_target: str | None = typer.Option(None, "--rotation-target"),
         allow_unenforced_secrets: bool = typer.Option(
             False, "--allow-unenforced-secrets"
         ),
@@ -2158,6 +2195,7 @@ def compose_application(
                 idempotency_key,
                 allow_unenforced_secrets,
                 tuple(param or ()),
+                rotation_target_id=rotation_target,
                 wait=True,
                 timeout=timeout,
             ),
@@ -2191,6 +2229,7 @@ def compose_application(
                 "--param", help="A literal KEY=JSON value; repeat for each key."
             ),
         ] = None,
+        rotation_target: str | None = typer.Option(None, "--rotation-target"),
         allow_unenforced_secrets: bool = typer.Option(
             False, "--allow-unenforced-secrets"
         ),
@@ -2208,6 +2247,7 @@ def compose_application(
                 idempotency_key,
                 allow_unenforced_secrets,
                 tuple(param or ()),
+                rotation_target_id=rotation_target,
                 wait=wait,
                 timeout=timeout,
             ),

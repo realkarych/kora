@@ -172,7 +172,7 @@ ROUND_TRIPS: list[tuple[type[BaseModel], dict[str, object]]] = [
     (Retry, {"max_attempts": 1}),
     (
         FanOutConfig,
-        {"body": "b", "over": "o", "max_parallel": 10**400, "skip_failures": True},
+        {"body": "b", "over": "o", "max_parallel": 8, "skip_failures": True},
     ),
     *[
         (model, {**document, "x-label": [None, False, {"name": "value"}]})
@@ -252,6 +252,8 @@ INVALID_FIELDS: Sequence[tuple[type[BaseModel], str, object]] = (
         for model, field in ((FanOutConfig, "max_parallel"), (Retry, "max_attempts"))
         for value in (0, -1, 1.5, True, "1", float("nan"), float("inf"))
     ]
+    + [(FanOutConfig, "max_parallel", value) for value in (9, 10**400)]
+    + [(FanOutConfig, "max_items", value) for value in (0, 65, True, "1")]
     + [(Retry, "max_attempts", 101)]
     + [
         (Retry, "backoff_coefficient", value)

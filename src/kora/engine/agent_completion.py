@@ -58,6 +58,7 @@ from kora.engine.expiry_context import (
     ExpiryState,
     bounded_json,
 )
+from kora.engine.fan_out import cancelled_item, create_items, finish_item
 from kora.engine.graph_cel_facts import checked_saved_facts
 from kora.engine.graph_execution_contract import ExecutionContractReadLimits
 from kora.engine.graph_output_sources import object_at
@@ -508,10 +509,27 @@ async def _advance_successor(
     state = {row.node_path: row for row in rows}
     if len(rows) != len(nodes) or state.keys() != nodes.keys():
         raise AgentCompletionRefused()
+    source = nodes[agent]
+    if source.batch is not None and success:
+        if inputs is None:
+            raise AgentCompletionRefused()
+        await create_items(
+            authority,
+            state[str(source.batch["wrapper"])].id,
+            source.batch,
+            inputs.summary,
+        )
+    closed: set[str] = set()
+    if source.mapped is not None:
+        closed = await finish_item(
+            authority, agent, attempt_id, success, nodes[source.mapped].collect_skips
+        )
     pending = False
     failure = None
     facts = None
     for target in readiness.nodes:
+        if target.path in closed:
+            continue
         row = state[target.path]
         if row.status != "pending":
             pending |= row.status in ("ready", "queued", "running", "waiting")
@@ -997,7 +1015,16 @@ async def close_cancelled_attempt(
         or current.run.namespace_id != authority.scope.namespace_id
         or current.run.graph_id != authority.scope.graph_id
         or current.run.graph_version_id != authority.scope.version_id
-        or current.run.status != ("running" if rejected_body else "cancelled")
+        or (
+            current.run.status != ("running" if rejected_body else "cancelled")
+            and not (
+                personal_codex
+                and rejected_body is None
+                and current.run.status in ("failed", "running")
+                and saved.cancel_cause == "cancel"
+                and await cancelled_item(authority, saved.id)
+            )
+        )
         or (
             rejected_body is not None
             and (node.top_level or saved.cancel_cause != "cancel")

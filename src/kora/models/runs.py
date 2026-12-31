@@ -13,6 +13,9 @@ RunReference = Annotated[StrictStr, Field(pattern=r"^run_[0-9A-HJKMNP-TV-Z]{26}$
 
 
 class TriggerRequest(WireRecord):
+    rotation_target_id: (
+        Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")] | None
+    ) = None
     params: OpaqueObject
     graph_version: GraphVersionReference | None = None
     allow_unenforced_secrets: StrictBool = False

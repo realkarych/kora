@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 from ssl import SSLContext
 
+from pydantic import MISSING
 from sqlalchemy.exc import SQLAlchemyError
 
 from kora.api.action_status import RunActionsRoute
@@ -64,7 +65,14 @@ from kora.db.connection import Database, DatabaseSnapshotRejected
 from kora.db.identifiers import IdentifierGenerator
 from kora.engine.admission_initialization import AdmissionInitialization
 from kora.engine.worker_claim_poll import WorkerClaimPoll
+from kora.ir.agent_secrets import execution_nodes
 from kora.ir.agent_workspace import PersonalHarness
+from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
+from kora.ir.diagnostics import Diagnostic
+from kora.ir.document import GraphDocument
+from kora.ir.personal_dag import personal_extension
+from kora.ir.personal_extensions import Discovery, PublicationSpec
+from kora.ir.topology import AgentNode, CommandNode
 from kora.models.first_agent import FirstAgentInstallation, FirstAgentProvider
 from kora.models.worker_claims import WorkerClaim
 from kora.models.workers import WorkerRegistration
@@ -80,11 +88,14 @@ from kora.observability import (
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.claude.personal import claude_mcp_config
 from kora.plugins.harness.codex.personal import PersonalTurnError
+from kora.plugins.harness.codex.probes import probe_capabilities
 from kora.plugins.harness.pi.personal import mcp_config
 from kora.plugins.publisher.live import GitHubTools, live_bindings
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.plugins.vcs.git.github_app import assertion
 from kora.plugins.vcs.git.github_http import GitHubTransportError, github_exchange
+from kora.plugins.vcs.git.personal import WorktreeError
+from kora.protocols.personal_capabilities import CapabilityRequirements
 from kora.protocols.publisher import Binding, PublisherRefused
 from kora.protocols.time import Clock
 from kora.runner.filesystem import FilesystemError
@@ -121,6 +132,7 @@ from kora.standalone.personal_recovery import PersonalRecovery
 from kora.standalone.personal_repositories import (
     PersonalRepositories,
     RepositoryConfigurationError,
+    local_file,
 )
 from kora.standalone.personal_worker import PersonalWorker
 from kora.standalone.report_result import (
@@ -180,6 +192,21 @@ class PersonalService:
         self.judge_installation = judge_installation
         self.benchmark_provider = benchmark_provider
         self.root = self.data_directory(database)
+        self.environment = {
+            k: environment[k] for k in ("HOME", "PATH") if k in environment
+        }
+        self.repositories = replace(
+            self.repositories,
+            media_root=Path(
+                environment.get("KORA_MEDIA_ROOT", str(self.root / "media"))
+            ),
+            skills_root=Path(
+                environment.get(
+                    "KORA_SKILLS_ROOT",
+                    str(Path(environment.get("HOME", "")) / ".codex" / "skills"),
+                )
+            ),
+        )
         location = self.root.stat()
         domain = sha256(f"{location.st_dev}:{location.st_ino}".encode()).hexdigest()
         self.recovery = PersonalRecovery(self.root, "domain-" + domain, clock)
@@ -240,6 +267,87 @@ class PersonalService:
             closure_limits=(profile.limits.history, profile.limits.worker_bytes),
         )
 
+    def _check_capabilities(self, document: GraphDocument) -> DiagnosticCollection:
+        findings = DiagnosticCollector()
+        checked: set[bytes] = set()
+        for name, node, path in execution_nodes(document):
+            if not isinstance(node, (AgentNode, CommandNode)):
+                continue
+            signature = node.config.model_dump_json().encode()
+            if signature in checked:
+                continue
+            checked.add(signature)
+            failures: list[str] = []
+            if isinstance(node, CommandNode):
+                spec = personal_extension(
+                    node.config.model_dump(mode="json", by_alias=True)
+                )
+                if isinstance(spec, Discovery):
+                    root = self.repositories.media_root
+                    if (
+                        root is None
+                        or not root.is_absolute()
+                        or not os.access(root, os.R_OK | os.X_OK)
+                        or not root.is_dir()
+                    ):
+                        failures.append("Set KORA_MEDIA_ROOT to a readable directory.")
+                if isinstance(spec, PublicationSpec) and spec.mode == "live":
+                    binding = self.bindings.get(spec.destination)
+                    if binding is None or not binding.target.personal_direct:
+                        failures.append(
+                            "Install the live destination in KORA_PERSONAL_PUBLISHERS."
+                        )
+            else:
+                config = node.config
+                for harness, executable in self.executables.items():
+                    if harness != config.harness:
+                        continue
+                    if not executable.is_file() or not os.access(executable, os.X_OK):
+                        failures.append("Install the configured harness executable.")
+                    required = (
+                        () if config.required_mcp is MISSING else config.required_mcp
+                    )
+                    if (
+                        config.mcp is True
+                        and probe_capabilities(
+                            harness,
+                            self.environment,
+                            CapabilityRequirements(mcp_servers=required),
+                        ).failure
+                    ):
+                        failures.append(
+                            "Enable the required MCP servers in the harness."
+                        )
+                    break
+                else:
+                    failures.append("Configure the requested Personal harness.")
+                try:
+                    if config.workspace.repo == "local":
+                        if config.skills is not MISSING:
+                            self.repositories.local_skills(config.skills)
+                        if config.images is not MISSING:
+                            for image in config.images:
+                                local_file(self.repositories.media_root, image)
+                    if config.media is not MISSING:
+                        for attachment in config.media:
+                            if not attachment.startswith("inputs."):
+                                local_file(self.repositories.media_root, attachment)
+                except (OSError, ValueError, RuntimeError, WorktreeError):
+                    failures.append(
+                        "Check files under KORA_SKILLS_ROOT and KORA_MEDIA_ROOT."
+                    )
+            for hint in failures:
+                findings.add(
+                    Diagnostic(
+                        code="IR028",
+                        message="A required Personal capability is unavailable.",
+                        path=(*path, "config"),
+                        node=name,
+                        hint=hint,
+                    )
+                )
+        return findings.finish()
+
     def application(
         self,
         preparer: DeploymentPreparer,
@@ -249,7 +357,13 @@ class PersonalService:
     ) -> ApiExchange:
         database = self.database
         authentication = StaticTokenAuthenticator({}, database)
-        deployment = GraphServices(database, preparer, self.selection, self.identifiers)
+        deployment = GraphServices(
+            database,
+            preparer,
+            self.selection,
+            self.identifiers,
+            capability_check=self._check_capabilities,
+        )
         self.scheduler.triggers = WeeklyRunner(deployment, self.clock).tick
         return create_application(
             authentication,

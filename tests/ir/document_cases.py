@@ -286,6 +286,13 @@ POPULATED[Graph] = {
         },
     ],
     "overlap": "queue",
+    "rotation": {
+        "targets": [
+            {"id": "api", "params": {"path": "src"}},
+            {"id": "cli", "params": {}},
+        ],
+        "on_failure": "hold",
+    },
     "target": {
         "key": {"from": "first", "output": "result", "path": "target"},
         "on_active": "defer",

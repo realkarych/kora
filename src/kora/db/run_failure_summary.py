@@ -8,7 +8,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql.elements import ColumnElement
 
-from kora.db.tables import NON_TERMINAL_ATTEMPT_STATUSES, attempt, node_instance, run
+from kora.db.tables import (
+    NON_TERMINAL_ATTEMPT_STATUSES,
+    attempt,
+    fan_out_item,
+    node_instance,
+    run,
+)
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import POSTGRESQL
 from kora.ir import ErrorClass
@@ -80,12 +86,26 @@ def failure_summary_statement(
         .where(run.c.namespace_id == namespace_id, run.c.id == run_id)
         .cte("failure_owner")
     )
+    wrapper = node_instance.alias("collector")
+    recovered = (
+        select(fan_out_item.c.item_index)
+        .join(wrapper, wrapper.c.id == fan_out_item.c.fan_out_node_instance_id)
+        .where(
+            fan_out_item.c.run_id == run_id,
+            fan_out_item.c.child_node_prefix == node_instance.c.node_path,
+            fan_out_item.c.status == "failed",
+            wrapper.c.run_id == run_id,
+            wrapper.c.status == "succeeded",
+        )
+        .exists()
+    )
     failures = (
         select(node_instance.c.id, node_instance.c.node_path, node_instance.c.status)
         .join(owner, owner.c.id == node_instance.c.run_id)
         .where(
             node_instance.c.top_level.is_(True),
             node_instance.c.status.in_(FAILURE_STATES),
+            ~recovered,
         )
         .cte("failed_top_level")
     )
