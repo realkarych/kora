@@ -123,7 +123,13 @@ class Judge:
         )
 
 
-async def recorded(database: Database, count: int = 1) -> Saved:
+async def recorded(
+    database: Database,
+    count: int = 1,
+    *,
+    attempts_per_step: tuple[int, ...] = (1,),
+    events: int | None = None,
+) -> Saved:
     saved = await saved_runs(
         database,
         count,
@@ -148,36 +154,52 @@ async def recorded(database: Database, count: int = 1) -> Saved:
             )
         )
         for index, (identity, result) in enumerate(saved.records.items()):
-            node = await seed.node(identity[4:], "triage", "succeeded")
-            attempt = await seed.attempt(node, "succeeded")
-            for kind in (
-                "run.created",
-                "run.started",
-                "node.queued",
-                "attempt.claimed",
-                "attempt.succeeded",
-                "node.succeeded",
-                "run.succeeded",
-            ):
-                await writer.execute(
-                    insert(event).values(
-                        id=seed.new_id(),
-                        namespace_id=saved.namespace,
-                        run_id=identity[4:],
-                        node_instance_id=None if kind.startswith("run.") else node,
-                        attempt_id=attempt
-                        if kind.startswith("attempt.") or kind == "node.queued"
-                        else None,
-                        kind=kind,
-                        at=START,
-                        actor={"kind": "system", "component": "scheduler"},
-                        payload={},
-                        **seed.stamps(),
+            journal: list[tuple[str, str | None, str | None]] = [
+                ("run.created", None, None),
+                ("run.started", None, None),
+            ]
+            paths = [f"step_{i}" for i in range(len(attempts_per_step) - 1)]
+            paths.append("triage")
+            nodes = await seed.nodes(identity[4:], paths, "succeeded", True)
+            attempts: list[str] = []
+            for node, total in zip(nodes, attempts_per_step, strict=True):
+                for number in range(1, total + 1):
+                    status = "succeeded" if number == total else "failed"
+                    attempt_id = await seed.attempt(node, status, number)
+                    attempts.append(attempt_id)
+                    journal.extend(
+                        [
+                            ("node.queued", node, attempt_id),
+                            ("attempt.claimed", node, attempt_id),
+                            (f"attempt.{status}", node, attempt_id),
+                        ]
                     )
-                )
+                journal.append(("node.succeeded", node, None))
+            if events is not None:
+                assert events > len(journal)
+                journal.extend([("note", None, None)] * (events - len(journal) - 1))
+            journal.append(("run.succeeded", None, None))
+            await writer.execute(
+                insert(event),
+                [
+                    {
+                        "id": seed.new_id(),
+                        "namespace_id": saved.namespace,
+                        "run_id": identity[4:],
+                        "node_instance_id": node_id,
+                        "attempt_id": attempt_id,
+                        "kind": kind,
+                        "at": START,
+                        "actor": {"kind": "system", "component": "scheduler"},
+                        "payload": {},
+                        **seed.stamps(),
+                    }
+                    for kind, node_id, attempt_id in journal
+                ],
+            )
             saved.records[identity] = result.model_copy(
                 update={
-                    "attempt_id": "att_" + attempt,
+                    "attempt_id": "att_" + attempts[-1],
                     "output": OpaqueObject(
                         {
                             "next_action": "get_upstream_log",
@@ -315,6 +337,7 @@ async def test_review_openapi_cli_and_mcp(
             {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
         )
         try:
+            listed = await session.request("tools/list", {})
             posted = await client.post(path, json=ASSESS, headers=HEADERS)
             read = await client.get(path, headers=HEADERS)
             cli = await kora([*command, "--action"], env, stdin=canonical_bytes(ASSESS))
@@ -355,6 +378,25 @@ async def test_review_openapi_cli_and_mcp(
     assert child(
         document, "components", "schemas", "ReviewCommand", "properties", "operation"
     )["discriminator"]
+    tools = child(listed, "result")["tools"]
+    assert isinstance(tools, list)
+    review = next(
+        tool
+        for tool in tools
+        if isinstance(tool, dict) and tool["name"] == "kora_run_review"
+    )
+    for schemas in (
+        child(document, "components", "schemas"),
+        child(review, "inputSchema", "$defs"),
+    ):
+        recorded_limit = child(schemas, "MatrixLimits", "properties", "max_attempts")
+        matrix = child(schemas, "MatrixRequest")
+        assert child(matrix, "if", "properties", "mode")["const"] == "live"
+        live_limit = child(
+            matrix, "then", "properties", "limits", "properties", "max_attempts"
+        )
+        assert recorded_limit["default"] == recorded_limit["maximum"] == 64
+        assert live_limit["default"] == live_limit["maximum"] == 4
     assert posted.status_code == read.status_code == 200, posted.text + read.text
     assert code == cli.code == listing.code == 0, stderr
     assert (

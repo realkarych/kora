@@ -50,6 +50,7 @@ from tests.api.support import (
     client_for,
     deployment_services,
 )
+from tests.api.test_eval_compare import Saved
 from tests.api.test_run_review import DRAFT, HEADERS, PATH, recorded
 from tests.cli.process import kora
 from tests.client.support import running_app
@@ -245,12 +246,166 @@ def live(cases: tuple[ReviewedCase, ...], provider: Harness) -> JsonObject:
     ).model_dump(mode="json")
 
 
+def recorded_matrix(saved: Saved, case: ReviewedCase) -> JsonObject:
+    return MatrixRequest(
+        action="matrix_preview",
+        mode="recorded",
+        cases=(case,),
+        variants=(
+            MatrixVariant(
+                variant_id="current",
+                version_id=case.version_id,
+                recordings=(case.run_id,),
+                human_minutes=(3,),
+            ),
+            MatrixVariant(
+                variant_id="candidate",
+                version_id=saved.request.candidate_version_id,
+                recordings=(saved.request.cases[0].candidate_run_id,),
+            ),
+        ),
+    ).model_dump(mode="json", exclude={"limits"})
+
+
 async def send(
     client: httpx.AsyncClient, path: str, key: str, operation: JsonObject
 ) -> httpx.Response:
     return await client.post(
         path, json={"key": key, "operation": operation}, headers=HEADERS
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attempts_per_step", "events", "allowed"),
+    [
+        pytest.param((1,) * 8, 35, True, id="eight-steps"),
+        pytest.param((2,) * 32, 400, True, id="64-attempts-400-events"),
+        pytest.param((2,) * 31 + (3,), 400, False, id="65-attempts"),
+        pytest.param((2,) * 32, 401, False, id="401-events"),
+    ],
+)
+async def test_per_recording_limits(
+    database: Database,
+    api_capture: Capture,
+    attempts_per_step: tuple[int, ...],
+    events: int,
+    allowed: bool,
+) -> None:
+    saved = await recorded(database, attempts_per_step=attempts_per_step, events=events)
+    pair = saved.request.cases[0]
+    path = PATH.format(run=pair.baseline_run_id)
+    async with client_for(saved.app(api_capture)) as client:
+        (case,) = await examples(
+            client, (pair.baseline_run_id,), labels=("get_upstream_log",)
+        )
+        paired: JsonObject = {
+            "action": "preview",
+            "cases": [
+                {
+                    "example": case.model_dump(mode="json"),
+                    "candidate_run_id": pair.candidate_run_id,
+                }
+            ],
+        }
+        matrix = recorded_matrix(saved, case)
+
+        preview = await send(client, path, "paired", paired)
+        plan = await send(client, path, "matrix", matrix)
+        assert plan.status_code == 200, plan.text
+        info = plan.json()["entry"]["matrix"]
+        result = await send(
+            client,
+            path,
+            "execute",
+            {
+                **matrix,
+                "action": "matrix_run",
+                "limits": {"max_attempts": 64},
+                "plan_digest": info["plan_digest"],
+                "accept_unknown_or_over": True,
+            },
+        )
+        comparison = None
+        if allowed:
+            assert preview.status_code == 200, preview.text
+            comparison = await send(
+                client,
+                path,
+                "compare",
+                {
+                    **paired,
+                    "action": "benchmark",
+                    "plan_digest": preview.json()["entry"]["comparison"]["plan_digest"],
+                    "accept_unknown_or_over": True,
+                },
+            )
+
+    assert info["limits"]["max_attempts"] == 64
+    assert info["limits"]["max_events"] == 400
+    assert [c["issue"] for c in info["preflight"]] == [
+        None if allowed else "recording_limit"
+    ] * 2
+    if not allowed:
+        assert preview.status_code == 422
+        assert result.status_code == 409
+        assert not saved.reads
+        return
+    assert comparison is not None
+    assert comparison.status_code == 200, comparison.text
+    assert result.status_code == 200, result.text
+    report = result.json()["entry"]["matrix"]
+    scores = comparison.json()["entry"]["comparison"]
+    assert scores["state"] == report["state"] == "finished"
+    assert scores["plan_digest"] == preview.json()["entry"]["comparison"]["plan_digest"]
+    assert report["plan_digest"] == info["plan_digest"]
+    assert report["limits"] == info["limits"]
+    assert scores["cases"][0]["change"] == report["rows"][1]["change"] == "regressed"
+    assert scores["live_calls"] == 0
+
+
+@pytest.mark.asyncio
+async def test_recorded_matrix_respects_requested_limits(
+    database: Database, api_capture: Capture
+) -> None:
+    saved = await recorded(database, attempts_per_step=(1,) * 8)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    async with client_for(saved.app(api_capture)) as client:
+        (case,) = await examples(client, (identity,))
+        matrix = recorded_matrix(saved, case)
+
+        async def preview(limits: JsonObject) -> httpx.Response:
+            return await send(client, path, "preview", {**matrix, "limits": limits})
+
+        requested: JsonObject = {"max_attempts": 8, "max_events": 35}
+
+        partial = await preview({"max_parallel": 2})
+        smaller = await preview({"max_attempts": 4})
+        exact = await preview(requested)
+        too_many = await preview({"max_attempts": 65})
+        too_long = await preview({"max_events": 401})
+        assert exact.status_code == 200, exact.text
+        operation: JsonObject = {
+            **matrix,
+            "action": "matrix_run",
+            "plan_digest": exact.json()["entry"]["matrix"]["plan_digest"],
+            "accept_unknown_or_over": True,
+        }
+        changed = await send(client, path, "changed", operation)
+        result = await send(client, path, "execute", {**operation, "limits": requested})
+
+    assert partial.json()["entry"]["matrix"]["limits"]["max_attempts"] == 64
+    blocked = smaller.json()["entry"]["matrix"]
+    assert blocked["limits"]["max_attempts"] == 4
+    assert [c["issue"] for c in blocked["preflight"]] == ["recording_limit"] * 2
+    assert too_many.status_code == too_long.status_code == 422
+    assert changed.status_code == 409
+    assert result.status_code == 200, result.text
+    limits = result.json()["entry"]["matrix"]["limits"]
+    assert limits == exact.json()["entry"]["matrix"]["limits"]
+    assert limits["max_attempts"] == 8
+    assert limits["max_events"] == 35
 
 
 @pytest.mark.asyncio
@@ -289,6 +444,7 @@ async def test_same_pinned_version_live_matrix(
     assert denied.status_code == budget.status_code == stale.status_code == 409
     assert result.status_code == 200, result.text
     assert replay.content == result.content
+    assert info["limits"]["max_attempts"] == 4
     assert info["usd_estimate"] is None
     assert info["known_usd"] == "0.16"
     assert (info["trials"], info["with_model"], info["without_model"]) == (16, 12, 4)
@@ -341,6 +497,9 @@ async def test_preflight_and_mode_refusals(
         oversized = await send(
             client, path, "limits", {**request, "limits": {"max_trials": 1}}
         )
+        attempts = await send(
+            client, path, "attempts", {**request, "limits": {"max_attempts": 5}}
+        )
 
     assert {cell["issue"] for cell in report["preflight"]} == {
         None,
@@ -348,7 +507,7 @@ async def test_preflight_and_mode_refusals(
         "profile_unavailable",
     }
     assert denied.status_code == 409
-    assert mixed.status_code == oversized.status_code == 422
+    assert mixed.status_code == oversized.status_code == attempts.status_code == 422
     assert provider.calls == []
 
 
@@ -433,7 +592,7 @@ async def test_matrix_http_cli_mcp(
         app = live_app(database, api_capture, provider)
         saved = None
     else:
-        saved = await recorded(database)
+        saved = await recorded(database, attempts_per_step=(1,) * 8)
         identity = saved.request.cases[0].baseline_run_id
         app = create_application(
             StaticTokenAuthenticator({}, database),
@@ -451,25 +610,9 @@ async def test_matrix_http_cli_mcp(
         cases = await examples(client, (identity,))
         if saved is None:
             operation = live(cases, provider)
+            operation.pop("limits")
         else:
-            operation = MatrixRequest(
-                action="matrix_preview",
-                mode="recorded",
-                cases=cases,
-                variants=(
-                    MatrixVariant(
-                        variant_id="current",
-                        version_id=cases[0].version_id,
-                        recordings=(identity,),
-                        human_minutes=(3,),
-                    ),
-                    MatrixVariant(
-                        variant_id="candidate",
-                        version_id=saved.request.candidate_version_id,
-                        recordings=(saved.request.cases[0].candidate_run_id,),
-                    ),
-                ),
-            ).model_dump(mode="json")
+            operation = recorded_matrix(saved, cases[0])
         preview = await send(client, path, "preview", operation)
         assert preview.status_code == 200, preview.text
         digest = preview.json()["entry"]["matrix"]["plan_digest"]
@@ -525,6 +668,7 @@ async def test_matrix_http_cli_mcp(
     )
     report = response.json()["entry"]["matrix"]
     assert report["state"] == "finished"
+    assert report["limits"]["max_attempts"] == (4 if fresh else 64)
     if fresh:
         assert report["mode"] == "live"
         assert len(provider.calls) == 6

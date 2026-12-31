@@ -27,6 +27,7 @@ from kora.engine.eval_benchmark import (
 )
 from kora.engine.eval_costs import Effort
 from kora.ir.cost import RunCost
+from kora.models.live_benchmark import RECORDED_ATTEMPTS
 from kora.models.run_events import RunIdentity
 from kora.models.run_review import (
     BenchmarkReport,
@@ -38,7 +39,11 @@ from kora.models.run_review import (
 )
 
 LIMITS = TrialLimits(
-    max_trials=36, max_attempts=4, max_events=400, timeout_seconds=5, max_parallel=1
+    max_trials=36,
+    max_attempts=RECORDED_ATTEMPTS,
+    max_events=400,
+    timeout_seconds=5,
+    max_parallel=1,
 )
 ISOLATION = Isolation(
     isolated=True, publication=False, production_triggers=False, external_writes=False

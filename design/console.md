@@ -208,7 +208,7 @@ Choose **Save AI judge** or **Discard changes** before **Assess**. Saving sends 
 
 In **Build a Quality vs Cost benchmark**, load reviewed cases that include this run. The first graph variant sets the comparison baseline. The additional plain check uses a field rule’s constant or the built-in example code. For each graph variant, enter whole human minutes for every case and round or leave the option off for unknown effort. Zero means measured zero. This form collects no minutes for the plain check.
 
-**Recorded only** checks distinct saved outputs with unverified model identity. **Live inference** uses configured profiles. Review the checker, trial counts, cost warning and any incompatible cases before authorizing spend. Preview makes no inference calls. Editing the plan clears the preview and confirmations. The [report](eval-analysis.md#compare-models-on-one-pinned-version) keeps incomplete pairs visible. A proposal or local graph draft leaves release to a separate review.
+**Recorded only** checks distinct saved outputs with unverified model identity. Both this mode and **Compare recorded variants** accept up to 64 attempts and 400 events per recording. **Live inference** uses configured profiles. Review the checker, trial counts, cost warning and any incompatible cases before authorizing spend. Preview makes no inference calls. Editing the plan clears the preview and confirmations. The [report](eval-analysis.md#compare-models-on-one-pinned-version) keeps incomplete pairs visible. A proposal or local graph draft leaves release to a separate review.
 
 ### Downloading a Team Git patch
 

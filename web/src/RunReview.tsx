@@ -3,7 +3,7 @@ import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { exchangeReview, parseReview, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
-import { plainLabel } from './api/benchmark'
+import { plainLabel, recordingLimit } from './api/benchmark'
 import { isRecord } from './api/runEvents'
 import { judgeSettings } from './api/judgeSettings'
 import AssessmentForm from './AssessmentForm'
@@ -168,6 +168,7 @@ export default function RunReview(scope: Props) {
       {view.assessments.map((row, index) => <DualAssessment key={index} {...row} />)}
       {view.operator && <details>
         <summary>Compare recorded variants</summary>
+        <p>Each recording can contain up to {recordingLimit()}.</p>
         <p>For graph review, include a target and independent controls. Supply human_minutes in plain, baseline, candidate order for each pair.</p>
         <form onSubmit={event => {
           event.preventDefault()

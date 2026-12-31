@@ -2568,6 +2568,7 @@ def compose_application(
             "Save judge_settings once per version. Assess can send the selected "
             "step data and incur charges. Set judge=false to skip the judge. "
             "Use judge_preflight before judge and judge_calibrate. "
+            "Recorded comparisons allow up to 64 attempts and 400 events per run. "
             "Preview with matrix_preview. Live matrix_run sends reviewed "
             "inputs to a configured provider and requires spend authorization."
         ),

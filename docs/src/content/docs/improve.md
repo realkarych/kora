@@ -99,6 +99,8 @@ Expect `entry.assessment.check` to be `fail` with reason `wrong_action`. The run
 
 To test a correction, use a fresh receipt under the corrected version and retain a case that already worked. The [review workflow](https://github.com/realkarych/kora/blob/master/design/run-review.md) also supports recorded comparisons and isolated single-agent trials. Live trials send the reviewed inputs to a configured provider and require explicit spending approval. An optional judge can inspect a passing check and its success event. You choose separately whether to share any step data. For a confirmed wrong action by a single agent, `prompt_revision` can propose one added instruction. An independent reviewer checks the replay before a local draft. Release remains a separate decision.
 
+In Console, **Compare recorded variants** and **Recorded only** in the benchmark builder accept up to 64 attempts and 400 events per saved run. The attempt count includes retries across all steps. To set a lower limit in the API, CLI or MCP, pass the same `limits.max_attempts` in `matrix_preview` and `matrix_run`. Live trials still make one inference call per graph trial.
+
 Before proposing a change, check that the target run has at most 14 retained review entries, including confirmation. The proposal and benchmark need the two remaining places in the 16-entry history. Other recordings can use all 16. If the proposal fails this check, Kora makes no reservation. Choose another eligible recording and preview the plan again.
 
 After pinning the new version, use fresh runs for follow-up. Kora excludes comparison recordings identified in either version’s review sample.

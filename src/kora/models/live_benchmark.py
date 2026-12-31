@@ -1,6 +1,14 @@
-from typing import Annotated, Literal, Self
+from typing import Annotated, ClassVar, Literal, Self
 
-from pydantic import Field, StrictBool, StrictInt, model_validator
+from pydantic import (
+    AfterValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationInfo,
+    model_validator,
+)
 
 from kora.ir.cost import Money
 from kora.models.errors import WireRecord
@@ -14,14 +22,36 @@ State = Literal["preview", "running", "finished", "cancelled", "failed", "timeou
 Outcome = Literal["pass", "fail", "incomplete"]
 Change = Literal["fixed", "regressed", "still_passing", "still_failing", "unpaired"]
 Minutes = Annotated[StrictInt, Field(ge=0, le=10080)]
+RECORDED_ATTEMPTS = 64
 
 
 class MatrixLimits(WireRecord):
     max_trials: Annotated[StrictInt, Field(ge=1, le=36)] = 36
-    max_attempts: Annotated[StrictInt, Field(ge=1, le=4)] = 4
+    max_attempts: Annotated[StrictInt, Field(ge=1, le=RECORDED_ATTEMPTS)] = (
+        RECORDED_ATTEMPTS
+    )
     max_events: Annotated[StrictInt, Field(ge=1, le=400)] = 400
     timeout_seconds: Annotated[StrictInt, Field(ge=1, le=10)] = 10
     max_parallel: Annotated[StrictInt, Field(ge=1, le=4)] = 1
+
+
+class LiveMatrixLimits(MatrixLimits):
+    max_attempts: Annotated[StrictInt, Field(ge=1, le=4)] = 4
+
+
+def _mode_limits(limits: MatrixLimits, info: ValidationInfo) -> MatrixLimits:
+    if info.data.get("mode") == "live":
+        return LiveMatrixLimits.model_validate(limits.model_dump(exclude_unset=True))
+    return limits
+
+
+ModeLimits = Annotated[MatrixLimits, AfterValidator(_mode_limits)]
+MATRIX_CONFIG = ConfigDict(
+    json_schema_extra={
+        "if": {"properties": {"mode": {"const": "live"}}},
+        "then": {"properties": {"limits": LiveMatrixLimits.model_json_schema()}},
+    }
+)
 
 
 class MatrixProfile(WireRecord):
@@ -52,13 +82,15 @@ class MatrixVariant(WireRecord):
 
 
 class MatrixRequest(WireRecord):
+    model_config: ClassVar[ConfigDict] = MATRIX_CONFIG
+
     action: Literal["matrix_preview", "matrix_run"]
     mode: Mode
     cases: tuple[ReviewedCase, ...] = Field(min_length=1, max_length=8)
     variants: tuple[MatrixVariant, ...] = Field(min_length=1, max_length=6)
     plain: StrictBool = False
     repeats: Annotated[StrictInt, Field(ge=1, le=6)] = 1
-    limits: MatrixLimits = MatrixLimits()
+    limits: ModeLimits = Field(default_factory=MatrixLimits, validate_default=True)
     soft_usd: Money | None = None
     plan_digest: Sha256 | None = None
     accept_unknown_or_over: StrictBool = False
@@ -144,12 +176,14 @@ class MatrixScore(WireRecord):
 
 
 class MatrixReport(WireRecord):
+    model_config: ClassVar[ConfigDict] = MATRIX_CONFIG
+
     mode: Mode
     state: State
     plan_digest: Sha256
     baseline: Reference
     checker: Reference
-    limits: MatrixLimits
+    limits: ModeLimits
     repeats: int
     trials: int
     with_model: int
