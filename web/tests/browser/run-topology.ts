@@ -1620,7 +1620,7 @@ export async function checkBenchmarkScatter(output: string) {
       pass_rate: index ? 1 : 0, first_round_pass: index ? 1 : 0, all_round_stability: index ? 1 : 0,
       incomplete: 0, defect_masked: false, pareto: !index, usd_estimate: index ? null : '0', known_usd: '0',
       human_minutes: null, tokens: [0, 45212, 36949, null, null][index],
-      latency_ms: [0.01, 257586.669, 489254.116, 223541.921, 546116.743][index],
+      latency_ms: [0.01, 257586.66899999997, 489254.116, 223541.921, 546116.743][index],
     }))
     const matrix = { mode: 'live', checker: 'a'.repeat(64), baseline: 'original', state: 'finished',
       completed: 5, trials: 5, scores, rows: [] }
@@ -1713,6 +1713,14 @@ export async function checkBenchmarkScatter(output: string) {
     assert.equal(await plot.locator('polyline').count(), 0)
     assert.equal(await cards.first().getAttribute('aria-pressed'), 'true')
     assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 10 µs \(0\.01 ms\)/u)
+
+    await cards.nth(1).click()
+
+    assert.equal(await cards.nth(1).getAttribute('aria-pressed'), 'true')
+    assert.match(await page.locator('.benchmark [aria-live]').innerText(), /Mean latency 4\.3 min \(257586\.669 ms\)/u)
+    assert.equal(await cards.nth(1).locator('.benchmark-time').getAttribute('title'), '257586.669 ms')
+    assert.match(await points.nth(1).getAttribute('aria-label') ?? '', /257586\.669 ms/u)
+    assert(!(await page.locator('.benchmark').innerText()).includes('257586.66899999997'))
     diagnostics.check()
   }, false, true)
 }

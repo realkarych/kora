@@ -43,15 +43,31 @@ await test('graph prices take priority, then coverage, with ties going to tokens
     ['Tokens', 'Latency (ms)', 'Cost USD', 'Cost USD', 'Cost USD', 'Cost USD'])
 })
 
-await test('mean latency keeps the full millisecond value alongside the compact units', () => {
-  const scores = [0, 0.009925, 12.3456789, 30930.788, 257600, 5400000, null].map((latency, i) =>
-    ({ ...base, id: i ? 'variant-' + String(i) : base.id, latency }))
+await test('mean latency trims floating-point tails while keeping nonzero sub-nanosecond values distinct from zero', () => {
+  const values: [number | null, string | null][] = [
+    [0, '0 ms'],
+    [0.0000004, '<0.000001 ms'],
+    [0.009925000000000002, '0.009925 ms'],
+    [12.3456789, '12.346 ms'],
+    [30930.788, '30930.788 ms'],
+    [257586.66899999997, '257586.669 ms'],
+    [5400000, '5400000 ms'],
+    [null, null],
+  ]
+  const scores = values.map(([latency], i) =>
+    ({ ...base, id: i ? 'variant-' + String(i) : base.id, cost: null, tokens: null, latency }))
 
   const html = renderToStaticMarkup(createElement(Scatter, { report: { ...report, scores } }))
 
-  assert.match(html, /0 ms.*9\.925 µs.*12\.35 ms.*30\.9 s.*4\.3 min.*1\.5 h.*Unknown latency/u)
-  for (const { latency } of scores) {
-    if (latency !== null) assert(html.includes('title="' + String(latency) + ' ms"'))
+  assert.match(html, /0 ms.*&lt;0\.001 µs.*9\.925 µs.*12\.35 ms.*30\.9 s.*4\.3 min.*1\.5 h.*Unknown latency/u)
+  assert.doesNotMatch(html, /257586\.66899999997|0\.009925000000000002/u)
+  for (const [, expected] of values) {
+    if (expected !== null) {
+      const escaped = expected.replace('<', '&lt;')
+      assert(html.includes('title="' + escaped + '"'))
+      assert(html.includes('· ' + escaped + '</title>'))
+      assert(html.includes('· ' + escaped + '"'))
+    }
   }
 })
 

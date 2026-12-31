@@ -16,17 +16,31 @@ function defaultAxis(scores: Score[]): Axis {
   return tokens ? 'tokens' : 'cost'
 }
 
+function preciseLatency(ms: number) {
+  if (ms === 0) return '0 ms'
+  if (ms >= 1) return ms.toFixed(3).replace(/\.?0+$/u, '') + ' ms'
+  const fixed = ms.toFixed(6).replace(/\.?0+$/u, '')
+  return fixed === '0' ? '<0.000001 ms' : fixed + ' ms'
+}
+
 function latency(ms: number) {
   if (ms > 0 && ms < 1) {
+    if (ms < 0.0000005) return '<0.001 µs'
     const micros = Number((ms * 1000).toPrecision(4))
-    return micros === 1000 ? '1 ms' : String(micros) + ' µs'
+    return micros >= 1000 ? '1 ms' : micros.toFixed(3).replace(/\.?0+$/u, '') + ' µs'
   }
   return formatElapsed(ms < 1000 ? Number(ms.toPrecision(4)) : ms)
 }
 
+function axisValue(axis: Axis, raw: string | number | null) {
+  if (raw === null) return 'Unknown ' + axes[axis]
+  if (axis === 'latency') return preciseLatency(Number(raw))
+  return String(raw) + ' ' + axes[axis]
+}
+
 function MeanLatency({ ms }: { ms: number }) {
   const short = latency(ms)
-  const exact = String(ms) + ' ms'
+  const exact = preciseLatency(ms)
   return <>Mean latency <span className="benchmark-time">{short}</span>
     {short !== exact && <> <span className="benchmark-time">({exact})</span></>}</>
 }
@@ -138,12 +152,12 @@ export default function BenchmarkScatter({ report, axis: controlledAxis, setAxis
           <line key={score.id} x1={x} x2={exact} y1={y} y2={y} stroke="var(--muted)" />)}
         {dots.map(({ score, x, y, raw, mark, onFrontier }) => <g key={score.id} role="button" tabIndex={0}
           aria-label={label(score) + ' · ' + percent(score.quality) + ' · ' + price(score)
-            + (axis === 'cost' ? '' : ' · ' + String(raw ?? 'Unknown') + ' ' + axes[axis])}
+            + (axis === 'cost' ? '' : ' · ' + axisValue(axis, raw))}
           aria-pressed={score.id === active.id} onClick={() => { select(score.id) }}
           onKeyDown={event => {
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(score.id) }
           }}>
-          <title>{label(score) + ' · ' + percent(score.quality) + ' · ' + String(raw ?? 'Unknown') + ' ' + axes[axis]}</title>
+          <title>{label(score) + ' · ' + percent(score.quality) + ' · ' + axisValue(axis, raw)}</title>
           <circle cx={x} cy={y} r="11" fill={onFrontier ? 'var(--positive)' : 'var(--accent)'} />
           <text x={x} y={y + 4} textAnchor="middle" className="benchmark-mark">{mark}</text>
           {(score.masked || score.incomplete > 0) && <text x={x + 7} y={y - 10} className="benchmark-warning">!</text>}
@@ -158,7 +172,7 @@ export default function BenchmarkScatter({ report, axis: controlledAxis, setAxis
       {report.mode === 'live' && score.version && <span>{score.profile ? 'Configured profile · ' + score.profile : 'Profile unknown'}</span>}
       <span>Human minutes · {score.minutes ?? (score.id === 'code' ? 'Not collected for this baseline' : 'Unknown')}</span>
       <span>{price(score)} · {score.tokens ?? 'Unknown'} tokens · {score.latency === null ? 'Unknown latency'
-        : <span className="benchmark-time" title={String(score.latency) + ' ms'}>{latency(score.latency)}</span>}</span>
+        : <span className="benchmark-time" title={preciseLatency(score.latency)}>{latency(score.latency)}</span>}</span>
       {onFrontier && <span className="benchmark-frontier">Pareto frontier · USD</span>}
       {score.masked && <span className="workflow-blocked">Masked defect</span>}
       {score.incomplete > 0 && <span className="workflow-gap">Incomplete evidence · {score.incomplete}</span>}
