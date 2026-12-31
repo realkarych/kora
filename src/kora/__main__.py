@@ -2356,6 +2356,43 @@ def compose_application(
             as_json,
         )
 
+    @app.command(
+        name="patches",
+        help=(
+            "List Team Git patches. Use --attempt and --output to save a verified "
+            "patch with transcript access. Review untrusted changes before use."
+        ),
+    )
+    def patches(
+        run_id: str,
+        attempt: str | None = typer.Option(None, "--attempt", help="Patch attempt ID."),
+        output: Annotated[
+            Path | None,
+            typer.Option("--output", help="New file for the complete patch."),
+        ] = None,
+        offset: str | None = typer.Option(
+            None,
+            "--offset",
+            help="Read one page with --attempt and --json. Start at 0.",
+        ),
+        namespace: str | None = typer.Option(None, "--namespace"),
+        as_json: bool = typer.Option(
+            False, "--json", help="Print the API response or saved patch metadata."
+        ),
+    ) -> None:
+        from kora.cli.patches import patches_command
+
+        patches_command(
+            environment,
+            diagnostics,
+            run_id,
+            attempt,
+            output,
+            offset,
+            namespace,
+            as_json,
+        )
+
     evaluations = typer.Typer(help="Check saved graph outputs against expected JSON.")
     app.add_typer(evaluations, name="eval")
 

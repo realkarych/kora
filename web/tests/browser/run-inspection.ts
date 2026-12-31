@@ -2,12 +2,14 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import type { Route } from 'playwright'
 import { checkAttemptTrace } from './attempt-trace.ts'
+import { checkRunPatches } from './run-patches.ts'
 import { checkTraceDetails } from './trace-details.ts'
 import { costReport } from './run-cost.ts'
 import { journey, origin, root, session } from './run-list.ts'
 import { eventGraph, nestedOutput, saved } from './run-result.ts'
 
 export async function runInspectionChecks(output: string) {
+  await checkRunPatches(output)
   await checkAttemptTrace(output)
   await checkTraceDetails(output)
   await journey('enabled', async (page, diagnostics) => {

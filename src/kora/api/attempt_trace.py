@@ -14,11 +14,9 @@ from sqlalchemy.engine import RowMapping
 from starlette.requests import Request
 from starlette.responses import Response
 
-from kora.api.authentication import authenticate_route
 from kora.api.console_routes import ConsoleRoutes, console_error
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.graph_deployment_limits import IDENTITY
-from kora.api.responses import error_response
 from kora.api.routes import RouteName
 from kora.api.run_event_query import INVALID_CURSOR
 from kora.api.run_event_route import (
@@ -26,6 +24,7 @@ from kora.api.run_event_route import (
     authorized_run,
     bounded_run_read,
     page_refusal,
+    refresh_result_access,
     refusal,
 )
 from kora.api.run_result_route import RunResultUnavailable
@@ -81,7 +80,7 @@ from kora.protocols.attempt_trace import (
     TraceRefused,
     read_trace_page,
 )
-from kora.protocols.authentication import Authenticator, Principal
+from kora.protocols.authentication import Authenticator
 from kora.protocols.storage_models import ContentRef
 from kora.protocols.time import Clock
 from kora.protocols.worker_claim_system import ClaimRequestDescriptor
@@ -699,38 +698,6 @@ class _TraceRead:
         except (RunResultUnavailable, OSError, ValueError, RecursionError):
             return None
 
-    async def reauthenticate(
-        self, before: Principal, namespace: str
-    ) -> Response | None:
-        exchange = current_exchange()
-        if exchange.authorize_run_read is not None:
-            denied = await exchange.authorize_run_read()
-            if denied is not None:
-                return denied
-            live = exchange.principal
-        else:
-            live = await authenticate_route(
-                self.request,
-                self.authenticator,
-                self.clock,
-                "user",
-                current_authority=True,
-            )
-            if isinstance(live, ApiErrorEnvelope):
-                return error_response(live, method="GET")
-        if (
-            live is None
-            or live.owner != before.owner
-            or live.token_id != before.token_id
-        ):
-            return refusal(ApiErrorCode.FORBIDDEN)
-        if not permits(live, namespace, NamespaceOperation.READ):
-            return refusal(ApiErrorCode.NOT_FOUND)
-        if not permits(live, namespace, NamespaceOperation.RESULT):
-            return refusal(ApiErrorCode.FORBIDDEN)
-        exchange.principal = live
-        return None
-
     async def load(
         self, deadline: float, scoped: asyncio.Event, body: asyncio.Future[bool]
     ) -> tuple[Response, int]:
@@ -771,7 +738,13 @@ class _TraceRead:
                         )
                     except (RunResultUnavailable, ValueError, OSError, RecursionError):
                         prompt = None
-                rejected = await self.reauthenticate(principal, before.namespace)
+                rejected = await refresh_result_access(
+                    self.request,
+                    self.authenticator,
+                    self.clock,
+                    principal,
+                    before.namespace,
+                )
                 if rejected is not None:
                     return rejected, 0
                 after = await self.snapshot(deadline, query, prepare=False)

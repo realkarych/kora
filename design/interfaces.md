@@ -162,7 +162,7 @@ The [two-commit test](../tests/team_authorization/test_git_release.py) uses sepa
 
 ### Stage a team release candidate
 
-Use a local OIDC team stand with synthetic data and no worker binding. For Claude Code set `KORA_TEAM_WORKER_HARNESS=claude` and use `harness=Harness.CLAUDE`. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness=Harness.PI` in the graph. [Upgrade the database](data.md) to `judge_preferences_0046`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex, Pi or Claude Code step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
+Use a local OIDC team stand with synthetic data and no worker binding. For Claude Code set `KORA_TEAM_WORKER_HARNESS=claude` and use `harness=Harness.CLAUDE`. For Pi set `KORA_TEAM_WORKER_HARNESS=pi` and use `harness=Harness.PI` in the graph. [Upgrade the database](data.md) to `attempt_patches_0047`. Publish A first, for example [support_topic](../examples/support-topic/graph.py), and enable its graph account. A must be the active default with one team Codex, Pi or Claude Code step matching the installation, a literal prompt, no tools or secrets and a structured result. Protection is optional. Other graphs keep the usual publication and default selection behavior.
 
 Run `kora candidates support_topic --namespace default --json` with Editor or Viewer access. Give the installation owner the returned `namespace_id`, `graph_id`, `default_version` and `revision`. A graph without protection history starts at revision zero.
 
@@ -493,6 +493,31 @@ For a [personal comparison](execution.md#personal-comparison), the result identi
 When the console and the result reader are both enabled, the browser uses `GET /console/api/v1/namespaces/{ns}/runs/{run}/result` with no query parameters. This same-origin route shares the HTTP result handler, limits and `RunResult` response. It stays outside OpenAPI. Each read requires a live [console session](trust.md#namespace-roles) and enforces the same status and output permissions. The public API still requires a bearer token.
 
 The [API](../src/kora/models/run_result.py) and [console](../web/src/api/runResult.ts) reject saved results whose `output` exceeds [16 levels](../src/kora/ir/json.py). The console checks both the run page and the result in an Inbox review. The `output` object counts as level one. Each nested object or array adds one level.
+
+### Download a Team Git patch
+
+The OIDC primary listener exposes [`GET /api/v1/namespaces/{ns}/runs/{run}/patches`](../src/kora/api/run_patches.py) and its same-origin `/console` counterpart. The operation is `list_run_patches`. Personal and service-only listeners omit both routes. A Viewer can list metadata for any visible run. A successful Git attempt can precede a later failure or cancellation. Blind experiments remain hidden.
+
+With no query, return [`RunPatches`](../src/kora/models/run_patches.py) with `namespace`, `run_id`, an ordered `items` array of up to 512 summaries and `chunk: null`. Each summary gives `attempt_id`, `node_path`, `base_rev`, `size_bytes`, `sha256`, `empty` and `availability`. The SHA-256 is 64 lowercase hex characters over the original bytes. Empty means exactly zero bytes. A legacy worker can leave no summary.
+
+| Availability | Meaning |
+| --- | --- |
+| `worker_only` | No server copy was requested for this attempt. |
+| `restricted` | The viewer lacks transcript access. |
+| `expired` | The earlier frozen transcript or artifact deadline has passed. |
+| `available` | A server copy is present and the viewer may request it. |
+
+To read one page, send both `attempt_id=att_ID` and `offset=0`. A page carries the same envelope, one matching summary, and a `chunk` containing `offset`, canonical `data_base64` and `next_offset`. The offset counts bytes, in multiples of 196,608. Follow the returned offset until null. An empty file returns one page with an empty string. Reject bodies, duplicate or unknown query keys, partial selectors and invalid offsets with 422. The response limit is 1 MiB per page. The read budget is five seconds.
+
+Require both Viewer and transcript access for each page. Return 403 for a Viewer without transcript access, 404 for an inaccessible run or absent, local-only or expired file, 409 for an exceeded read budget and 503 for missing or inconsistent stored bytes. See [patch access](trust.md#team-patch-access). The result, events, artifact list and attempt trace carry no automatic copy of the patch.
+
+| Client | Operation |
+| --- | --- |
+| CLI | `kora patches run_ID --namespace default --json` lists summaries. Add `--attempt att_ID --offset 0` to read a page. |
+| CLI file | `kora patches run_ID --namespace default --attempt att_ID --output review.patch` verifies the whole file before creating it. Use a new name under a trusted directory without symlinks. The file mode is `0600`. With `--json` this prints only the verified summary. |
+| SDK | Await `client.list_run_patches(namespace, run_id, attempt_id=..., offset=...)` for a page or omit both keywords for the list. Await `client.download_run_patch(namespace, run_id, attempt_id=...)` for a verified `summary` and in-memory `data`. |
+| Operating MCP | `kora_patches` takes `namespace`, `run_id` and the optional pair `attempt_id`, `offset`. It never accepts a filesystem path. The recipient must verify the digest over the full decoded file. |
+| Console | [Git patches](console.md#downloading-a-team-git-patch) verifies an explicitly selected file before offering the download. |
 
 ### Inspect an attempt trace
 

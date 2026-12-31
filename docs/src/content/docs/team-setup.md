@@ -181,6 +181,14 @@ For Claude Code, use an Anthropic API key in `api-key`. Compose sets `KORA_TEAM_
 
 The default worker network is internal. Follow the [worker-only Compose override](https://github.com/realkarych/kora/blob/master/deploy/team-server/README.md#run-agents) to allow restricted provider access. Configure [trusted projects](./coding.md) on both services and [webhook keys](./webhooks.md) only on the server. Start a graph with an agent and a transform, then verify the saved result, attempt trace and usage in the [console](./console.md).
 
+### <span id="patch-storage"></span>Keep a copy of Git patches
+
+On `master` after v0.1.3, a local Team worker reports the size, base commit and SHA-256 of each new Git patch. By default the file stays on the worker. To let teammates [download a copy](./coding.md#team-patches), set `KORA_TEAM_STORE_PATCHES=1` on `serve-team` or in the Compose `.env` file. First finish active work, migrate the database and update the server, then update all local workers. Restart the server with the new setting. Existing attempts keep their original storage choice.
+
+**Review access before enabling storage.** Everyone with Viewer and Transcripts in the namespace can download the full patch. It can contain secrets, binary data and new files. Protect the database and its backups. Budget up to 8 MiB per successful Git attempt.
+
+Set the value to `0` after draining work and restart the server to stop saving new copies. Existing copies expire at the earlier of the run's transcript and artifact deadlines, normally 30 days after the run finishes. Clean up files on the worker and downloaded copies separately.
+
 ## External S3, Docker workers, and backups
 
 - **External S3 and staging.** Override Compose to disable `objects` and `bucket-init` (and remove them from `serve-team.depends_on`), set `KORA_TEAM_S3_ENDPOINT` to your `https://` URL, and set `KORA_TEAM_S3_ALLOW_HTTP=0`. Mount `/staging` on a persistent ext4 volume (`staging_data`). `tmpfs` fails local staging checks.

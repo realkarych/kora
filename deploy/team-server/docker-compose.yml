@@ -93,6 +93,7 @@ services:
     environment:
       KORA_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-kora}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-kora}
       KORA_TEAM_NAMESPACE: ${KORA_TEAM_NAMESPACE:-default}
+      KORA_TEAM_STORE_PATCHES: ${KORA_TEAM_STORE_PATCHES:-0}
       KORA_TEAM_STORAGE_DIR: /staging
       KORA_TEAM_S3_BUCKET: ${KORA_TEAM_S3_BUCKET:-artifacts}
       KORA_TEAM_S3_ENDPOINT: ${KORA_TEAM_S3_ENDPOINT:-http://objects:9000}

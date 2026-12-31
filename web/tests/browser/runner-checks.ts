@@ -16,6 +16,8 @@ async function checkPhaseRecords() {
   const assertion = new Error('private assertion payload')
   assertion.stack = `AssertionError: private details\n    at sessionReadChecks (${new URL('./live-run.ts', import.meta.url).href}:118:7)`
   const external = new Error('not an approved test source')
+  const patch = new Error('private patch details')
+  patch.stack = `    at ${new URL('./run-patches.ts', import.meta.url).href}:255:7\n    at ${new URL('./run-inspection.ts', import.meta.url).href}:12:3`
   const nested = new Error('private nested failure')
   nested.stack = `    at ${new URL('./experiments.ts', import.meta.url).href}:21:7\n    at ${new URL('./graph-launch.ts', import.meta.url).href}:51:4`
   external.stack = `    at ${new URL('./private.ts', import.meta.url).href}:1:2\n    at https://example.invalid/live-run.ts:3:4`
@@ -28,6 +30,7 @@ async function checkPhaseRecords() {
   assert(site && site.source === 'runner-checks' && site.line > 0)
   assert.deepEqual(Object.keys(site), ['source', 'line'])
   assert.deepEqual(failureSite(assertion), { source: 'live-run', line: 118 })
+  assert.deepEqual(failureSite(patch), { source: 'run-patches', line: 255 })
   assert.deepEqual(failureSite(nested), { source: 'experiments', line: 21 })
   assert.equal(failureSite(external), undefined)
   assert.equal(lines.length, 4)

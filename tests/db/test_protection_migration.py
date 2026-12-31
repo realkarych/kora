@@ -5,6 +5,7 @@ from alembic import command
 from sqlalchemy import insert, select
 
 from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.connection import (
     Database,
     DatabaseSettings,
@@ -12,7 +13,6 @@ from kora.db.connection import (
     SqliteOrdinaryUpgradeRefused,
 )
 from kora.db.graph_defaults import clear_graph_default
-from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations import current_revision, database_is_at_head, upgrade_database
 from kora.db.migrations.environment import alembic_config
 from kora.db.protection import (
@@ -70,7 +70,7 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
     try:
         with pytest.raises(
             RuntimeError,
-            match="^restore a compatible backup to downgrade judge preferences$",
+            match="^restore a compatible backup to downgrade attempt patches$",
         ):
             async with after.migration_connection() as migrator:
                 await migrator.run_sync(
@@ -89,8 +89,8 @@ async def test_protection_upgrade_preserves_release_and_explicit_default(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         RUN_LIST_REVISION,
-        JUDGE_PREFERENCES_REVISION,
-        6,
+        ATTEMPT_PATCHES_REVISION,
+        7,
     )
     assert repeat.steps == 0
     assert ready
@@ -258,8 +258,8 @@ async def test_evaluation_upgrade_preserves_guard_and_refuses_index_loss(
 
     assert (report.from_revision, report.to_revision, report.steps) == (
         PROTECTION_REVISION,
-        JUDGE_PREFERENCES_REVISION,
-        5,
+        ATTEMPT_PATCHES_REVISION,
+        6,
     )
     assert current == expected
     assert ready

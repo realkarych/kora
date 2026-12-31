@@ -28,6 +28,7 @@ from kora.standalone.team_server import (
     TEAM_OIDC_ISSUER_ENV,
     TEAM_OIDC_PUBLIC_KEY_ENV,
     TEAM_ORIGIN_ENV,
+    TEAM_STORE_PATCHES_ENV,
     TEAM_TLS_CERT_ENV,
     TEAM_TLS_KEY_ENV,
     TEAM_WORKER_DOMAIN_ENV,
@@ -76,6 +77,7 @@ EXPECTED_SERVER_ENV = frozenset(
         S3_STORE_ID_ENV,
         S3_ALLOW_HTTP_ENV,
         TEAM_ORIGIN_ENV,
+        TEAM_STORE_PATCHES_ENV,
         TEAM_TLS_CERT_ENV,
         TEAM_TLS_KEY_ENV,
         TEAM_WORKER_PORT_ENV,
@@ -437,6 +439,7 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
         S3_STORE_ID_ENV: "a" * 64,
         S3_ALLOW_HTTP_ENV: "1",
         TEAM_ORIGIN_ENV: "https://team.example.invalid:8443",
+        TEAM_STORE_PATCHES_ENV: env_example[TEAM_STORE_PATCHES_ENV],
         TEAM_TLS_CERT_ENV: str(cert_file),
         TEAM_TLS_KEY_ENV: str(key_file),
         TEAM_WORKER_PORT_ENV: "8444",
@@ -471,6 +474,10 @@ def test_compose_env_vars_match_readers_and_isolate_worker_secrets(
     worker_settings = read_http_worker_settings(resolved_worker_env)
 
     assert set(server_env) == EXPECTED_SERVER_ENV
+    assert env_example[TEAM_STORE_PATCHES_ENV] == "0"
+    assert server_env[TEAM_STORE_PATCHES_ENV] == "${KORA_TEAM_STORE_PATCHES:-0}"
+    assert TEAM_STORE_PATCHES_ENV not in worker_env
+    assert not server_settings.store_patches
     assert set(server_env).isdisjoint(OPTIONAL_SERVER_GROUPS)
     assert server_settings.protection is None
     assert TEAM_GRAPH_PROTECTION_ENV not in env_example

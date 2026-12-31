@@ -199,6 +199,14 @@ main :is(h1, h2, h3) {
 }
 
 @container article (width < 27rem) {
+  .sl-markdown-content .sl-heading-wrapper {
+    padding-inline-end: 0.5rem;
+  }
+
+  .sl-markdown-content td code {
+    padding-inline: 0.1875rem;
+  }
+
   .sl-markdown-content :is(ul, ol) {
     padding-inline-start: 1.375rem;
   }

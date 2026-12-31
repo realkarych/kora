@@ -23,6 +23,12 @@ from kora.db.admission_wait_v1 import INDEXES as WAIT_INDEXES
 from kora.db.admission_wait_v1 import wait_index_dialect
 from kora.db.attempt_capacity_v1 import INDEXES as CAPACITY_INDEXES
 from kora.db.attempt_capacity_v1 import capacity_index_dialect
+from kora.db.attempt_patches_v1 import (
+    DUE_COLUMNS,
+    DUE_INDEX,
+    attempt_patch_elements,
+    attempt_patch_payload_elements,
+)
 from kora.db.attempt_traces_v1 import attempt_trace_elements
 from kora.db.bootstrap_initialization_v1 import (
     TABLE_NAME as BOOTSTRAP_INITIALIZATION_TABLE,
@@ -661,6 +667,13 @@ attempt: Table = Table(
 )
 
 attempt.append_column(Column("acknowledged_segment_offset", BigInteger, nullable=True))
+attempt_patch: Table = Table(
+    "attempt_patch", metadata, *attempt_patch_elements(), Index(DUE_INDEX, *DUE_COLUMNS)
+)
+attempt_patch_payload: Table = Table(
+    "attempt_patch_payload", metadata, *attempt_patch_payload_elements()
+)
+
 attempt_trace: Table = Table("attempt_trace", metadata, *attempt_trace_elements())
 attempt_claim_read_admission: Table = Table(
     CLAIM_SOURCE_TABLE, metadata, *claim_source_elements()

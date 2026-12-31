@@ -4,9 +4,9 @@ from pathlib import Path
 import pytest
 from sqlalchemy import select
 
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.connection import Database, DatabaseSettings, Dialect
 from kora.db.first_claim_basis import claim_basis_revision, first_claim_basis_available
-from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations import database_is_at_head
 from kora.db.tables import attempt_trace
 from kora.db.team_authorization_schema import (
@@ -89,6 +89,6 @@ async def test_restored_head_accepts_shared_read_and_write_leases(
     assert tables
     assert team
     assert basis
-    assert revision == JUDGE_PREFERENCES_REVISION
+    assert revision == ATTEMPT_PATCHES_REVISION
     assert read_locks == write_locks == ([("ShareLock", True)] if postgres else [])
     assert rows == released == []

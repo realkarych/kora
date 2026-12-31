@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.requests import Request
 from starlette.responses import Response
 
+from kora.api.authentication import authenticate_route
 from kora.api.errors import MESSAGES, parameter_error
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.graph_deployment_limits import MAX_REQUEST_BYTES
@@ -41,7 +42,11 @@ from kora.db.run_event_reads import (
 )
 from kora.db.run_failure_summary import ENCODINGS
 from kora.db.types import normalise_timestamp
-from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
+from kora.engine.authorization import (
+    NamespaceOperation,
+    authorized_namespace_ids,
+    permits,
+)
 from kora.ir.parameter_issue import ParameterIssue
 from kora.ir.vcs_ref_json import decode_strict_json
 from kora.models.errors import (
@@ -64,6 +69,7 @@ from kora.models.run_events import (
     RunEventPage,
 )
 from kora.observability import CATALOG, EventSpec, FieldKind, Level
+from kora.protocols.authentication import Authenticator, Principal
 from kora.protocols.time import Clock
 
 READ_BUDGET = ConflictDetails(reason="read_budget_exceeded")
@@ -237,6 +243,8 @@ def refusal(
             message = "The run inputs exceeded the read limit."
         elif route in (RouteName.RUN_COST, RouteName.CONSOLE_COST):
             message = "The run cost exceeded the read limit."
+        elif route in (RouteName.RUN_PATCHES, RouteName.CONSOLE_RUN_PATCHES):
+            message = "The Git patch request exceeded the read limit."
         elif route in (
             RouteName.LAUNCHABLE_GRAPH,
             RouteName.CONSOLE_GRAPH,
@@ -280,6 +288,39 @@ async def authorized_run(
     if not await run_event_scope(connection, namespace, run_id):
         return refusal(ApiErrorCode.NOT_FOUND)
     return namespace, run_id
+
+
+async def refresh_result_access(
+    request: Request,
+    authenticator: Authenticator,
+    clock: Clock,
+    before: Principal,
+    namespace: str,
+) -> Response | None:
+    exchange = current_exchange()
+    if exchange.authorize_run_read is not None:
+        denied = await exchange.authorize_run_read()
+        if denied is not None:
+            return denied
+        live = exchange.principal
+    else:
+        live = await authenticate_route(
+            request,
+            authenticator,
+            clock,
+            "user",
+            current_authority=True,
+        )
+        if isinstance(live, ApiErrorEnvelope):
+            return error_response(live, method="GET")
+    if live is None or live.owner != before.owner or live.token_id != before.token_id:
+        return refusal(ApiErrorCode.FORBIDDEN)
+    if not permits(live, namespace, NamespaceOperation.READ):
+        return refusal(ApiErrorCode.NOT_FOUND)
+    if not permits(live, namespace, NamespaceOperation.RESULT):
+        return refusal(ApiErrorCode.FORBIDDEN)
+    exchange.principal = live
+    return None
 
 
 async def watch_request(

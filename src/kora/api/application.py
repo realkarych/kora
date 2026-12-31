@@ -63,6 +63,7 @@ from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
+from kora.api.run_patches import RunPatchesRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.run_review import ReviewRoutes
 from kora.api.run_trigger_route import trigger_handler
@@ -216,6 +217,7 @@ _NO_STORE_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_REVIEW,
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
+        RouteName.RUN_PATCHES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.RUN_ARTIFACTS,
@@ -277,6 +279,7 @@ _CURRENT_AUTHORITY_ROUTES: frozenset[RouteName] = frozenset(
         RouteName.RUN_REVIEW,
         RouteName.RUN_COST,
         RouteName.ATTEMPT_TRACE,
+        RouteName.RUN_PATCHES,
         RouteName.RUN_INPUTS,
         RouteName.RUN_ACTIONS,
         RouteName.BOUND_INBOX,
@@ -490,6 +493,7 @@ def create_application(
     run_cost: RunCostRoute | None = None,
     run_inputs: RunInputsRoute | None = None,
     attempt_trace: AttemptTraceRoute | None = None,
+    run_patches: RunPatchesRoute | None = None,
     run_actions: RunActionsRoute | None = None,
     run_result: RunResultRoute | None = None,
     review_provider: Provider | None = None,
@@ -563,6 +567,7 @@ def create_application(
                     run_cancellation,
                     run_cost,
                     attempt_trace,
+                    run_patches,
                     run_inputs,
                     run_actions,
                     run_result,
@@ -609,6 +614,7 @@ def create_application(
             run_cancellation,
             run_cost,
             attempt_trace,
+            run_patches,
             run_inputs,
             run_actions,
             run_result,
@@ -962,6 +968,10 @@ def create_application(
         )
     if attempt_trace is not None:
         attempt_trace.register(framework, authenticator, clock, console)
+    if run_patches is not None:
+        if team is None:
+            raise ValueError("Patch downloads require Team authentication.")
+        run_patches.register(framework, authenticator, clock, team.console)
     if run_inputs is not None:
         framework.add_api_route(
             RouteName.RUN_INPUTS.value,

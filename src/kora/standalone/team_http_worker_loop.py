@@ -27,6 +27,7 @@ from kora.models.team_http_worker import (
     WorkerCommandResult,
     WorkerErrorValue,
     WorkerInputsRequest,
+    WorkerPatch,
 )
 from kora.models.worker_claims import WorkerClaim, WorkerClaimRequest
 from kora.models.worker_usage import UsageReport
@@ -165,6 +166,7 @@ class WorkerExecutionOutcome:
     usage: tuple[UsageRow, ...] = ()
     usage_coverage: UsageCoverage | None = None
     closure: ClosureEvidence | None = None
+    patch: bytes | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -656,6 +658,21 @@ class TeamHttpWorkerLoop:
             if local is None or outcome.error_class is None:
                 outcome = WorkerExecutionOutcome(error_class="infrastructure")
 
+        patch = None
+        if seal_response.patch_mode is not None and outcome.result is not None:
+            if (
+                work is None
+                or work.agent is None
+                or work.agent.repository is None
+                or outcome.patch is None
+            ):
+                raise WorkerExecutionRefused()
+            patch = WorkerPatch.capture(
+                attempt_id,
+                work.agent.repository.rev,
+                outcome.patch,
+                seal_response.patch_mode,
+            )
         try:
             completion = WorkerAgentCompleteRequest(
                 worker_id=grant.worker_id,
@@ -667,6 +684,7 @@ class TeamHttpWorkerLoop:
                 result=outcome.result,
                 command=outcome.command,
                 error_class=outcome.error_class,
+                patch=patch,
             )
             trace = capture.finish() if capture else None
             if trace is not None:

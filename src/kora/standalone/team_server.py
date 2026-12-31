@@ -48,6 +48,7 @@ from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
+from kora.api.run_patches import RunPatchesRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.serving import (
     LOOPBACK,
@@ -74,7 +75,10 @@ from kora.api.worker_heartbeat_route import WorkerHeartbeatRoute
 from kora.api.worker_history_route import WorkerHistoryRoute
 from kora.api.worker_registration_route import WorkerRegistrationRoute
 from kora.api.worker_usage_route import WorkerUsageRoute
+from kora.db.attempt_patches import expire_patches, patches_due
+from kora.db.completion import complete
 from kora.db.connection import (
+    WRITER_ENTRY_NATIVE_ERRORS,
     Database,
     DatabaseConfigurationError,
     DatabaseSettings,
@@ -153,6 +157,7 @@ if TYPE_CHECKING:
 TEAM_DOCKER_ENV: Final = "KORA_TEAM_DOCKER_CONFIG"
 TEAM_WEBHOOK_ENV: Final = "KORA_TEAM_WEBHOOK_SECRETS"
 TEAM_REPOSITORIES_ENV: Final = "KORA_TEAM_REPOSITORIES"
+TEAM_STORE_PATCHES_ENV: Final = "KORA_TEAM_STORE_PATCHES"
 TEAM_NAMESPACE_ENV: Final = "KORA_TEAM_NAMESPACE"
 TEAM_ORIGIN_ENV: Final = "KORA_TEAM_HTTPS_ORIGIN"
 TEAM_TLS_CERT_ENV: Final = "KORA_TEAM_TLS_CERT_FILE"
@@ -199,6 +204,15 @@ TEAM_SERVER_STARTED: Final = CATALOG.register(
         Level.INFO,
         "team server started",
         {"port": FieldKind.INTEGER, "worker_listener": FieldKind.BOOLEAN},
+    )
+)
+PATCH_CLEANUP_DEFERRED: Final = CATALOG.register(
+    EventSpec(
+        "team_server.patch_cleanup_deferred",
+        COMPONENT,
+        Level.WARNING,
+        "team patch cleanup deferred",
+        {},
     )
 )
 TEAM_SERVER_STOPPED: Final = CATALOG.register(
@@ -303,6 +317,7 @@ class TeamServerSettings:
     review_provider: RemoteJudge | None = None
     judge_installation: JudgeInstallation | None = None
     benchmark_provider: RemoteBenchmark | None = None
+    store_patches: bool = False
 
 
 def _projects(environment: Mapping[str, str]) -> tuple[RepositoryGrant, ...]:
@@ -655,6 +670,9 @@ def read_team_server_settings(
     if not supported_team_harness(harness):
         raise TeamServerConfigError("unsupported_worker_harness")
     worker_binding = _read_worker_binding(environment, harness)
+    patches = environment.get(TEAM_STORE_PATCHES_ENV, "0")
+    if patches not in ("0", "1"):
+        raise TeamServerConfigError("invalid_patch_storage")
     try:
         protection = parse_protection(environment.get(TEAM_GRAPH_PROTECTION_ENV))
     except ValueError:
@@ -683,6 +701,7 @@ def read_team_server_settings(
         worker_port=checked_worker_port,
         oidc=oidc,
         worker_binding=worker_binding,
+        store_patches=patches == "1",
         unbound_harness=harness,
         webhook_secrets=_webhook_secrets(environment, oidc),
         repository_grants=_projects(environment),
@@ -945,6 +964,7 @@ def build_team_server_apps(
             controller.execution(),
             local_team=local_team,
             repository_grants=selection.repository_grants,
+            store_patches=local_team and settings.store_patches,
             repair=settings.repair,
         )
         agent_execution = AgentExecution(
@@ -1120,6 +1140,7 @@ def build_team_server_apps(
             database, records.trace_request, records.trace_range
         ),
         run_actions=RunActionsRoute(database, clock),
+        run_patches=RunPatchesRoute(database),
         run_events=RunEventRoute(database, clock),
         review_provider=settings.review_provider,
         judge_installation=settings.judge_installation,
@@ -1162,6 +1183,47 @@ def _refuse(
     log.emit(TEAM_SERVER_REFUSED, reason=reason)
     stderr(f"kora: team server startup refused ({reason})\n")
     return code
+
+
+@asynccontextmanager
+async def _patch_cleanup(
+    database: Database, namespace_id: str, clock: Clock, log: ComponentLogger
+) -> AsyncGenerator[None]:
+    stopping = asyncio.Event()
+
+    async def sweep() -> None:
+        deadline = asyncio.get_running_loop().time() + 5
+        try:
+            async with asyncio.timeout_at(deadline):
+                async with database.read_snapshot(deadline=deadline) as reader:
+                    if not await patches_due(reader, namespace_id, clock.now()):
+                        return
+                async with database.transaction(admission_deadline=deadline) as writer:
+                    await expire_patches(writer, namespace_id, clock.now())
+        except (
+            DatabaseSnapshotRejected,
+            DatabaseWriterRejected,
+            ValueError,
+            TimeoutError,
+            *WRITER_ENTRY_NATIVE_ERRORS,
+        ):
+            log.emit(PATCH_CLEANUP_DEFERRED)
+
+    async def repeat() -> None:
+        while not stopping.is_set():
+            try:
+                await asyncio.wait_for(stopping.wait(), 5)
+            except TimeoutError:
+                if not stopping.is_set():
+                    await sweep()
+
+    await sweep()
+    task = asyncio.create_task(repeat())
+    try:
+        yield
+    finally:
+        stopping.set()
+        await complete(task)
 
 
 @asynccontextmanager
@@ -1230,7 +1292,10 @@ async def open_team_server(
                         raise TeamServerConfigError(
                             "graph_protection_refused"
                         ) from None
-                yield apps, tls_context
+                async with _patch_cleanup(
+                    database, namespace_id, clock, diagnostics.logger(COMPONENT)
+                ):
+                    yield apps, tls_context
     finally:
         await database.close()
 

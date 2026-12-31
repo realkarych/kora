@@ -5,6 +5,7 @@ from alembic import command
 from sqlalchemy import Connection, event, select
 from sqlalchemy.util import await_
 
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.connection import (
     Database,
@@ -66,8 +67,8 @@ async def test_0045_upgrade_preserves_reviews_and_requires_explicit_opt_in(
     assert not prior_ready
     assert (upgrade.from_revision, upgrade.to_revision, upgrade.steps) == (
         RUN_REVIEWS_REVISION,
-        JUDGE_PREFERENCES_REVISION,
-        1,
+        ATTEMPT_PATCHES_REVISION,
+        2,
     )
     assert ready
     assert current == history
@@ -80,7 +81,7 @@ async def test_0045_upgrade_preserves_reviews_and_requires_explicit_opt_in(
         repeat.from_revision
         == repeat.to_revision
         == revision
-        == JUDGE_PREFERENCES_REVISION
+        == ATTEMPT_PATCHES_REVISION
     )
     assert actual == value
 
@@ -209,5 +210,5 @@ async def test_cancelled_0046_releases_lease_and_rolls_back_ddl_before_retry(
     assert held == ledger.outstanding == migrating.units_in_flight() == 0
     assert revision == RUN_REVIEWS_REVISION
     assert absent
-    assert retry.steps == 1
-    assert retry.to_revision == JUDGE_PREFERENCES_REVISION
+    assert retry.steps == 2
+    assert retry.to_revision == ATTEMPT_PATCHES_REVISION

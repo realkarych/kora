@@ -44,6 +44,7 @@ from kora.api.run_cost_route import RunCostRoute
 from kora.api.run_event_route import RunEventRoute
 from kora.api.run_inputs_route import RunInputsRoute
 from kora.api.run_list_route import RunListRoute
+from kora.api.run_patches import RunPatchesRoute
 from kora.api.run_result_route import RunResultRoute
 from kora.api.team_routes import TeamRoutes
 from kora.api.weekly import WeeklyRunner
@@ -245,6 +246,7 @@ class TeamService:
                 self.database, self.records.trace_request, self.records.trace_range
             ),
             run_actions=RunActionsRoute(self.database, self.clock),
+            run_patches=RunPatchesRoute(self.database),
             run_events=RunEventRoute(self.database, self.clock),
             review_provider=configured_judge(os.environ),
             judge_installation=configured_installation(os.environ),

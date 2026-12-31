@@ -339,6 +339,16 @@ docker image rm "${image%@*}"
 
 Expect ten passing cases across the two databases. Each successful session reports `{"ok":true}` and fixture usage of 100 input and 10 output tokens. Confirm that both the container and its volume disappear. The check supplies an internal server binding, a test identity exchange and a loopback model reply. It does not qualify a live provider, a production image, Git publication or the bundled Compose worker. The [ordinary HTTPS test](../tests/team_authorization/test_team_docker_path.py) uses a private Engine peer and needs no candidate image. Team worker tests ask the operating system to assign a port when the TLS listener opens. Clients connect to that bound port so another process cannot take it between setup and startup.
 
+### Team Git patches
+
+With SQLite and PostgreSQL, run the [migration](../tests/db/test_migration_0047_attempt_patches.py), [storage](../tests/db/test_attempt_patches.py), [worker contract](../tests/team_authorization/test_team_http_worker.py), [local worker](../tests/team_authorization/test_team_local_worker.py), [server restart](../tests/team_authorization/test_team_server_cli_and_worker.py) and [client parity](../tests/team_authorization/test_team_patches.py) tests. Use the local TLS and synthetic agent fixtures. The restart test uses a separate SQLite file.
+
+The [completion tests](../tests/team_authorization/test_patch_wire.py) use a single Git step over TLS with server storage on. Without the patch header, the worker keeps the file locally and the server returns an empty list. With the header, pad a valid completion to the original request budget plus the actual encoded patch length. One more byte must return HTTP 422 and leave the attempt claimed with no stored patch. The exact boundary must succeed on that same attempt. The [branch tests](../tests/team_authorization/test_team_local_worker.py) cover Git attempts that follow other steps.
+
+Compare the patch with the file next to the worker's real Git worktree. Check both storage choices, an empty file, the 8 MiB boundary, an earlier successful step on a failed run, mismatched attempt and commit, and refusal before artifact staging. Compare several pages through HTTPS, SDK and CLI and the same last page through operating MCP. Check no overwrite, file mode, response integrity, revocation during a read, and expiry before and after cleanup. The [browser tests](../web/tests/browser/run-patches-api.test.ts) and [run inspection](../web/tests/browser/run-inspection.ts) cover explicit download, cancellation and session changes. No external provider or repository is required.
+
+In the [history error check](../web/tests/browser/live-run.ts), finish each patch listing before requesting the earlier or latest events. The [cancellation check](../web/tests/browser/run-patches.ts) holds the listing open during each action. Verify that the browser cancels that request, reports the separate connection failure for events and shows no stale patch controls.
+
 ### Offline team worker
 
 Run `uv run --no-sync pytest tests/team_authorization/test_team_worker.py` on SQLite and PostgreSQL. To verify packaging, build the wheel from the sdist, install it into an isolated environment with the test dependencies and run the same test module with that environment's `python -I -m pytest`. Check that the imported worker and service files match the wheel.
@@ -552,7 +562,7 @@ With Python 3.11, the Linux static checks job runs the source storage tests. On 
 
 The [local runtime partition](../tests/scaffold_evidence.py) assigns each launcher test to one of seven macOS jobs or two Linux jobs. When rebalancing, compare the full test IDs and JUnit timings across jobs and allow time for setup and cleanup.
 
-On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
+On Linux, `local-runtime` prepares the full host fixtures, including the NFS mount used by the state root and socket directory checks. The [scoped Ubuntu install](../scripts/ci/ubuntu_nfs_apt.py) skips package description translations for NFS only. It keeps the same package indexes, signed repository metadata and acquisition deadlines. The `local-runtime-2` tests only need the 16 MiB tmpfs for disk exhaustion. This job mounts it without installing an NFS server. Both jobs still check unit collisions and tear down their fixtures.
 
 The macOS [workspace spelling tests](../tests/plugins/runtime/local/test_workspace_target.py) own a disposable APFS image. If normal detach reports a busy device, cleanup checks the image file, attachment and whole device again before one more normal detach within the original 30 seconds. A changed identity, a second refusal or an expired deadline fails the test. Cleanup never forces an eject. It verifies that the image and mounts are gone before deleting the file.
 

@@ -52,6 +52,14 @@ Inspecting a graph version checks Viewer access and binds the requested version 
 
 For [run inputs](interfaces.md#inspect-run-inputs), check current namespace read access and run membership before checking transcript access. An inaccessible run stays indistinguishable from a missing run (404). A known run without transcript access returns 403 before any parameter read. In the same snapshot, verify the run's namespace, graph, pinned version and input storage binding. Read only the bounded parameter object. Exclude execution projections, secret bindings, worker credentials and request headers. Treat parameters as sensitive user content and keep them out of diagnostics. Supply secrets through the secret provider, never through graph parameters.
 
+### Team patch access
+
+A local worker can send a copy of its private Git patch only when the server [requests one at seal](execution.md#team-git-patch-handoff). Storage defaults to off. The setting belongs to the server installation. Enable it only where all readers with Viewer and transcript access may see the entire diff. A patch may contain secrets, private files and binary data. It is unredacted. Protect the metadata database and its backups accordingly. A reader who requests a page over MCP exposes those bytes to the client.
+
+Scope [patch metadata](interfaces.md#download-a-team-git-patch) to a visible run in the Viewer's namespace. For each content page check transcript access and the frozen lifetime before selecting any bytes. Before responding, authenticate the same owner and credential again, check current roles, run visibility, attempt binding and expiry in a fresh snapshot. Apply the same checks to the Console session. Never cache the response. Diagnostics contain only outcome, counts and duration. Neither the request nor the download names a worker path.
+
+The worker attests to the base commit and bytes. A matching SHA-256 establishes byte equality. Review the actual diff, compare the attempt with the registered project and commit, and verify the result independently. Treat patches as untrusted input. Never apply, execute or publish them automatically. The worker, each recipient and the backup operator remain responsible for their own copies after server expiry.
+
 ### Attempt trace access
 
 Treat the entire [attempt trace](interfaces.md#inspect-an-attempt-trace) as result content, including the outline, availability, spans and validation diagnosis. Require `RESULT` on every page. The personal owner needs the namespace grant with `transcripts`. Team users need Viewer and `transcripts` together in that namespace. Event history, cost and published artifact metadata retain their existing `READ` checks.

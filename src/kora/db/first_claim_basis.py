@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.schema import CreateTable
 
 from kora.db.artifact_reads_v1 import ARTIFACT_READS_REVISION
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.attempt_traces_v1 import ATTEMPT_TRACES_REVISION
 from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.deadline_discovery_v1 import PG_CANCEL
@@ -53,6 +54,7 @@ EXPERIMENT_REVISIONS = (
     ATTEMPT_TRACES_REVISION,
     RUN_REVIEWS_REVISION,
     JUDGE_PREFERENCES_REVISION,
+    ATTEMPT_PATCHES_REVISION,
 )
 EVALUATION_REVISIONS = (EVALUATIONS_REVISION, *EXPERIMENT_REVISIONS)
 TEAM_REVISIONS = (

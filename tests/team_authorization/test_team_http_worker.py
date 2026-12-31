@@ -3,7 +3,7 @@ import json
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -16,7 +16,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.routing import Route
 
-from kora.api.agent_execution import AgentExecution
+from kora.api.agent_execution import AgentExecution, AgentExecutionRefused
 from kora.api.exchange import ApiExchange
 from kora.api.worker_agent_http import (
     WorkerAgentHttpRoute,
@@ -26,7 +26,13 @@ from kora.api.worker_agent_http import (
 from kora.client.errors import ApiError, ClientError, Failure
 from kora.client.team_http_worker import WORKER_AUTH_VARIABLE, TeamHttpWorkerClient
 from kora.db.connection import Database
-from kora.db.tables import artifact_version, attempt, namespace, usage_record
+from kora.db.tables import (
+    artifact_version,
+    attempt,
+    attempt_patch,
+    namespace,
+    usage_record,
+)
 from kora.engine.agent_records import AgentArtifact
 from kora.ir import ErrorClass
 from kora.ir.agent_session import AgentSession
@@ -36,6 +42,7 @@ from kora.models.errors import ApiErrorEnvelope
 from kora.models.first_agent import prepare_team_request
 from kora.models.graphs import OpaqueObject
 from kora.models.run_events import RunEventPage
+from kora.models.run_patches import MAX_PATCH_BYTES
 from kora.models.run_result import RunResult
 from kora.models.team_http_worker import (
     MAX_COMPLETE_REQUEST_BYTES,
@@ -48,6 +55,7 @@ from kora.models.team_http_worker import (
     WorkerAgentCompleteRequest,
     WorkerAgentResultPayload,
     WorkerAgentSealRequest,
+    WorkerPatch,
 )
 from kora.models.worker_claims import WorkerClaim
 from kora.models.worker_usage import UsageReport
@@ -385,6 +393,146 @@ async def test_http_worker_seals_completes_and_persists_result_across_reconnect(
     assert parsed.output == ANSWER
     assert len(parsed.usage) == 1
     assert parsed.usage[0].billing_class == "api_key"
+
+
+@pytest.mark.asyncio
+async def test_worker_cannot_attach_patch_to_an_unnegotiated_turn(
+    case: TeamCase,
+) -> None:
+    service = case.service
+    store = _RecordingStore(service.records.storage)
+    async with open_http_worker(case, store=store) as harness:
+        identity = harness.claim.attempt_id
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as http:
+            sealed = await http.seal(identity, harness.seal_request())
+            result = await report_http_turn(case, harness)
+            request = harness.complete_request(result=result)
+            patch = WorkerPatch.capture(identity, "b" * 40, b"private-edit", "store")
+            unsolicited = WorkerAgentCompleteRequest.model_validate(
+                {**request.model_dump(), "patch": patch}
+            )
+
+            with pytest.raises(ApiError) as refused:
+                await http.complete(identity, unsolicited)
+            async with service.database.read_snapshot() as reader:
+                status = await reader.scalar(select(attempt.c.status))
+                row = await reader.scalar(select(attempt_patch.c.attempt_id))
+            writes = store.save_calls
+            completed = await http.complete(identity, request)
+
+    assert "patch_mode" not in sealed.model_dump()
+    assert "patch" not in request.model_dump()
+    assert refused.value.status == 409
+    assert status == "claimed"
+    assert row is None
+    assert writes == 0
+    assert completed.outcome == "succeeded"
+    assert store.save_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_patch_is_bound_to_git_claim_and_negotiated_storage(
+    case: TeamCase,
+) -> None:
+    service = case.service
+    async with open_http_worker(case) as harness:
+        identity = harness.claim.attempt_id
+        async with TeamHttpWorkerClient(harness.origin, BEARER) as http:
+            await http.seal(identity, harness.seal_request())
+        async with service.database.read_snapshot() as reader:
+            descriptor = ClaimRequestDescriptor.model_validate(
+                await reader.scalar(select(attempt.c.execution_request))
+            )
+        config = {
+            "workspace": {"repo": "site", "rev": "b" * 40},
+            "harness": "codex",
+            "output_schema": {},
+            "prompt": "Update the fee",
+        }
+        claim = WorkerClaim.model_validate(
+            {**harness.claim.model_dump(), "resolved_config": config}
+        )
+        pin = ClaimRequestDescriptor.model_validate(
+            {**descriptor.model_dump(), "patch_mode": "store"}
+        )
+        info = ClaimRequestDescriptor.model_validate(
+            {**descriptor.model_dump(), "patch_mode": "metadata"}
+        )
+
+        def execution(enabled: bool) -> AgentExecution:
+            return AgentExecution(
+                service.database,
+                service.clock,
+                service.identifiers,
+                service.profile.limits,
+                service.records,
+                team=replace(
+                    harness.worker.execution, local_team=True, store_patches=enabled
+                ),
+            )
+
+        data = b"fee 250"
+        patch = WorkerPatch.capture(identity, "b" * 40, data, "store")
+        metadata = WorkerPatch.capture(identity, "b" * 40, data, "metadata")
+        enabled = execution(True)
+        disabled = execution(False)
+
+        stored = enabled.prepare_patch(claim, pin, patch)
+        local = disabled.prepare_patch(claim, info, metadata)
+        previous = enabled.prepare_patch(claim, descriptor, None)
+        for mismatch in (
+            {"attempt_id": service.identifiers.new()},
+            {"base_rev": "a" * 40},
+            {"sha256": "0" * 64},
+            {"size_bytes": 3},
+            {"payload_base64": "not valid"},
+        ):
+            wrong = WorkerPatch.model_validate({**patch.model_dump(), **mismatch})
+            with pytest.raises(
+                ValueError, match="agent execution was refused|Invalid patch"
+            ):
+                enabled.prepare_patch(claim, pin, wrong)
+        with pytest.raises(AgentExecutionRefused):
+            enabled.prepare_patch(harness.claim, pin, patch)
+        with pytest.raises(AgentExecutionRefused):
+            enabled.prepare_patch(claim, pin, None)
+        with pytest.raises(AgentExecutionRefused):
+            disabled.prepare_patch(claim, pin, patch)
+        with pytest.raises(ValueError, match="Invalid patch receipt"):
+            enabled.prepare_patch(claim, info, patch)
+        with pytest.raises(ValueError, match="Invalid patch receipt"):
+            enabled.prepare_patch(claim, pin, metadata)
+
+    assert stored is not None
+    assert stored.payload == data
+    assert local is not None
+    assert local.payload is None
+    assert "payload_base64" not in metadata.model_dump()
+    assert previous is None
+
+
+@pytest.mark.parametrize("size", [0, MAX_PATCH_BYTES])
+def test_worker_patch_limit_and_canonical_bytes(size: int) -> None:
+    identity = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    rev = "1" * 64
+    data = bytes(size)
+
+    patch = WorkerPatch.capture(identity, rev, data, "store")
+    receipt = WorkerPatch.model_validate_json(patch.model_dump_json())
+    with pytest.raises(ValidationError):
+        WorkerPatch.capture(identity, rev, bytes(MAX_PATCH_BYTES + 1), "metadata")
+    with pytest.raises(ValueError, match="Invalid patch content"):
+        WorkerPatch(
+            attempt_id=identity,
+            base_rev=rev,
+            size_bytes=1,
+            sha256=sha256(b"a").hexdigest(),
+            payload_base64="YR==",
+        ).checked_payload("store")
+
+    assert receipt.checked_payload("store") == data
+    assert receipt.payload_base64 is not None
+    assert "payload_base64" not in repr(receipt)
 
 
 @pytest.mark.asyncio

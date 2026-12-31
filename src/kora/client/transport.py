@@ -53,6 +53,7 @@ from kora.client.request_uploads import (
     RequestUploadBody,
     RequestUploadStreamIncomplete,
 )
+from kora.client.run_patches import PatchArguments, decode_patches, patch_issue
 from kora.client.validation import ArgumentIssue, PathField, invalid_path_id
 from kora.ir.cost import UsageCoverage
 from kora.ir.graph_json import ObjectReader, render_deployment_ir
@@ -160,6 +161,12 @@ from kora.models.run_list import (
     TargetKey,
     UtcFilter,
 )
+from kora.models.run_patches import (
+    PATCH_PAGE_BYTES,
+    PatchOffset,
+    PatchSummary,
+    RunPatches,
+)
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.run_review import (
     HISTORY_BYTES,
@@ -247,6 +254,7 @@ CANCEL_CURSOR = TypeAdapter(CancellationCursor)
 RUN_REVIEW_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/review"
 RUN_COST_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/cost"
 ATTEMPT_TRACE_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/attempts/{attempt}/trace"
+RUN_PATCHES_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/patches"
 RUN_INPUTS_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/inputs"
 RUN_RESULT_PATH: str = "/api/v1/namespaces/{ns}/runs/{run}/result"
 FAILURE_REASON = TypeAdapter(EventReason | None)
@@ -549,6 +557,22 @@ class SavedAttemptTrace:
 
     response: AttemptTraceResponse
     document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SavedRunPatches:
+    """Team Git patch metadata or one explicitly requested page of bytes."""
+
+    response: RunPatches
+    document: JsonObject
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DownloadedRunPatch:
+    """Verified bytes for one attempt, including empty patches."""
+
+    summary: PatchSummary
+    data: bytes
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -1971,6 +1995,78 @@ class KoraClient:
             response_limit=PAGE_BYTES,
             query=tuple((name, str(item)) for name, item in values if item is not None),
         )
+
+    async def list_run_patches(
+        self,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
+        *,
+        attempt_id: AttemptIdentity | None = None,
+        offset: PatchOffset | None = None,
+    ) -> SavedRunPatches:
+        """List Team Git patch metadata or read one page with transcript access.
+
+        Omit both options for metadata. To read an available patch, pass its
+        `attempt_id` and `offset=0`, then follow `response.chunk.next_offset`
+        until None. Use `download_run_patch` to verify the complete file.
+        """
+        try:
+            target = PatchArguments(
+                namespace=namespace, run_id=run_id, attempt_id=attempt_id, offset=offset
+            )
+        except ValidationError as error:
+            raise _InvalidTarget(patch_issue(error)) from None
+
+        def decode(value: JsonObject) -> SavedRunPatches:
+            return SavedRunPatches(decode_patches(target, value), value)
+
+        query = ()
+        if target.attempt_id is not None:
+            query = (("attempt_id", target.attempt_id), ("offset", str(target.offset)))
+        return await self._request_json(
+            "GET",
+            RUN_PATCHES_PATH.format(ns=target.namespace, run=target.run_id),
+            decode,
+            response_limit=PATCH_PAGE_BYTES,
+            query=query,
+        )
+
+    async def download_run_patch(
+        self,
+        namespace: NamespaceName,
+        run_id: RunIdentity,
+        *,
+        attempt_id: AttemptIdentity,
+    ) -> DownloadedRunPatch:
+        """Read a Team Git patch into memory and verify its size and SHA-256.
+
+        Requires transcript access. Treat the bytes as untrusted data. This
+        operation never writes files or applies changes.
+        """
+        offset = 0
+        summary = None
+        data = bytearray()
+        while True:
+            page = await self.list_run_patches(
+                namespace, run_id, attempt_id=attempt_id, offset=offset
+            )
+            chunk = page.response.chunk
+            if chunk is None:
+                raise ClientError(Failure.SCHEMA)
+            if summary is None:
+                summary = page.response.items[0]
+            elif summary != page.response.items[0]:
+                raise ClientError(Failure.SCHEMA)
+            data.extend(chunk.decode())
+            if chunk.next_offset is None:
+                break
+            offset = chunk.next_offset
+        if (
+            len(data) != summary.size_bytes
+            or sha256(data).hexdigest() != summary.sha256
+        ):
+            raise ClientError(Failure.SCHEMA)
+        return DownloadedRunPatch(summary, bytes(data))
 
     async def get_run_inputs(
         self, namespace: NamespaceName, run_id: RunIdentity

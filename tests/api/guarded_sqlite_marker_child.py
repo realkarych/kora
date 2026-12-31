@@ -14,13 +14,13 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import CheckConstraint
 from sqlalchemy.exc import DBAPIError
 
+from kora.db.attempt_patches_v1 import ATTEMPT_PATCHES_REVISION
 from kora.db.custody_models import CustodyUnavailable
 from kora.db.custody_native import DIRECTORY_FLAGS, CustodyLatch, file_anchor
 from kora.db.custody_schema import (
     ISOLATED_FRONTIER_REVISION,
     ISOLATED_PARTICIPANT_REVISION,
 )
-from kora.db.judge_preferences_v1 import JUDGE_PREFERENCES_REVISION
 from kora.db.migrations.environment import MIGRATIONS_DIRECTORY
 from kora.standalone.custody import (
     isolated_marker_checkpoints,
@@ -94,7 +94,7 @@ def isolated_head(revision: str = ISOLATED_FRONTIER_REVISION) -> str:
         "version_locations", f"{MIGRATIONS_DIRECTORY / 'versions'}\n{private}"
     )
     graph = ScriptDirectory.from_config(config)
-    heads = {JUDGE_PREFERENCES_REVISION, ISOLATED_PARTICIPANT_REVISION}
+    heads = {ATTEMPT_PATCHES_REVISION, ISOLATED_PARTICIPANT_REVISION}
     if set(graph.get_heads()) != heads or revision not in (
         ISOLATED_FRONTIER_REVISION,
         ISOLATED_PARTICIPANT_REVISION,

@@ -1368,22 +1368,38 @@ export async function runTopologyChecks(output: string) {
     diagnostics.check()
   }, false, true)
 
-  await journey('disabled', async (page, diagnostics) => {
-    const waiting = new AbortController()
-    const started = once(waiting.signal, 'abort')
-    await page.route(pagePath, route => route.fulfill({ json: history }))
-    await page.route(version, async route => {
-      waiting.abort()
-      await route.fulfill({ status: 401, json: {} })
-    })
+  for (const pending of [false, true]) {
+    await journey('disabled', async (page, diagnostics) => {
+      const patches = origin + root + 'runs/' + run + '/patches'
+      const release = new AbortController()
+      const listing = pending ? page.waitForRequest(patches)
+        : page.waitForEvent('requestfinished', request => request.url() === patches)
+      const cancelled = pending && page.waitForEvent('requestfailed', request => request.url() === patches)
+      if (pending) {
+        await page.route(patches, async route => {
+          if (!release.signal.aborted) await once(release.signal, 'abort')
+          await route.fulfill({ json: { namespace: 'default', run_id: run, items: [], chunk: null } })
+        })
+      }
+      await page.route(pagePath, route => route.fulfill({ json: history }))
+      await page.route(version, async route => {
+        await listing
+        await route.fulfill({ status: 401, json: {} })
+      })
 
-    await page.goto(url)
-    await started
-    await page.getByRole('link', { name: 'Sign in with OIDC' }).waitFor()
+      try {
+        await page.goto(url)
+        await page.getByRole('link', { name: 'Sign in with OIDC' }).waitFor()
+        if (cancelled) assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
+      } finally {
+        release.abort()
+      }
 
-    assert.equal(await page.locator('.graph-stage, .history-list, [data-personal]').count(), 0)
-    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
-  }, false, true)
+      assert.equal(await page.locator('.graph-stage, .history-list, .run-patches, [data-personal]').count(), 0)
+      assert.deepEqual(diagnostics.events.map(event => event.kind),
+        pending ? ['http', 'console', 'requestfailed'] : ['http', 'console'])
+    }, false, true)
+  }
 }
 
 export async function checkFirstScreen(output: string) {

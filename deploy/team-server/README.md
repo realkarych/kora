@@ -116,6 +116,14 @@ networks:
 
 With OIDC, deploy a graph and enable its namespace graph account. Run it and inspect the result, cost and attempt trace with a user token that has transcript access. The server and worker share no writable directory. The worker keeps the closure registry, private scratch space and retained worktrees under `/worker`. For repository work, pass `KORA_TEAM_REPOSITORIES` to both services with the same repository keys, commit pins and MCP grants. Include the absolute path to a trusted Git checkout on the worker and mount the checkout with the access Git needs to manage worktrees. The server needs only the pins. See the [worker contract](../../design/interfaces.md) for details. Webhook key files belong on the server only.
 
+### Share Git patches with teammates
+
+The local worker records the base commit, size and SHA-256 for each new successful Git attempt. The server stores only this metadata by default. With OIDC, a Viewer can find these records under **Git patches** in the run or with `kora patches run_ID --namespace default`. Zero bytes means no changes.
+
+To keep a downloadable copy, first check that everyone with Viewer and transcript access may see the entire diff, including new files and any secrets in them. Protect the database and its backups accordingly. Drain active work, set `KORA_TEAM_STORE_PATCHES=1` in the server stack's private `.env` and recreate `serve-team`. Use matching server and local worker versions. Leave the setting off while upgrading. Earlier attempts cannot upload retroactively.
+
+The worker sends at most 8 MiB of patch bytes per successful Git attempt. The server stores them in the metadata database. Download from the run or follow the [CLI and verification steps](../../docs/src/content/docs/coding.md#patch). Kora never applies a downloaded patch. Returning the setting to `0` after draining affects future attempts. Existing copies expire at the earlier of the run's transcript and artifact deadlines. The worker's private file, downloaded copies and backups need separate cleanup.
+
 ## Backup and Recovery
 
 - Back up PostgreSQL using `pg_dump` against the `postgres` service inside the private `data` network.

@@ -129,7 +129,7 @@ In Personal, `mcp=True` permits native MCP for a registered project. The field t
 
 Before starting, check `kora preflight graph.py --json` and the pinned commit. The agent can send project data to the model, run commands and use the worker’s network access and model quota. In Personal, publishing a new version makes it the default even if the run fails.
 
-On Team, have an Editor publish the graph and an Admin enable its account. An Operator can run `kora trigger verify_change --graph-version gv_ID --json` with the published ID. The [Console](./console.md), MCP, schedules and signed webhooks can also start runs. The worktree and patch stay on the worker. Run the Git checks below on that worker from the root of the registered checkout. For Team, replace the `root` assignment below with `root="$HOME/src/worktrees"`.
+On Team, have an Editor publish the graph and an Admin enable its account. An Operator can run `kora trigger verify_change --graph-version gv_ID --json` with the published ID. The [Console](./console.md), MCP, schedules and signed webhooks can also start runs. The worker keeps the worktree and the original patch.
 
 In Personal, `kora run` starts the version it deploys.
 
@@ -143,7 +143,24 @@ Save the run and attempt IDs. A CLI wait timeout leaves the run active. Follow i
 
 In the [original profile](./settings.md), run `kora events run_ID` and match the coding step to its successful `att_` ID. A free-text report can say `BLOCKED` and still satisfy its schema. Check the tool response and test the patch on the pinned revision.
 
-The agent's JSON appears in `kora result`. The private Git patch stays beside the worktree on the worker, outside the list from `kora artifacts`. For the single step above, take `attempt_id` from `kora result run_ID --json`. With retries or several steps, use the coding attempt from events. For Team, ask the worker operator to check the file there using the Team root above.
+The agent's JSON appears in `kora result`. The patch has its own file outside `kora artifacts`. For the single step above, take `attempt_id` from `kora result run_ID --json`. With retries or several steps, use the coding attempt from events.
+
+#### <span id="team-patches"></span>Get a Team patch
+
+On `master` after v0.1.3, open **Git patches** in the Team run or list patches with the first command below. A Viewer can see the step, attempt, base commit, size and SHA-256. **No changes** means the file is empty. A successful step can have a patch even if a later step failed.
+
+If the [server kept a copy](./team-setup.md#patch-storage) and you also have **Transcripts**, choose **Download patch** or use the second command. Replace both IDs and choose a new filename in a private directory.
+
+```sh
+kora patches run_ID --namespace default
+kora patches run_ID --namespace default --attempt att_ID --output review.patch
+```
+
+The CLI verifies the size and SHA-256, then creates the file with mode `0600`. It never overwrites a file or applies the patch. **Worker only** means you need the original file. **Expired** means the server copy is no longer available. If an older worker reported no patch details, check the worker directly.
+
+#### Check the original file
+
+For Team, ask the worker operator to run the checks below with `root="$HOME/src/worktrees"` in place of the Personal assignment.
 
 Replace `att_ID` below. Run these checks from the original project root with the same environment as setup. The directory name comes from the checkout even if you registered an alias. The checks leave the checkout unchanged.
 

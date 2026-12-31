@@ -214,7 +214,7 @@ class PersonalRepository:
 
     async def save_patch(
         self, worktree: Path, *, deadline: float, stop: asyncio.Event
-    ) -> None:
+    ) -> bytes:
         await self._check_binding(worktree, deadline=deadline, stop=stop)
         with tempfile.TemporaryDirectory(dir=self.parent) as temporary:
             root = Path(temporary)
@@ -247,3 +247,4 @@ class PersonalRepository:
             output.write_bytes(patch)
             output.chmod(0o600)
             os.link(output, worktree.with_suffix(".patch"))
+            return patch
