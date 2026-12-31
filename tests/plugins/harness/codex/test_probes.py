@@ -185,3 +185,38 @@ def test_codex_probe_rejects_reserved_codex_apps_server(tmp_path: Path) -> None:
     assert not report.invalid_config
     assert report.mcp_servers == 0
     assert report.missing_mcp_servers == 1
+
+
+def test_codex_probe_honors_narrowed_required_mcp_selection(tmp_path: Path) -> None:
+    tool = tmp_path / "bin" / "video-tool"
+    tool.parent.mkdir(mode=0o700)
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o700)
+    config = tmp_path / ".codex" / "config.toml"
+    config.parent.mkdir(mode=0o700)
+    config.write_text(
+        "[mcp_servers.codex_apps]\nenabled = true\nrequired = true\n"
+        '[mcp_servers.broken]\ncommand = "missing"\nenabled = true\nrequired = true\n'
+        f'[mcp_servers."video-understanding"]\ncommand = "{tool}"\nenabled = true\n',
+        encoding="utf-8",
+    )
+    environment = {"HOME": str(tmp_path), "PATH": str(tool.parent)}
+
+    narrowed = probe_capabilities(
+        "codex",
+        environment,
+        CapabilityRequirements(mcp_servers=("video-understanding",)),
+    )
+    unrestricted = probe_capabilities("codex", environment)
+    reserved = probe_capabilities(
+        "codex",
+        environment,
+        CapabilityRequirements(mcp_servers=("codex_apps",)),
+    )
+
+    assert narrowed.failure is None
+    assert narrowed.missing_mcp_servers == 0
+    assert unrestricted.failure == "personal_capability_missing"
+    assert unrestricted.missing_mcp_servers == 2
+    assert reserved.failure == "personal_capability_missing"
+    assert reserved.missing_mcp_servers == 1

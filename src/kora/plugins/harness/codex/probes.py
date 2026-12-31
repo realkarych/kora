@@ -132,7 +132,8 @@ def probe_capabilities(
     try:
         configured, plugins = _configuration(harness, home)
         servers: set[str] = set()
-        unavailable = set(requirements.mcp_servers)
+        requested = set(requirements.mcp_servers)
+        unavailable = set(requested)
         for name, value in configured.items():
             server = _table(value)
             if (
@@ -141,10 +142,12 @@ def probe_capabilities(
             ):
                 continue
             if harness == "codex" and name == "codex_apps":
-                if server.get("required") is True:
+                if not requested and server.get("required") is True:
                     unavailable.add(name)
                 continue
-            if server.get("required") is True:
+            if server.get("required") is True and (
+                harness != "codex" or not requested or name in requested
+            ):
                 unavailable.add(name)
             servers.add(name)
             if name in unavailable and _available(server, path):
