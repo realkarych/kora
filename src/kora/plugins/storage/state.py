@@ -14,6 +14,8 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import MAX_COUNT
 from kora.protocols.storage_models import (
     MAX_PAYLOAD_BYTES,
+    MAX_STAGE_RECEIPTS,
+    MAX_STORAGE_METADATA,
     ContentAddress,
     ContentRef,
     MutationObservation,
@@ -674,18 +676,34 @@ class LocalState:
     def mutation_set(
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> StorageMutationSet:
+        connection.set_length_limit(MAX_STORAGE_METADATA)
         receipts: list[MutationReceipt] = []
         for key, stored, result in rows(
             connection.execute(
-                "SELECT operation_id, operation, result FROM receipts "
-                "WHERE owner_kind='stage' AND owner_key=? ORDER BY operation_id",
-                (stage.stage_id,),
+                "SELECT CASE WHEN typeof(operation_id)='text' "
+                "AND octet_length(operation_id) BETWEEN 1 AND 256 "
+                "THEN CAST(operation_id AS BLOB) END, "
+                "CASE WHEN typeof(operation)='text' "
+                "AND octet_length(operation) BETWEEN 1 AND ?1 "
+                "THEN CAST(operation AS BLOB) END, "
+                "CASE WHEN typeof(result)='text' "
+                "AND octet_length(result) BETWEEN 1 AND ?1 "
+                "THEN CAST(result AS BLOB) END FROM receipts "
+                "WHERE owner_kind='stage' AND owner_key=?2 "
+                "ORDER BY operation_id LIMIT ?3",
+                (MAX_STORAGE_METADATA, stage.stage_id, MAX_STAGE_RECEIPTS + 1),
             )
         ):
-            operation = StorageOperationRef.model_validate_json(text(stored))
-            observation = MutationObservation.model_validate_json(text(result))
             if (
-                text(key) != operation.operation_id
+                len(receipts) == MAX_STAGE_RECEIPTS
+                or not isinstance(stored, bytes)
+                or not isinstance(result, bytes)
+            ):
+                refuse("storage_integrity")
+            operation = StorageOperationRef.model_validate_json(stored)
+            observation = MutationObservation.model_validate_json(result)
+            if (
+                key != operation.operation_id.encode()
                 or operation.storage_identity != stage.storage_identity
                 or observation.operation != operation
                 or observation.state != "settled"
