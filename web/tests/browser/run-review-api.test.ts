@@ -145,6 +145,26 @@ await test('invalid outcome lists cannot fall back to a tutorial', () => {
 
 const entry = { run_id: scope.run, version_id: scope.version, at: '2026-12-29T10:00:00.000000Z' }
 
+await test('a paired benchmark cancelled before scoring keeps one receipt and no release action', () => {
+  const comparison = { checker: 'ci_decision.v1', trials: 3, scores: [], cases: [], state: 'cancelled', reason: 'result_unavailable' }
+  const benchmark = { ...entry, action: 'benchmark', key: 'pair', comparison }
+  const snapshot = { ...report, can_review: true, entries: [benchmark,
+    { ...benchmark, key: 'interrupted', comparison: { ...comparison, reason: 'stopped' } },
+    { ...benchmark, action: 'stop', key: 'stop', benchmark_key: 'interrupted' },
+    { ...benchmark, key: 'pending', comparison: { ...comparison, state: 'running', reason: 'partial' } },
+  ] }
+
+  const view = parseReview(scope, snapshot)
+
+  assert.deepEqual(view.unscored, [
+    { key: 'pair', checker: 'ci_decision.v1', trials: 3, reason: 'result_unavailable' },
+    { key: 'interrupted', checker: 'ci_decision.v1', trials: 3, reason: 'stopped' },
+  ])
+  assert.deepEqual(view.comparisons, [])
+  assert.deepEqual(view.running, ['pending'])
+  assert.deepEqual(view.finished, [])
+})
+
 await test('claims assessment and dependency waits have no unrelated quote or worker diagnosis', () => {
   const assessment = { task_id: 'claim-1', step: 'route', checker: 'a'.repeat(64), rubric: 'field_equals.v1',
     check: 'pass', reason: null, judge: 'not_selected', judge_microusd: null, model: null, needs_human_review: false }

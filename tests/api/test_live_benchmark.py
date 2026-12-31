@@ -6,7 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 from sqlalchemy import Update, event, func, insert, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from kora.api.application import create_application
 from kora.api.benchmark_provider import (
@@ -34,6 +34,7 @@ from kora.db.tables import (
     trigger_binding,
     wait,
 )
+from kora.db.tokens import revoke_token
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -42,6 +43,7 @@ from kora.models.live_benchmark import MatrixProfile, MatrixRequest, MatrixVaria
 from kora.models.run_result import RunResult
 from kora.models.run_review import ReviewReceipt
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
+from kora.protocols.authentication import AuthenticationContext, Principal
 from kora.protocols.eval_cases import ReviewedCase
 from tests.api.deployment_cases import HARNESS, preparer
 from tests.api.run_read_support import VIEWER_CREDENTIAL, token
@@ -61,6 +63,7 @@ from tests.db.seed import START, Seeder
 from tests.engine.graph_output_cases import child
 from tests.mcp.session import StdioSession, start
 from tests.plugins.authentication.support import AuthorityClock
+from tests.support.databases import copy_sqlite_template
 from tests.support.observability import ProcessResult
 
 __all__ = ["api_capture", "preparer"]
@@ -465,6 +468,171 @@ async def test_stop_on_another_instance_wins_over_unavailable_recording(
         assert report["completed"] == 1
     else:
         assert report["reason"] == "stopped"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("race", ["stop", "writer", "timeout", "forbidden"])
+async def test_parallel_recording_fails_during_progress_checkpoint(
+    database: Database, api_capture: Capture, race: str
+) -> None:
+    saved = await recorded(database)
+    pair = saved.request.cases[0]
+    path = PATH.format(run=pair.baseline_run_id)
+    checkpoint = asyncio.Event()
+    release = asyncio.Event()
+    reader = UnavailableRecording(saved, pair.candidate_run_id)
+    engine = database.writer_engine.sync_engine
+    writes = 0
+
+    class ProgressAuthority(StaticTokenAuthenticator):
+        async def authenticate_digest(
+            self, digest: str, ctx: AuthenticationContext
+        ) -> Principal:
+            user = await super().authenticate_digest(digest, ctx)
+            if saved.reads and not checkpoint.is_set():
+                checkpoint.set()
+                await release.wait()
+                if race == "forbidden":
+                    return user.model_copy(update={"namespaces": ()})
+            return user
+
+    async def read(namespace: str, identity: str) -> RunResult | None:
+        if "run_" + identity == pair.candidate_run_id:
+            await checkpoint.wait()
+        return await reader.read(namespace, identity)
+
+    def reject_progress(connection: object, statement: object, *args: object) -> None:
+        nonlocal writes
+        if isinstance(statement, Update) and statement.table is run_review:
+            writes += 1
+            if race == "writer" and writes == 1:
+                raise IntegrityError(None, None, ValueError("progress refused"))
+            if race == "timeout" and writes == 1:
+                raise TimeoutError
+
+    auth = ProgressAuthority({}, database)
+    stopped = None
+    async with (
+        client_for(saved.app(api_capture, auth=auth, reader=read)) as client,
+        client_for(saved.app(api_capture)) as other,
+    ):
+        operation = await recorded_operation(client, path, saved, parallel=2)
+        event.listen(engine, "after_execute", reject_progress)
+
+        try:
+            pending = asyncio.create_task(send(client, path, "job", operation))
+            try:
+                await asyncio.wait_for(reader.started.wait(), 3)
+                if race == "stop":
+                    stopped = await send(
+                        other, path, "stop", {"action": "stop", "benchmark_key": "job"}
+                    )
+            finally:
+                release.set()
+            response = await pending
+        finally:
+            event.remove(engine, "after_execute", reject_progress)
+        replay = await send(other, path, "job", operation)
+
+    assert saved.reads == [pair.baseline_run_id, pair.candidate_run_id]
+    assert all(task.done() for task in reader.tasks)
+    assert replay.status_code == 200, replay.text
+    report = replay.json()["entry"]["matrix"]
+    if race == "forbidden":
+        assert response.status_code == 403, response.text
+        assert response.json()["error"]["code"] == "API005"
+        assert writes == 0
+        assert report["state"] == "running"
+        return
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "API011"
+    if race == "stop":
+        assert stopped is not None
+        assert stopped.status_code == 200
+        assert report == stopped.json()["entry"]["matrix"]
+        assert report["state"] == "cancelled"
+        assert report["completed"] == 0
+    else:
+        assert writes == 2
+        assert report["state"] == "failed"
+        assert report["completed"] == 1
+        assert [row["outcome"] for row in report["rows"]] == ["pass", "incomplete"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["matrix", "comparison"])
+async def test_failure_checkpoint_respects_revoked_authority(
+    database: Database, api_capture: Capture, kind: str
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    path = PATH.format(run=identity)
+    release = asyncio.Event()
+    reader = UnavailableRecording(saved, identity, blocked=release)
+    async with client_for(saved.app(api_capture, reader=reader.read)) as client:
+        operation = (
+            await recorded_operation(client, path, saved)
+            if kind == "matrix"
+            else await paired_operation(client, path, saved)
+        )
+
+        pending = asyncio.create_task(send(client, path, "job", operation))
+        try:
+            await asyncio.wait_for(reader.started.wait(), 3)
+            async with database.transaction() as writer:
+                await revoke_token(writer, saved.owner)
+        finally:
+            release.set()
+        response = await pending
+        async with database.read_snapshot() as snapshot:
+            document = await snapshot.scalar(select(run_review.c.document))
+
+    assert response.status_code == 401, response.text
+    assert response.json()["error"]["code"] == "API009"
+    assert isinstance(document, str)
+    assert json.loads(document)[kind]["state"] == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["matrix", "comparison"])
+async def test_blocked_failure_checkpoint_leaves_stoppable_sqlite_report(
+    sqlite_template: Path, tmp_path: Path, api_capture: Capture, kind: str
+) -> None:
+    database = Database(copy_sqlite_template(sqlite_template, tmp_path / "review.db"))
+    try:
+        saved = await recorded(database)
+        identity = saved.request.cases[0].baseline_run_id
+        path = PATH.format(run=identity)
+        release = asyncio.Event()
+        reader = UnavailableRecording(saved, identity, blocked=release)
+        async with client_for(saved.app(api_capture, reader=reader.read)) as client:
+            operation = (
+                await recorded_operation(client, path, saved)
+                if kind == "matrix"
+                else await paired_operation(client, path, saved)
+            )
+
+            pending = asyncio.create_task(send(client, path, "job", operation))
+            await asyncio.wait_for(reader.started.wait(), 3)
+            async with database.transaction():
+                started = asyncio.get_running_loop().time()
+                release.set()
+                response = await pending
+                elapsed = asyncio.get_running_loop().time() - started
+            replay = await send(client, path, "job", operation)
+            stopped = await send(
+                client, path, "stop", {"action": "stop", "benchmark_key": "job"}
+            )
+
+        assert response.status_code == 503, response.text
+        assert response.json()["error"]["code"] == "API011"
+        assert elapsed < 3
+        assert saved.reads == [identity]
+        assert replay.json()["entry"][kind]["state"] == "running"
+        assert stopped.json()["entry"][kind]["state"] == "cancelled"
+        assert database.units_in_flight() == 0
+    finally:
+        await database.close()
 
 
 @pytest.mark.asyncio

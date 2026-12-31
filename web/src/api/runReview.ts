@@ -17,6 +17,7 @@ export type Review = {
   steps: string[]
   assessments: (AssessmentView & { task: string; step: string })[]
   comparisons: (ComparisonView & { plain: string; effort: Record<'code' | 'graph' | 'candidate', string | null> })[]
+  unscored: { key: string; checker: string; trials: number; reason: 'result_unavailable' | 'stopped' }[]
   matrices: Matrix[]
   profiles: Profile[]
   causes: (RecurringCauseView & { id: string; examples: string[]; handoff: boolean })[]
@@ -166,6 +167,7 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
   if (!sample.includes(scope.run)) throw new Error()
   const assessments: Review['assessments'] = []
   const comparisons: Review['comparisons'] = []
+  const unscored: Review['unscored'] = []
   const changes: string[] = []
   const matrices: Matrix[] = []
   const running: string[] = []
@@ -190,7 +192,13 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     if (entry.assessment) assessments.push(assessment(scope.run, entry.assessment))
     if (isRecord(entry.comparison) && entry.action === 'benchmark') {
       if (entry.comparison.state === 'running') running.push(text(entry.key))
-      if (!rows(entry.comparison.scores).length) continue
+      if (!rows(entry.comparison.scores).length) {
+        if (entry.comparison.state === 'cancelled') unscored.push({
+          key: text(entry.key), checker: text(entry.comparison.checker), trials: count(entry.comparison.trials),
+          reason: member(entry.comparison.reason, ['result_unavailable', 'stopped']),
+        })
+        continue
+      }
       const result = comparison(entry.comparison, text(entry.key))
       comparisons.push(result)
       if (entry.comparison.state === 'finished') {
@@ -203,7 +211,7 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
   }
   return {
-    ...reviewAccess(value), changes,
+    ...reviewAccess(value), changes, unscored,
     profiles: rows(value.matrix_profiles ?? []).map(profile), matrices, assessments, comparisons, running, finished, handoffs, sample, expires,
     spend: value.usd_estimate === null ? 'Total unknown · Known USD ' + (nullable(value.known_usd) ?? 'unknown')
       : 'Estimated USD ' + text(value.usd_estimate),

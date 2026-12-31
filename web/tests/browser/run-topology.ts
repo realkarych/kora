@@ -862,6 +862,7 @@ export async function runTopologyChecks(output: string) {
   }, true, true)
   await checkJudgeSettings(output)
   await checkBenchmarkScatter(output)
+  await checkInterruptedComparisons()
   await checkFirstScreen(output)
   await checkEventDenial()
   await checkMissingGraph()
@@ -1721,6 +1722,62 @@ export async function checkBenchmarkScatter(output: string) {
     assert.equal(await cards.nth(1).locator('.benchmark-time').getAttribute('title'), '257586.669 ms')
     assert.match(await points.nth(1).getAttribute('aria-label') ?? '', /257586\.669 ms/u)
     assert(!(await page.locator('.benchmark').innerText()).includes('257586.66899999997'))
+    diagnostics.check()
+  }, false, true)
+}
+
+export async function checkInterruptedComparisons() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const entry = { run_id: run, version_id: pin.graph_version_id, at: recorded }
+    const checker = 'a'.repeat(64)
+    const comparison = { checker, trials: 3, scores: [], cases: [], reason: 'result_unavailable', state: 'cancelled' }
+    const scores = ['original', 'candidate'].map(variant_id => ({ variant_id, version_id: pin.graph_version_id,
+      pass_rate: 0, first_round_pass: 0, all_round_stability: 0, incomplete: 1, defect_masked: false,
+      pareto: false, usd_estimate: null, known_usd: null, human_minutes: null, tokens: null, latency_ms: null }))
+    const matrix = { mode: 'recorded', checker, baseline: 'original', completed: 0, trials: 2, scores,
+      rows: scores.map(({ variant_id }) => ({ variant_id, case_id: 'claim', repeat: 1, outcome: 'incomplete',
+        change: 'unpaired', defect_masked: false })) }
+    const entries = [
+      { ...entry, action: 'benchmark', key: 'pair', comparison },
+      { ...entry, action: 'matrix_run', key: 'matrix-failure', matrix: { ...matrix, state: 'failed' } },
+      { ...entry, action: 'matrix_run', key: 'matrix-stop', matrix: { ...matrix, state: 'cancelled' } },
+    ]
+    let refreshed = false
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', route => route.fulfill({ json: {
+      run_id: run, version_id: pin.graph_version_id, graph: pin.graph, sample: [run], can_review: true, outcomes: ['accept'],
+      elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+      known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], causes: [],
+      entries: refreshed ? entries : [{ ...entry, action: 'benchmark', key: 'pair',
+        comparison: { ...comparison, state: 'running', reason: 'partial' } }],
+    } }))
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.goto(url)
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+    await button('Stop comparison pair').waitFor()
+    refreshed = true
+
+    await button('Refresh review').press('Enter')
+    await page.getByText('matrix-failure', { exact: true }).waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+    const receipts = page.locator('.process-review .workflow-view').filter({ hasText: checker })
+
+    assert.equal(await receipts.count(), 3)
+    const pair = page.getByRole('region', { name: 'Paired comparison' })
+    assert(await pair.getByText('pair', { exact: true }).isVisible())
+    assert.match(await pair.innerText(), /Cancelled[\s\S]*0 of 3 checks[\s\S]*result unavailable/iu)
+    for (const [key, state] of [['matrix-failure', 'Failed'], ['matrix-stop', 'Cancelled']] as const) {
+      const receipt = receipts.filter({ hasText: key })
+      assert(await receipt.getByText(state, { exact: true }).isVisible())
+      assert.match(await receipt.innerText(), /0 of 2 trials/u)
+    }
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
+    assert.equal(await receipts.locator('table, .benchmark-plot').count(), 0)
+    assert(await receipts.evaluateAll(elements => elements.every(element => element.scrollWidth <= element.clientWidth
+      && element.getBoundingClientRect().left >= 0 && element.getBoundingClientRect().right <= innerWidth)))
     diagnostics.check()
   }, false, true)
 }

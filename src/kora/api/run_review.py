@@ -325,11 +325,19 @@ class Action:
                 raise Refused()
 
     async def store_failure(self, entry: ReviewEntry, *, previous: ReviewEntry) -> None:
+        now = asyncio.get_running_loop().time()
+        deadline = min(now + 0.5, self.access.deadline - 0.25)
+        if deadline <= now:
+            return
+        recovery = replace(self, access=replace(self.access, deadline=deadline))
         try:
-            await self.store_entry(entry, previous=previous)
+            async with asyncio.timeout_at(deadline):
+                await recovery.store_entry(entry, previous=previous)
+        except Refused as error:
+            if error.code != Code.CONFLICT:
+                raise
         except (
-            Refused,
-            SessionRefused,
+            TimeoutError,
             DatabaseSnapshotRejected,
             DatabaseWriterRejected,
             *WRITER_ENTRY_NATIVE_ERRORS,
@@ -704,8 +712,8 @@ class Action:
             )
             settled: list[Observation | BaseException] = []
             try:
-                async with asyncio.timeout_at(deadline):
-                    for offset in range(0, len(prepared.cells), width):
+                for offset in range(0, len(prepared.cells), width):
+                    async with asyncio.timeout_at(deadline):
                         await access.current()
                         if current.expires_at and current.expires_at <= access.now:
                             raise Refused(Code.NOT_FOUND)
@@ -728,9 +736,10 @@ class Action:
                             )
                             for cell in prepared.cells[offset : offset + width]
                         ]
-                        identity = (access.selected.id, current.key)
-                        routes.inflight[identity] = tasks
-                        try:
+                    identity = (access.selected.id, current.key)
+                    routes.inflight[identity] = tasks
+                    try:
+                        async with asyncio.timeout_at(deadline):
                             for done in asyncio.as_completed(tasks):
                                 observations.append(await done)
                                 updated = checkpoint(
@@ -740,30 +749,52 @@ class Action:
                                 )
                                 await self.store_entry(updated, previous=current)
                                 current = updated
-                        except asyncio.CancelledError:
-                            if identity not in routes.inflight:
-                                raise Refused() from None
-                            raise
-                        finally:
-                            routes.inflight.pop(identity, None)
-                            for task in tasks:
-                                task.cancel()
-                            settled = await asyncio.gather(
-                                *tasks, return_exceptions=True
-                            )
+                    except asyncio.CancelledError:
+                        if identity not in routes.inflight:
+                            raise Refused() from None
+                        raise
+                    finally:
+                        routes.inflight.pop(identity, None)
+                        for task in tasks:
+                            task.cancel()
+                        settled = await asyncio.gather(*tasks, return_exceptions=True)
                 return current
-            except RunResultUnavailable:
-                observations.extend(
-                    result
-                    for result in settled
-                    if isinstance(result, Observation) and result not in observations
-                )
-                await self.store_failure(checkpoint("failed"), previous=current)
-                raise
-            except TimeoutError:
-                final = checkpoint("timeout")
-            except (ValueError, OSError, httpx.HTTPError):
-                final = checkpoint("failed")
+            except (
+                Refused,
+                RunResultUnavailable,
+                ResultIdentityMismatch,
+                ResultTooLarge,
+                DatabaseSnapshotRejected,
+                DatabaseWriterRejected,
+                NativeReadUnavailable,
+                RetentionSnapshotError,
+                ApprovalCostOverflow,
+                ValueError,
+                OSError,
+                httpx.HTTPError,
+                *WRITER_ENTRY_NATIVE_ERRORS,
+            ) as error:
+                if isinstance(error, Refused) and error.code != Code.CONFLICT:
+                    raise
+                unavailable = error if isinstance(error, RunResultUnavailable) else None
+                for result in settled:
+                    if isinstance(result, SessionRefused) or (
+                        isinstance(result, Refused) and result.code != Code.CONFLICT
+                    ):
+                        raise result from None
+                    if isinstance(result, RunResultUnavailable):
+                        unavailable = result
+                    elif isinstance(result, Observation) and result not in observations:
+                        observations.append(result)
+                if unavailable is not None:
+                    await self.store_failure(checkpoint("failed"), previous=current)
+                    raise unavailable from None
+                if isinstance(error, TimeoutError):
+                    final = checkpoint("timeout")
+                elif isinstance(error, ValueError | OSError | httpx.HTTPError):
+                    final = checkpoint("failed")
+                else:
+                    raise
             await self.store_entry(final, previous=current)
             return final
 
