@@ -1968,7 +1968,7 @@ def compose_application(
 
     @app.command(
         name="personal-inbox",
-        help="List publication notifications or mark one read with ack ITEM.",
+        help="List Personal Inbox items or mark one read.",
     )
     def personal_inbox(
         operation: Annotated[

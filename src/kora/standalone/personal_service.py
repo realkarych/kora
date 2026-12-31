@@ -399,16 +399,20 @@ class PersonalService:
             await poll.recover_expiry(diagnostics)
             dispatch = WorkerDispatch(registration, ids, self.stop_requested)
             await self.publications.recover()
-            async with asyncio.TaskGroup() as group:
-                if self.bindings:
-                    group.create_task(self.publications.outbox.run(self.stop_requested))
-                try:
-                    await dispatch.run(
-                        lambda: self._slot(installations, credential, poll, dispatch)
-                    )
-                finally:
-                    self.stop_requested.set()
-                    self.publications.outbox.wake.set()
+            outbox_task = (
+                asyncio.create_task(self.publications.outbox.run(self.stop_requested))
+                if self.bindings
+                else None
+            )
+            try:
+                await dispatch.run(
+                    lambda: self._slot(installations, credential, poll, dispatch)
+                )
+            finally:
+                self.stop_requested.set()
+                self.publications.outbox.wake.set()
+                if outbox_task is not None:
+                    await outbox_task
 
     async def _slot(
         self,
