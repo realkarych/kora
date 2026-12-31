@@ -146,6 +146,8 @@ On `master` after v0.1.3, a failed Personal Pi or Codex attempt can also log `st
 | `protocol_response_invalid` | Kora could not read a frame, received an unexpected event or rejected the completion. |
 | `turn_failed` | Another failure interrupted the turn, for example during a tool inventory check. |
 
+For a Personal Codex refusal, `service.log` can also record `standalone.personal_codex_refused` with the same `run_id` and `attempt_id` and a bounded `reason` (`chatgpt_login_required`, `chatgpt_config_refused`, `chatgpt_thread_refused`, or `chatgpt_tools_refused`). This reason stays private in the service log and never includes server, plugin, tool names, paths, or exception text.
+
 The stage alone cannot identify the underlying cause. It appears only in the service log. A failed attempt can still have recorded usage. Check [run cost](./runs.md#cost) before deciding whether to retry.
 
 Manual foreground `kora api` writes these logs to stderr and prints `KORA_TOKEN` and `KORA_MCP_TOKEN` to stdout once on first start. Keep `credentials` and `service.log` private.

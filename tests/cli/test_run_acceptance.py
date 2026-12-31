@@ -130,6 +130,89 @@ async def test_wait_stops_on_failure_cancellation_or_skip() -> None:
     assert json.loads(skipped.stdout) == json.loads(skip)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reported", "final_attempt_reason", "expected_reason"),
+    [
+        (None, None, None),
+        ("nonzero_exit", None, b"nonzero_exit"),
+        (None, "harness_error", b"harness_error"),
+    ],
+)
+async def test_wait_ignores_failed_attempt_from_recovered_node(
+    reported: str | None,
+    final_attempt_reason: str | None,
+    expected_reason: bytes | None,
+) -> None:
+    page = json.loads(event_page("run.failed"))
+    terminal = page["items"][0]
+    rows: list[tuple[str, str, str | None, str | None, str | None]] = [
+        ("node.failed", "final", None, "node_" + "2" * 26, "att_" + "2" * 26),
+    ]
+    if final_attempt_reason is not None:
+        rows.append(
+            (
+                "attempt.failed",
+                "final",
+                final_attempt_reason,
+                "node_" + "2" * 26,
+                "att_" + "2" * 26,
+            )
+        )
+    rows.extend(
+        [
+            ("node.succeeded", "earlier", None, "node_" + "1" * 26, "att_" + "3" * 26),
+            (
+                "attempt.failed",
+                "earlier",
+                "nonzero_exit",
+                "node_" + "1" * 26,
+                "att_" + "1" * 26,
+            ),
+        ]
+    )
+    for index, (kind, path, reason, node_id, attempt_id) in enumerate(rows):
+        page["items"].append(
+            {
+                **terminal,
+                "id": "event_" + str(5 - index) * 26,
+                "kind": kind,
+                "node_path": path,
+                "reason": reason,
+                "node_instance_id": node_id,
+                "attempt_id": attempt_id,
+            }
+        )
+    conflict = definitive_error(ApiErrorCode.CONFLICT, request_id="req_saved")
+    record = conflict.model_dump(mode="json")
+    details: dict[str, object] = {
+        "reason": "run_failed",
+        "next_action": "check_runs_or_events",
+    }
+    if reported is not None:
+        details["failure_reason"] = reported
+    record["error"]["details"] = details
+
+    async def handle(reader: Reader, writer: Writer) -> None:
+        if b"/events " in await read_request(reader):
+            reply(writer, json.dumps(page).encode())
+        else:
+            reply(writer, json.dumps(record).encode(), b"HTTP/1.1 409 Conflict")
+
+    async with peer(handle) as api:
+        env = {"KORA_URL": api.url, "KORA_TOKEN": CREDENTIAL}
+
+        human = await kora(["result", RUN, "--namespace", "team", "--wait"], env)
+
+    assert human.code == 1
+    assert b"node_path: final" in human.stderr
+    assert b"earlier" not in human.stderr
+    if expected_reason is None:
+        assert b"nonzero_exit" not in human.stderr
+    else:
+        assert b"failure_reason: " + expected_reason in human.stderr
+
+
 async def interrupt_pending_cli(
     args: list[str], env: dict[str, str], pending: asyncio.Event
 ) -> ProcessResult:

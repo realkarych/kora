@@ -99,6 +99,10 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
     limited, _ = await cli_outputs(
         ["events", RUN, "--limit", "5"], json.dumps(page).encode()
     )
+    scoped, _ = await cli_outputs(
+        ["events", RUN, "--namespace", "team", "--limit", "5"],
+        json.dumps(page).encode(),
+    )
 
     assert human.code == machine.code == 0
     assert human.stdout.decode().splitlines() == [
@@ -114,6 +118,10 @@ async def test_events_show_only_present_node_and_attempt_ids() -> None:
     assert json.loads(machine.stdout) == page
     assert limited.stdout.decode().endswith(
         f"Continue with kora events {RUN} --limit 5 --cursor more\n"
+    )
+    assert scoped.code == 0
+    assert scoped.stdout.decode().endswith(
+        f"Continue with kora events {RUN} --namespace team --limit 5 --cursor more\n"
     )
 
 

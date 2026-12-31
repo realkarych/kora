@@ -146,6 +146,8 @@ tail -n 50 "$HOME/.local/share/kora/personal/service.log"
 | `protocol_response_invalid` | Kora не смогла прочитать сообщение, получила неожиданное событие или отклонила сообщение о завершении. |
 | `turn_failed` | Ход прервался по другой причине, например во время проверки списка инструментов. |
 
+При отказе Personal Codex журнал `service.log` может также записать `standalone.personal_codex_refused` с теми же `run_id` и `attempt_id` и ограниченным полем `reason` (`chatgpt_login_required`, `chatgpt_config_refused`, `chatgpt_thread_refused` или `chatgpt_tools_refused`). Это поле остаётся только в приватном журнале службы и не содержит имён серверов, плагинов, инструментов, путей или текстов исключений.
+
 По одной стадии нельзя установить причину сбоя. Это поле есть только в журнале службы. Даже неудачная попытка может расходовать квоту. Перед повтором проверьте [расходы запуска](./runs.md#cost).
 
 При ручном запуске `kora api` в терминале эти логи идут в stderr, а `KORA_TOKEN` и `KORA_MCP_TOKEN` печатаются в stdout один раз при первом старте. Храните `credentials` и `service.log` приватными.

@@ -926,3 +926,82 @@ def test_report_registers_and_restores_signal_wakeup_fd(
     assert sentinel_bytes == b""
     assert output.out == "ok\nok\n"
     assert output.err == ""
+
+
+@pytest.mark.asyncio
+async def test_events_pagination_hint_reaches_quoted_state_dir(
+    storage_dir: Path,
+    tmp_path: Path,
+) -> None:
+    quoted_home = storage_dir / "my 'team' home"
+    quoted_home.mkdir()
+    directory = quoted_home / ".local/share/kora/personal"
+    graph = tmp_path / "graph.py"
+    graph.write_text(SOURCE, encoding="utf-8")
+    param = ["--param", "issue=" + json.dumps(ISSUE)]
+
+    started = await start_personal(quoted_home)
+    try:
+        ran = await kora(
+            ["run", str(graph), "--state-dir", str(directory), "--json", *param],
+            {},
+        )
+        saved = RunResult.model_validate_json(ran.stdout)
+        first = await kora(
+            ["events", saved.run_id, "--state-dir", str(directory), "--limit", "1"],
+            {},
+        )
+        scoped = await kora(
+            [
+                "events",
+                saved.run_id,
+                "--namespace",
+                "default",
+                "--state-dir",
+                str(directory),
+                "--limit",
+                "1",
+            ],
+            {},
+        )
+        first_hint = first.stdout.decode().splitlines()[-1]
+        scoped_hint = scoped.stdout.decode().splitlines()[-1]
+        first_tokens = shlex.split(first_hint.removeprefix("Continue with "))
+        scoped_tokens = shlex.split(scoped_hint.removeprefix("Continue with "))
+        followed = await kora(first_tokens[1:], {})
+        followed_scoped = await kora(scoped_tokens[1:], {})
+    finally:
+        stopped = await kora(["down", "--state-dir", str(directory)], {})
+
+    quoted = shlex.quote(str(directory))
+    assert started.code == ran.code == first.code == scoped.code == 0
+    assert followed.code == followed_scoped.code == stopped.code == 0
+    assert first_hint.startswith(
+        f"Continue with kora events {saved.run_id} --state-dir {quoted} "
+        "--limit 1 --cursor "
+    )
+    assert scoped_hint.startswith(
+        f"Continue with kora events {saved.run_id} --namespace default "
+        f"--state-dir {quoted} --limit 1 --cursor "
+    )
+    assert first_tokens[:6] == [
+        "kora",
+        "events",
+        saved.run_id,
+        "--state-dir",
+        str(directory),
+        "--limit",
+    ]
+    assert scoped_tokens[:8] == [
+        "kora",
+        "events",
+        saved.run_id,
+        "--namespace",
+        "default",
+        "--state-dir",
+        str(directory),
+        "--limit",
+    ]
+    assert followed.stdout
+    assert followed_scoped.stdout
+    assert followed.stdout != first.stdout

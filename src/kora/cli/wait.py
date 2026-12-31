@@ -136,28 +136,82 @@ def result_hints(
     return hints
 
 
+def _same_node(first: RunEvent, second: RunEvent) -> bool:
+    if first.attempt_id is not None and second.attempt_id is not None:
+        return first.attempt_id == second.attempt_id
+    if first.node_instance_id is not None and second.node_instance_id is not None:
+        return first.node_instance_id == second.node_instance_id
+    return first.node_path is not None and first.node_path == second.node_path
+
+
+def _node_reason(node: RunEvent, attempts: tuple[RunEvent, ...]) -> EventReason | None:
+    if node.reason is not None:
+        return node.reason
+    for attempt in attempts:
+        if attempt.reason is not None and _same_node(node, attempt):
+            return attempt.reason
+    return None
+
+
+def _recovered_attempt(attempt: RunEvent, events: tuple[RunEvent, ...]) -> bool:
+    for event in events:
+        if event is attempt:
+            return False
+        if event.kind != "node.succeeded":
+            continue
+        if attempt.node_instance_id is not None and event.node_instance_id is not None:
+            if attempt.node_instance_id == event.node_instance_id:
+                return True
+        elif attempt.node_path is not None and attempt.node_path == event.node_path:
+            return True
+    return False
+
+
 def _report_terminal(
     terminal: RunEvent, events: tuple[RunEvent, ...], reported: EventReason | None
 ) -> None:
     reason = reported or terminal.reason
-    kinds = (
+    node_kind, attempt_kind = (
         ("node.failed", "attempt.failed")
         if terminal.kind == "run.failed"
         else ("node.cancelled", "attempt.cancelled")
     )
-    node = None
-    for event in events:
-        if event.kind not in kinds or event.node_path is None:
-            continue
-        if event.reason is None:
-            if node is None and event.kind == kinds[0]:
-                node = event
-        elif reason is None or event.reason == reason:
-            node = event
-            break
-    if node is not None and reason is None:
-        reason = node.reason
-    path = terminal.node_path or (node.node_path if node else None)
+    node_events = tuple(
+        event
+        for event in events
+        if event.kind == node_kind and event.node_path is not None
+    )
+    attempt_events = tuple(
+        event
+        for event in events
+        if event.kind == attempt_kind and event.node_path is not None
+    )
+    chosen = None
+    chosen_reason = None
+    if node_events:
+        for event in node_events:
+            event_reason = _node_reason(event, attempt_events)
+            if reason is not None and event_reason == reason:
+                chosen = event
+                chosen_reason = event_reason
+                break
+        if chosen is None:
+            chosen = node_events[0]
+            chosen_reason = _node_reason(chosen, attempt_events)
+    else:
+        for event in attempt_events:
+            if _recovered_attempt(event, events):
+                continue
+            if reason is None or event.reason == reason:
+                chosen = event
+                chosen_reason = event.reason
+                break
+            if chosen is None:
+                chosen = event
+                chosen_reason = event.reason
+    if reason is None:
+        reason = chosen_reason
+    path = terminal.node_path or (chosen.node_path if chosen else None)
     if reported is None and reason is not None:
         typer.echo(failure_message(reason), err=True)
     if path is not None:
