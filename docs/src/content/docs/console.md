@@ -43,6 +43,8 @@ The four screenshots below show the real console UI with synthetic data from sep
 
 Open **Runs** next to `default`. Runs appear newest first with status, version, and IDs. Filter by **Graph**, **Status**, or UTC time range, then click **Apply filters**. The list does not auto-refresh, so click **Refresh** to load new runs.
 
+The list includes runs created at **From (UTC)** and excludes those created at **Before (UTC)**. Rows show local creation times. When local time differs from UTC, collapse the filters to see the local date, time, and offset beside each UTC bound.
+
 ![Runs tab with filters showing feedback and weekly_report succeeded and ci_triage running.](../../../public/screens/runs-light.png)
 
 *The **Runs** tab with filters showing `feedback` and `weekly_report` succeeded alongside a running `ci_triage` run.*
@@ -60,6 +62,8 @@ Select a waiting step to see the reason Kora recorded **when the wait started**.
 For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A confirmed review request shows **Waiting for review**. On Team, check dependencies and ask the operator to check the worker. [Read the run events](./runs.md).
 
 In the step panel, click **Inspect step and attempts** (sometimes shortened to **Inspect**). Pick an attempt and click **Show attempt trace**. If available, **Show validation diagnosis** opens **Validation diagnosis** and **Show prompt & inputs** opens **Rendered Kora prompt** and **Resolved inputs**.
+
+Under **Timing**, **Start** is the offset from the earliest verified span start. If a row has an arrow, expand it to read the exact offset and duration in milliseconds, down to the microsecond.
 
 ## Check saved output, cost, and cancellation
 

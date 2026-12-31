@@ -192,6 +192,50 @@ async function returnFromLaunch() {
 }
 
 export async function runListChecks(output: string) {
+  for (const [timezoneId, since, until, local] of [
+    ['UTC', '2026-12-16T19:55:12', '2026-12-16T19:55:13', []],
+    ['Europe/Moscow', '2026-12-16T20:59:59', '2026-12-16T21:00',
+      ['16 Dec 2026, 23:59:59 GMT+3', '17 Dec 2026, 00:00:00 GMT+3']],
+    ['America/New_York', '2026-11-01T05:30', '2026-11-01T06:30',
+      ['01 Nov 2026, 01:30:00 GMT-4', '01 Nov 2026, 01:30:00 GMT-5']],
+  ] as const) {
+    await journey('disabled', async (page, diagnostics) => {
+      const devtools = await page.context().newCDPSession(page)
+      await devtools.send('Emulation.setTimezoneOverride', { timezoneId })
+      const button = (name: string) => page.getByRole('button', { name, exact: true })
+      const summary = page.locator('.active-filters')
+      const created_at = new Date(since + 'Z').toISOString().replace('Z', '000Z')
+      await page.setViewportSize({ width: 320, height: 844 })
+      await page.route(origin + root + 'runs?**', route => route.fulfill({
+        json: { items: [{ ...run, created_at }], next_cursor: null, observed_at: observed },
+      }))
+      await page.goto(session)
+      await button('Runs').click()
+      await button('Filters').click()
+      await page.getByLabel('From (UTC)').fill(since)
+      await page.getByLabel('Before (UTC)').fill(until)
+
+      await button('Apply filters').click()
+      await page.locator('[data-run]').waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+
+      assert.equal(await button('Filters (2)').getAttribute('aria-expanded'), 'false')
+      const bounds = summary.locator('.filter-bounds > span')
+      assert.deepEqual(await bounds.allInnerTexts(), [
+        'From ' + since.replace('T', ' ') + ' UTC' + (local[0] ? '\nLocal ' + local[0] : ''),
+        'Before ' + until.replace('T', ' ') + ' UTC' + (local[1] ? '\nLocal ' + local[1] : ''),
+      ])
+      assert(await bounds.evaluateAll((elements, lines) => elements.every(element =>
+        element.clientHeight <= lines * parseFloat(getComputedStyle(element).lineHeight)), local.length ? 2 : 1))
+      assert.deepEqual(await summary.locator('time').allTextContents(), local)
+      const created = await page.locator('.run-created time').innerText()
+      if (timezoneId === 'UTC') assert.match(created, /^16 Dec 2026, 19:55:12 GMT(?:\+0)?$/u)
+      else assert.equal(created, local[0])
+      assert(await summary.evaluate(element => element.scrollWidth <= element.clientWidth && document.documentElement.scrollWidth <= innerWidth))
+      diagnostics.check()
+    })
+  }
+
   await returnFromLaunch()
   await journey('disabled', async (page, diagnostics) => {
     const similar = { ...run, run_id: 'run_' + '0'.repeat(19) + 'Z' + run.run_id.slice(-6) }

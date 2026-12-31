@@ -8,6 +8,8 @@
 .active-filters[data-edited="true"] { display: flex; padding: 8px 12px; border-left: 3px solid var(--attention); }
 .run-list .active-filters p[role="status"] { padding: 0; }
 .active-filters strong { color: var(--attention); }
+.filter-bounds { display: flex; flex-wrap: wrap; gap: 4px 16px; font-variant-numeric: tabular-nums; }
+.filter-bounds > span > span { display: block; color: var(--muted); }
 @media (min-width: 768px) {
   .runs-toolbar .refresh-runs { margin-left: auto; }
   .run-list .run-filters[data-collapsed="true"] { display: none; }
@@ -136,6 +138,7 @@
   .run-filters[data-expanded="true"] + .active-filters button { display: none; }
   .active-filters { align-items: center; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; }
   .active-filters p { flex: 1 1 12rem; }
+  .active-filters p:has(.filter-bounds) { flex-basis: max-content; }
   .active-filters button { color: var(--accent); padding-inline: 4px; border-color: transparent; }
 }
 @media (max-width: 390px) {

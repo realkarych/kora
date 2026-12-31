@@ -150,6 +150,9 @@
   color: var(--attention);
   background: var(--attention-bg);
 }
+.trace-timing summary { color: var(--muted); padding-block: 4px; }
+.trace-timing span { display: inline-block; }
+.trace-timing span:first-child { margin-right: 8px; }
 .trace-track { margin-top: 6px; background: var(--fill-gray); }
 .trace-track span { display: block; border-top: 5px solid var(--accent); }
 .attempt-trace .trace-diff { padding: 8px 0; }

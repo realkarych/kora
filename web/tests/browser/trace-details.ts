@@ -48,6 +48,43 @@ function prompt(prompt_chunk: string) {
 }
 
 export async function checkTraceDetails(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const history = events(run_id, true)
+    const items = history.items.slice(0, 2).map((item, index) => ({ ...item, kind: index ? 'attempt.failed' : 'run.failed' }))
+    const spans = [
+      { ...span, ended_at: timestamp, duration_ms: 0 },
+      { ...child, span_id: 'micro', started_at: '2026-12-16T09:00:00.000123Z', ended_at: '2026-12-16T09:00:00.000579Z' },
+      { ...child, span_id: 'seconds', ended_at: '2026-12-16T09:00:30.930788Z', duration_ms: 30930 },
+      { ...child, span_id: 'minutes', started_at: '2026-12-16T09:00:30.930788Z', ended_at: '2026-12-16T09:03:00.930789Z' },
+      { ...child, span_id: 'hours', started_at: '2026-12-16T09:03:00Z', ended_at: '2026-12-16T10:33:00Z' },
+      { ...child, span_id: 'long', started_at: '2026-12-16T10:33:00Z', ended_at: '2426-12-16T10:33:00.000001Z' },
+    ]
+    const timing = page.getByRole('list', { name: 'Attempt timing' })
+    await page.route(path + '/events?**', route => route.fulfill({ json: { ...history, items } }))
+    await page.route(endpoint + '?view=outline', route => route.fulfill({ json: { ...outline, spans } }))
+    await page.setViewportSize({ width: 320, height: 844 })
+
+    await page.goto(url)
+    await page.getByRole('button', { name: 'Show attempt trace' }).press('Enter')
+    await timing.waitFor()
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    assert.deepEqual(await timing.locator('li > p, summary').allTextContents(), [
+      'Start +0 ms Duration 0 ms', 'Start +123 µs Duration 456 µs', 'Start +0 ms Duration 30.9 s',
+      'Start +30.9 s Duration 2.5 min', 'Start +3.0 min Duration 1.5 h', 'Start +1.6 h Duration 3506328.0 h',
+    ])
+
+    for (const summary of await timing.locator('summary').all()) await summary.press('Enter')
+
+    assert.deepEqual(await timing.locator('details[open] p').allTextContents(), [
+      'Start +0.123 ms Duration 0.456 ms', 'Start +0 ms Duration 30930.788 ms',
+      'Start +30930.788 ms Duration 150000.001 ms', 'Start +180000 ms Duration 5400000 ms',
+      'Start +5580000 ms Duration 12622780800000.001 ms',
+    ])
+    assert(await timing.evaluate(list => list.scrollWidth <= list.clientWidth && list.getBoundingClientRect().right <= innerWidth))
+    diagnostics.check()
+  })
+
   for (const personal of [true, false]) {
     await journey('disabled', async (page, diagnostics) => {
       const history = events(run_id, true)

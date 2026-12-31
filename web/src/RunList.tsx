@@ -60,10 +60,14 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     filters.graph && 'Graph ' + filters.graph + ' · All versions',
     filters.target && 'Target ' + filters.target,
     filters.status && 'Status ' + filters.status,
-    filters.since && 'From ' + filters.since.replace('T', ' ') + ' UTC',
-    filters.until && 'Before ' + filters.until.replace('T', ' ') + ' UTC',
   ].filter(Boolean)
-  const filtered = applied.length > 0
+  const bounds = [
+    { label: 'From', value: filters.since },
+    { label: 'Before', value: filters.until },
+  ].filter(bound => bound.value).map(bound => ({ ...bound, date: new Date(bound.value + 'Z') }))
+  const showLocal = bounds.some(bound => bound.date.getTimezoneOffset() !== 0)
+  const filterCount = applied.length + bounds.length
+  const filtered = filterCount > 0
   const edited = filters.graph !== draft.graph || filters.target !== draft.target
     || filters.status !== draft.status || filters.since !== draft.since || filters.until !== draft.until
   const targetOnly = filters.target && !filters.graph && !filters.status && !filters.since && !filters.until
@@ -192,7 +196,7 @@ export default function RunList({ namespace, marker, expire, close, position, vi
       <button type="button" className="desktop-filters" aria-expanded={!collapsed} aria-controls="run-filters"
         onClick={() => { collapse(!collapsed) }}><Icon name="filter" />{collapsed ? 'Show filters' : 'Hide filters'}</button>
       <button type="button" className="filters-toggle" aria-expanded={expanded} aria-controls="run-filters"
-        onClick={() => { expand(!expanded) }}>Filters{filtered && ` (${String(applied.length)})`}</button>
+        onClick={() => { expand(!expanded) }}>Filters{filtered && ` (${String(filterCount)})`}</button>
       <button type="button" className="refresh-runs" aria-label="Refresh runs" onClick={() => {
         if (!error?.field) warn(undefined)
         show(null)
@@ -215,7 +219,14 @@ export default function RunList({ namespace, marker, expire, close, position, vi
     </form>
     {(edited || filtered) && <div className="active-filters" data-edited={edited}>
       <p role={edited ? 'status' : undefined}>{edited && <><strong>Filter changes not applied.</strong> Showing </>}
-        {filtered ? applied.join(' · ') : 'all runs.'}</p>
+        {filtered ? applied.join(' · ') : 'all runs.'}
+        {bounds.length > 0 && <span className="filter-bounds">
+          {bounds.map(({ label, value, date }) => <span key={label}>
+            {label} {value.replace('T', ' ')} UTC
+            {showLocal && <span>Local <HistoryTime timestamp={date.toISOString()} /></span>}
+          </span>)}
+        </span>}
+      </p>
       {filtered && <button type="button" onClick={() => { apply(empty) }}>Clear filters</button>}
     </div>}
     {error && !error.field && <p role="alert">{error.message}</p>}

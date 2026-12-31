@@ -1,5 +1,6 @@
 import type { Outline, Turn } from './api/attemptTrace'
 import { HistoryTime } from './EventInspector'
+import { formatElapsed } from './stepEvidence'
 import { visible, type Evidence } from './traceEvidence'
 
 function micros(timestamp: string) {
@@ -13,6 +14,24 @@ function interval(span: Outline['spans'][number]) {
   const end = micros(span.ended_at)
   if (end < start || (span.duration_ms !== null && (end - start) / 1000n !== BigInt(span.duration_ms))) return
   return { start, end }
+}
+
+function spanTime(us: bigint) {
+  const fraction = String(us % 1000n).padStart(3, '0').replace(/0+$/u, '')
+  const exact = String(us / 1000n) + (fraction && '.' + fraction) + ' ms'
+  const short = us > 0n && us < 1000n ? String(us) + ' µs' : formatElapsed(Number(us) / 1000)
+  return { short, exact }
+}
+
+function SpanTiming({ offset, duration }: { offset: bigint; duration: bigint }) {
+  const start = spanTime(offset)
+  const length = spanTime(duration)
+  const values = (key: 'short' | 'exact') => <><span>Start +{start[key]}</span> <span>Duration {length[key]}</span></>
+  if (start.short === start.exact && length.short === length.exact) return <p className="trace-timing">{values('exact')}</p>
+  return <details className="trace-timing">
+    <summary>{values('short')}</summary>
+    <p>{values('exact')}</p>
+  </details>
 }
 
 export function Waterfall({ spans }: Pick<Outline, 'spans'>) {
@@ -30,7 +49,7 @@ export function Waterfall({ spans }: Pick<Outline, 'spans'>) {
           <span data-state={span.status}>{span.status}</span></div>
         <div>{visible(span.name)}</div>
         {time ? <>
-          <p>Start +{Number(time.start - start) / 1000} ms · Duration {Number(time.end - time.start) / 1000} ms</p>
+          <SpanTiming offset={time.start - start} duration={time.end - time.start} />
           {time.end > time.start && <div className="trace-track" aria-hidden="true">
             <span style={{ marginInlineStart: percentage(time.start - start), width: percentage(time.end - time.start) }} />
           </div>}
