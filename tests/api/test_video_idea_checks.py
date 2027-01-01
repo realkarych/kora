@@ -382,6 +382,7 @@ def test_rejects_unsafe_or_disallowed_proposal_text(bad_text: str) -> None:
         f"Ping @alice {CANARY}",
         f"[ref]: /hidden/{CANARY}",
         f"Hidden <!-- {CANARY} -->",
+        f"Close --!> {CANARY}",
     ],
 )
 def test_rejects_disallowed_text_in_every_proposal_field(

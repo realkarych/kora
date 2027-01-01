@@ -5,7 +5,7 @@ from typing import cast
 from urllib.parse import quote
 
 DISALLOWED_TEXT = re.compile(
-    r"@|<[A-Za-z/!?]|<!--|-->|`{3,}|~{3,}|(?:https?|ftp)://|mailto:|www\."
+    r"@|<[A-Za-z/!?]|--!?>|`{3,}|~{3,}|(?:https?|ftp)://|mailto:|www\."
     r"|\]\(|\]\[|\]:|\.(?:webm|mkv|mp4|mov)\b|\d+\.\d{6}\s*s\b",
     re.IGNORECASE,
 )
