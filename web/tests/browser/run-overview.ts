@@ -360,12 +360,13 @@ export async function checkRunOverview(output: string) {
     const waits = (last: number, length: number) => Array.from({ length }, (_, i) =>
       row(last - i, 'node.waiting', last - i, 'step_' + String(last - i)))
     let progress = false
+    let interrupted = false
     await page.clock.install({ time: 1000 })
     await page.route(version, route => route.fulfill({ json: topology }))
     await page.route(endpoint, async (route, request) => {
       const earlier = new URL(request.url()).searchParams.has('cursor')
       const items = earlier ? waits(31, 31) : progress ? waits(63, 32) : waits(62, 31)
-      await route.fulfill({ json: { ...pin, items, next_cursor: earlier ? null : 'older' } })
+      await route.fulfill({ json: { ...pin, items, next_cursor: earlier && !interrupted ? null : 'older' } })
     })
     await page.goto(url)
     await page.locator('#map-report').waitFor()
@@ -386,6 +387,34 @@ export async function checkRunOverview(output: string) {
     await chart.getByText('Rows 1–25 of 63').waitFor()
     await button('Next rows').press('Enter')
     await chart.getByText('Rows 26–50 of 63').waitFor()
+    const refresh = button('Refresh overview')
+    const group = chart.locator('.timing-pages [role="status"]')
+    const firstLane = chart.locator('.timing-lane').first()
+    const reread = page.waitForResponse(response => response.url().endsWith('cursor=older'))
+
+    await refresh.press('Enter')
+    await reread
+    await page.locator('.overview-controls button[aria-disabled="false"]').filter({ hasText: 'Refresh overview' }).waitFor()
+
+    assert.equal(await group.textContent(), 'Rows 26–50 of 63')
+    assert.equal(await firstLane.getAttribute('id'), 'timing-' + row(26, 'node.waiting').id)
+
+    interrupted = true
+    await refresh.press('Enter')
+    await page.getByText(/Could not verify the next page/u).waitFor()
+
+    assert.equal(await group.textContent(), 'Rows 1–25 of 32')
+    assert.equal(await firstLane.getAttribute('id'), 'timing-' + row(32, 'node.waiting').id)
+    await checkKeyboardFocus(refresh)
+
+    await button('Next rows').press('Enter')
+    await chart.getByText('Rows 26–32 of 32').waitFor()
+    interrupted = false
+    await refresh.press('Enter')
+    await page.getByText('Complete snapshot').waitFor()
+
+    assert.equal(await group.textContent(), 'Rows 1–25 of 63')
+    assert.equal(await firstLane.getAttribute('id'), 'timing-' + row(1, 'node.waiting').id)
     await button('Run overview').press('Enter')
     await chart.getByText('Rows 1–25 of 31').waitFor()
 
