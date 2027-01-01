@@ -13,15 +13,15 @@ from kora.engine.agent_records import ArtifactValidationError
 from kora.ir.agent_session import (
     AgentSession,
     AgentSessionValidationError,
-    parse_agent_session_json,
 )
+from kora.ir.agent_session import checked_payload as checked_agent_session
 from kora.ir.agent_session_validation import MAX_LOGICAL_BYTES
 from kora.ir.agent_workspace import commit_id, repository_request
 from kora.ir.command_result import (
     CommandResult,
     CommandResultValidationError,
-    parse_command_result_json,
 )
+from kora.ir.command_result import checked_payload as checked_command_result
 from kora.ir.graph_json import (
     GraphValueRejected,
     ObjectReader,
@@ -35,9 +35,9 @@ from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.structured_output import (
     StructuredOutputValidationError,
     parse_structured_output,
-    parse_structured_output_json,
     same_descriptor,
 )
+from kora.ir.structured_output import checked_payload as checked_structured_output
 from kora.ir.validation_diagnosis import ValidationDiagnosis
 from kora.ir.vcs_ref import (
     VcsRefValidationError,
@@ -733,16 +733,11 @@ class AgentArtifacts:
                 if canonical_vcs_ref(ref) != payload:
                     raise AgentArtifactError()
                 return checked_projection(ref)
-            parsed = (
-                parse_agent_session_json(payload)
-                if type_name == "AgentSession"
-                else parse_command_result_json(payload)
-                if type_name == "CommandResult"
-                else parse_structured_output_json(payload)
-            )
-            if parsed.canonical_bytes() != payload:
-                raise AgentArtifactError()
-            return _object(parsed.value)
+            if type_name == "AgentSession":
+                return checked_agent_session(payload)
+            if type_name == "CommandResult":
+                return checked_command_result(payload)
+            return _object(checked_structured_output(payload))
         except (
             AgentSessionValidationError,
             VcsRefValidationError,

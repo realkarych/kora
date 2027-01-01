@@ -33,6 +33,10 @@ def checked_value(value: StructuredOutput) -> JsonValue:
     raw: object = getattr(value, "_canonical", None)
     if type(raw) is not bytes:
         refuse("SO003")
+    return checked_payload(raw)
+
+
+def checked_payload(raw: bytes) -> JsonValue:
     result = snapshot(decode_json(raw), "SO002")
     if encode_snapshot(result) != raw:
         refuse("SO003")
