@@ -38,6 +38,7 @@ StageObservations: TypeAlias = tuple[
     tuple[str, MutationObservation, PrivateFile | None], ...
 ]
 Settled = TypeVar("Settled", bound=MutationResult)
+_ADDRESS_DIGEST_BYTES: Final = len("sha256:") + 64
 
 SCHEMA: Final[tuple[str, ...]] = (
     "CREATE TABLE root (singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch "
@@ -90,24 +91,45 @@ def rows(cursor: sqlite3.Cursor) -> Iterator[tuple[object, ...]]:
         yield row
 
 
-def _receipt_bytes(value: object) -> bytes:
+def receipt_bytes(value: object) -> bytes:
     if not isinstance(value, bytes):
         refuse("storage_integrity")
     return value
 
 
-def _stage_receipts(
+def stage_receipts(
     connection: sqlite3.Connection,
     stage: StageRef,
     key: Literal["semantic", "operation_id"],
-    *fields: Literal["operation", "arguments", "result", "details"],
+    *fields: Literal[
+        "semantic",
+        "operation",
+        "arguments",
+        "result",
+        "details",
+        "publication",
+        "address_digest",
+        "publication_ready",
+    ],
+    limit: int = MAX_STAGE_RECEIPTS,
 ) -> tuple[tuple[object, ...], ...]:
     columns: list[str] = []
     for field in (key, *fields):
-        limit = "256" if field == key else "?1"
+        if field == "publication_ready":
+            columns.append(
+                "CASE WHEN typeof(publication_ready)='integer' "
+                "AND publication_ready IN (0, 1) THEN publication_ready END"
+            )
+            continue
+        if field in {"operation_id", "semantic"}:
+            width = "BETWEEN 1 AND 256"
+        elif field == "address_digest":
+            width = f"= {_ADDRESS_DIGEST_BYTES}"
+        else:
+            width = "BETWEEN 1 AND ?1"
         columns.append(
             f"CASE WHEN typeof({field})='text' "
-            f"AND octet_length({field}) BETWEEN 1 AND {limit} "
+            f"AND octet_length({field}) {width} "
             f"THEN CAST({field} AS BLOB) WHEN {field} IS NULL THEN NULL ELSE 0 END"
         )
     query = " ".join(
@@ -118,9 +140,9 @@ def _stage_receipts(
             f"ORDER BY {key} LIMIT ?3",
         )
     )
-    parameters = MAX_STORAGE_METADATA, stage.stage_id, MAX_STAGE_RECEIPTS + 1
+    parameters = MAX_STORAGE_METADATA, stage.stage_id, limit + 1
     records = tuple(rows(connection.execute(query, parameters)))
-    if len(records) > MAX_STAGE_RECEIPTS:
+    if len(records) > limit:
         refuse("storage_integrity")
     return records
 
@@ -602,30 +624,30 @@ class LocalState:
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> StageObservations:
         records: list[tuple[str, MutationObservation, PrivateFile | None]] = []
-        for key, stored, result, details in _stage_receipts(
+        for key, stored, result, details in stage_receipts(
             connection, stage, "semantic", "operation", "result", "details"
         ):
-            operation = StorageOperationRef.model_validate_json(_receipt_bytes(stored))
+            operation = StorageOperationRef.model_validate_json(receipt_bytes(stored))
             observation = (
                 unsettled_observation(operation, "pending")
                 if result is None
-                else MutationObservation.model_validate_json(_receipt_bytes(result))
+                else MutationObservation.model_validate_json(receipt_bytes(result))
             )
             identity = (
                 None
                 if details is None
-                else PrivateFile.model_validate_json(_receipt_bytes(details))
+                else PrivateFile.model_validate_json(receipt_bytes(details))
             )
-            records.append((_receipt_bytes(key).decode(), observation, identity))
+            records.append((receipt_bytes(key).decode(), observation, identity))
         return tuple(records)
 
     def retained_stage_bytes(
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> int:
         retained = 0
-        for key, stored in _stage_receipts(connection, stage, "semantic", "arguments"):
-            semantic = _receipt_bytes(key).decode()
-            arguments = _receipt_bytes(stored).decode()
+        for key, stored in stage_receipts(connection, stage, "semantic", "arguments"):
+            semantic = receipt_bytes(key).decode()
+            arguments = receipt_bytes(stored).decode()
             if semantic == "prefix":
                 retained += PrefixCapture.model_validate_json(arguments).count
             elif semantic.lower().startswith("part-"):
@@ -702,13 +724,11 @@ class LocalState:
     ) -> StorageMutationSet:
         connection.set_length_limit(MAX_STORAGE_METADATA)
         receipts: list[MutationReceipt] = []
-        for key, stored, result in _stage_receipts(
+        for key, stored, result in stage_receipts(
             connection, stage, "operation_id", "operation", "result"
         ):
-            operation = StorageOperationRef.model_validate_json(_receipt_bytes(stored))
-            observation = MutationObservation.model_validate_json(
-                _receipt_bytes(result)
-            )
+            operation = StorageOperationRef.model_validate_json(receipt_bytes(stored))
+            observation = MutationObservation.model_validate_json(receipt_bytes(result))
             if (
                 key != operation.operation_id.encode()
                 or operation.storage_identity != stage.storage_identity

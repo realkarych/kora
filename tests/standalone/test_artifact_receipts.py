@@ -266,6 +266,21 @@ async def test_lost_reply_still_requires_the_registered_receipt(
         ("UPDATE receipts SET operation='{}' WHERE semantic='promote'", 5),
         ("UPDATE receipts SET arguments='{}' WHERE semantic='part-0'", 5),
         ("UPDATE receipts SET details='{}' WHERE semantic='part-0'", 5),
+        (
+            "UPDATE receipts SET publication=CAST(publication AS BLOB) "
+            "WHERE semantic='promote'",
+            5,
+        ),
+        (
+            "UPDATE receipts SET address_digest=CAST(address_digest AS BLOB) "
+            "WHERE semantic='promote'",
+            5,
+        ),
+        (
+            "UPDATE receipts SET address_digest='sha256:' || hex(zeroblob(32)) "
+            "WHERE semantic='promote'",
+            5,
+        ),
         ("UPDATE receipts SET publication_ready=0 WHERE semantic='promote'", 5),
         (
             "UPDATE receipts SET details=json_set(details, '$.inode', NULL) "
@@ -323,6 +338,9 @@ async def test_lost_reply_still_requires_the_registered_receipt(
         "corrupt-operation",
         "corrupt-arguments",
         "corrupt-file-identity",
+        "publication-blob",
+        "address-blob",
+        "wrong-address",
         "unready",
         "missing-ready-inode",
         "changed-response-digest",

@@ -4,7 +4,12 @@ from typing import Final
 
 from kora.plugins.storage.errors import refuse
 from kora.plugins.storage.payload import PrivateFile
-from kora.plugins.storage.state import LocalState, integer, rows, text
+from kora.plugins.storage.state import (
+    LocalState,
+    integer,
+    receipt_bytes,
+    stage_receipts,
+)
 from kora.protocols.storage_models import (
     MAX_STORAGE_METADATA,
     ContentRef,
@@ -142,18 +147,19 @@ def publication_receipt(
     key, semantic, operation, args, result, details, publication, address, ready = row
     op = issued.operation
     if (
-        text(key) != op.operation_id
-        or text(semantic) != SEMANTICS[op.kind]
-        or StorageOperationRef.model_validate_json(text(operation)) != op
-        or type(issued.arguments).model_validate_json(text(args)) != issued.arguments
+        key != op.operation_id.encode()
+        or semantic != SEMANTICS[op.kind].encode()
+        or StorageOperationRef.model_validate_json(receipt_bytes(operation)) != op
+        or type(issued.arguments).model_validate_json(receipt_bytes(args))
+        != issued.arguments
     ):
         refuse("storage_integrity")
-    saved = MutationObservation.model_validate_json(text(result))
+    saved = MutationObservation.model_validate_json(receipt_bytes(result))
     if saved.operation != op or saved.state != "settled" or saved.result is None:
         refuse("storage_integrity")
     identity = None
     if op.kind in {"write_part", "promote"}:
-        identity = PrivateFile.model_validate_json(text(details))
+        identity = PrivateFile.model_validate_json(receipt_bytes(details))
         if identity.device != device:
             refuse("storage_integrity")
     elif details is not None:
@@ -161,12 +167,12 @@ def publication_receipt(
     candidate = None
     flag = integer(ready)
     if op.kind == "promote":
-        candidate = ContentRef.model_validate_json(text(publication))
+        candidate = ContentRef.model_validate_json(receipt_bytes(publication))
         if (
             candidate.address.storage_identity != spec.stage.storage_identity
             or candidate.address.payload_digest != spec.payload_digest
             or candidate.total_size != spec.total_size
-            or text(address) != spec.payload_digest
+            or address != spec.payload_digest.encode()
             or flag > 1
             or (flag == 1 and (identity is None or identity.inode is None))
         ):
@@ -226,14 +232,19 @@ def publication_receipts(
         if lease is None:
             refuse("storage_busy")
         ownership.enter_context(lease)
-        saved = rows(
-            connection.execute(
-                "SELECT operation_id, semantic, operation, arguments, result, details, "
-                "publication, address_digest, publication_ready FROM receipts "
-                "WHERE owner_kind='stage' AND owner_key=? "
-                "ORDER BY operation_id LIMIT ?",
-                (stage.stage_id, len(issued) + 1),
-            )
+        saved = stage_receipts(
+            connection,
+            stage,
+            "operation_id",
+            "semantic",
+            "operation",
+            "arguments",
+            "result",
+            "details",
+            "publication",
+            "address_digest",
+            "publication_ready",
+            limit=len(issued),
         )
         receipts = tuple(
             publication_receipt(row, item, spec, state.root.manifest.device)

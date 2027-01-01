@@ -20,6 +20,7 @@ from kora.conformance.storage_support import (
     operation,
     preparation_request,
     promotion_request,
+    single_manifest,
     single_part,
     stage_release,
     stage_spec,
@@ -27,7 +28,7 @@ from kora.conformance.storage_support import (
 )
 from kora.plugins.storage.files import RootAnchor
 from kora.plugins.storage.local import LocalStorageConfiguration
-from kora.plugins.storage.receipts import IssuedMutation
+from kora.plugins.storage.receipts import IssuedMutation, publication_receipts
 from kora.plugins.storage.state import LocalState, row_values
 from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
@@ -462,6 +463,145 @@ def receipt_widths(method: CodeType) -> Generator[list[tuple[int, ...]]]:
         yield widths
     finally:
         threading.setprofile(previous)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE receipts SET operation_id=printf('%0255d', 0) || 'é'",
+        "UPDATE receipts SET semantic=hex(zeroblob(32768))",
+        "UPDATE receipts SET operation=printf('%016385d', 0)",
+        "UPDATE receipts SET arguments=printf('%016383d', 0) || 'é'",
+        "UPDATE receipts SET result=printf('%016385d', 0)",
+        "UPDATE receipts SET details=printf('%016385d', 0)",
+        "UPDATE receipts SET publication=printf('%016385d', 0)",
+        "UPDATE receipts SET address_digest=printf('%072d', 0)",
+        "UPDATE receipts SET address_digest='short'",
+        "UPDATE receipts SET publication_ready=2",
+        "UPDATE receipts SET publication_ready=0.5",
+        "UPDATE receipts SET operation_id=CAST(operation_id AS BLOB)",
+        "UPDATE receipts SET semantic=CAST(semantic AS BLOB)",
+        "UPDATE receipts SET operation=CAST(operation AS BLOB)",
+        "UPDATE receipts SET arguments=CAST(arguments AS BLOB)",
+        "UPDATE receipts SET result=CAST(result AS BLOB)",
+        "UPDATE receipts SET details=zeroblob(65536)",
+        "UPDATE receipts SET publication=zeroblob(65536)",
+        "UPDATE receipts SET address_digest=zeroblob(65536)",
+        "UPDATE receipts SET publication_ready=zeroblob(65536)",
+        "UPDATE receipts SET operation_id=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET semantic=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET operation=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET arguments=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET result=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET details=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET publication=CAST(x'ff' AS TEXT)",
+        "UPDATE receipts SET address_digest=CAST(zeroblob(70) || x'ff' AS TEXT)",
+        "UPDATE receipts SET publication_ready=CAST(x'ff' AS TEXT)",
+        None,
+    ],
+)
+async def test_publication_bounds_receipts_before_materializing_corrupt_metadata(
+    tmp_path: Path, kora_capture: Capture, change: str | None
+) -> None:
+    config = local_configuration(tmp_path / "store")
+    ctx = context_for(kora_capture)
+    initial = InspectedStorage(config)
+    try:
+        item = await retire(initial, "stage", ctx)
+        with initial.control_state().transaction(write=True) as connection:
+            if change is None:
+                connection.executemany(
+                    "INSERT INTO receipts (operation_id, owner_kind, owner_key, "
+                    "semantic, operation, arguments, result) "
+                    "SELECT ?1, owner_kind, owner_key, ?1, operation, arguments, "
+                    "result FROM receipts WHERE semantic='begin'",
+                    (("zzz-1",), ("zzz-2",)),
+                )
+            else:
+                connection.execute(change + " WHERE semantic='begin'")
+        before = initial.resource_counts()
+    finally:
+        await initial.aclose()
+    provider = InspectedStorage(config)
+    try:
+        with receipt_widths(publication_receipts.__code__) as widths:
+            with pytest.raises(KoraProtocolError, match="storage_integrity"):
+                await provider.observe_publication(item.stage, item.issued, ctx)
+        after = provider.resource_counts()
+
+        receipts = [row for row in widths if len(row) == 9]
+        assert len(receipts) == min(before["receipts"], len(item.issued) + 1)
+        assert all(
+            max(key, semantic) <= 256
+            and max(metadata) <= MAX_STORAGE_METADATA
+            and address in (0, 71)
+            and ready == 0
+            for key, semantic, *metadata, address, ready in receipts
+        )
+        assert after == before
+        assert provider.epoch() == 0
+    finally:
+        await provider.aclose()
+    initial.assert_closed()
+    provider.assert_closed()
+
+
+@pytest.mark.asyncio
+async def test_publication_accepts_all_metadata_fields_at_the_byte_limit(
+    tmp_path: Path, kora_capture: Capture
+) -> None:
+    provider = InspectedStorage(local_configuration(tmp_path / "store"))
+    ctx = context_for(kora_capture)
+    try:
+        identity = provider.identity()
+        spec = stage_spec(identity, "stage", b"data")
+        begin = operation(identity, "begin", "begin_stage", spec)
+        stage = await provider.begin_stage(begin, spec, ctx)
+        part = single_part(b"data")
+        arguments = StageWrite(version=1, stage=stage, spec=part)
+        write = operation(identity, "write", "write_part", arguments)
+        written = await provider.write_part(
+            write, stage, part, BytesSource(b"data"), ctx
+        )
+        manifest = single_manifest(stage, part, written.part_identity)
+        seal = operation(identity, "seal", "seal_stage", manifest)
+        sealed = await provider.seal_stage(seal, stage, manifest, ctx)
+        promote = promotion_request(
+            identity, "p" * 256, sealed, content_address(identity, spec.payload_digest)
+        )
+        promoted = await provider.promote(promote, ctx)
+        close = operation(identity, "retire", "retire_stage", stage)
+        closed, retirement = await provider.retire_with_receipts(close, stage, ctx)
+        issued = (
+            IssuedMutation(begin, spec, stage),
+            IssuedMutation(write, arguments, written),
+            IssuedMutation(seal, manifest, sealed),
+            IssuedMutation(promote.operation, promote.arguments, promoted),
+            IssuedMutation(close, stage, closed),
+        )
+        with provider.control_state().transaction(write=True) as connection:
+            sizes = connection.execute(
+                "UPDATE receipts SET operation=printf('%-*s', ?1, operation), "
+                "arguments=printf('%-*s', ?1, arguments), "
+                "result=printf('%-*s', ?1, result), "
+                "details=printf('%-*s', ?1, details), "
+                "publication=printf('%-*s', ?1, publication) WHERE semantic='promote' "
+                "RETURNING octet_length(operation_id), octet_length(operation), "
+                "octet_length(arguments), octet_length(result), octet_length(details), "
+                "octet_length(publication)",
+                (MAX_STORAGE_METADATA,),
+            ).fetchone()
+
+        observed = await provider.observe_publication(
+            stage, issued, ctx, retirement=retirement
+        )
+
+        assert sizes == (256,) + (MAX_STORAGE_METADATA,) * 5
+        assert observed == retirement
+    finally:
+        await provider.aclose()
+    provider.assert_closed()
 
 
 @pytest.mark.asyncio
