@@ -50,7 +50,7 @@ export function externalLink(value: string | null): URL | null {
 
 export function externalLinkLabel(url: URL, item: Pick<PersonalItem, 'external_id' | 'external_url' | 'kind'>): string {
   if (url.href !== item.external_url) return url.host
-  const match = /^https:\/\/github\.com\/[\w-]{1,100}\/[\w.-]{1,100}\/(issues|pull)\/([1-9]\d{0,9})$/u.exec(url.href)
+  const match = /^https:\/\/github\.com\/[\w-]{1,100}\/[\w-][\w.-]{0,99}\/(issues|pull)\/([1-9]\d{0,9})$/u.exec(url.href)
   if (!match || match[2] !== item.external_id || Number(match[2]) > 2147483647) return url.host
   if (match[1] === 'issues' && item.kind === 'github_issue') return 'Issue #' + item.external_id + ' · ' + url.host
   if (match[1] === 'pull' && item.kind === 'github') return 'PR #' + item.external_id + ' · ' + url.host

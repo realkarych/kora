@@ -380,6 +380,17 @@ export async function personalInboxChecks(output: string) {
     assert.equal(await page.getByRole('link', { name: /tracker\.example/u }).getAttribute('href'), customHostItem.external_url)
     assert.equal(await page.getByRole('link', { name: /Issue #45 · github\.com/u }).getAttribute('href'), longItem.external_url)
     assert.equal(await page.getByRole('link', { name: /^github\.com \(new tab\)$/u }).getAttribute('href'), ambiguousItem.external_url)
+
+    await toggle.press('Enter')
+    const refreshed = page.waitForResponse(endpoint + '?**')
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await refreshed
+    await toggle.waitFor()
+
+    assert.equal(listReads, 2)
+    assert.equal(await disclosure.getAttribute('open'), '')
+    assert.equal(await compact.locator('details').getAttribute('open'), null)
+    await checkKeyboardFocus(toggle)
     diagnostics.check()
   }, true)
 }

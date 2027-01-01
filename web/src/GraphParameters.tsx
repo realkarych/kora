@@ -1,5 +1,5 @@
 import Icon from './Icon'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
 import { exactInteger } from './api/graphs'
 import { isRecord, validJsonUnicode } from './api/runEvents'
@@ -140,12 +140,19 @@ function jsonError(text: string, fallback: string) {
   return fallback
 }
 
-function canQuoteString(field: Field | undefined, text: string, locked: boolean) {
-  if (locked || !field || field.types.length !== 1 || field.types[0] !== 'string') return false
-  if (Array.isArray(field.rules.enum) || Object.hasOwn(field.rules, 'const')) return false
-  const trimmed = text.trim()
-  if (!trimmed || !validJsonUnicode(text)) return false
-  return !trimmed.startsWith('"') || !trimmed.endsWith('"') || typeof parse(text) !== 'string'
+type QuoteProps = { id: string; name: string; value: string; quote: () => void }
+
+function QuoteString({ id, name, value, quote }: QuoteProps) {
+  const available = useMemo(() => {
+    const trimmed = value.trim()
+    if (!trimmed || !validJsonUnicode(value)) return false
+    return !trimmed.startsWith('"') || !trimmed.endsWith('"') || typeof parse(value) !== 'string'
+  }, [value])
+
+  if (!available) return null
+  return <button type="button" className="parameter-quote" data-focus={'quote-' + id}
+    aria-label={name ? 'Quote as JSON string for ' + name : 'Quote as JSON string'}
+    onClick={quote}>Quote as JSON string</button>
 }
 
 function errorsAfterEdit(errors: FieldErrors, name: string | null, updated: Draft, inputs: Field[]) {
@@ -245,19 +252,18 @@ export default function GraphParameters({ details, draft, change, submit, locked
     const error = errors.get(name)
     const invalid = !!error || (!errors.size && rejected === name)
     const errorId = multiple ? id + '-error' : 'input-error'
-    const quotable = canQuoteString(field, value, locked)
+    const quotable = !locked && field && field.types.length === 1 && field.types[0] === 'string'
+      && !Array.isArray(field.rules.enum) && !Object.hasOwn(field.rules, 'const')
     return <><textarea id={id} data-focus={id} value={value} rows={rows}
       autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
       placeholder={placeholder} readOnly={locked} aria-invalid={invalid}
       aria-describedby={invalid ? description + ' ' + errorId : description}
       onChange={event => { updateDraft(name, event.currentTarget.value) }} />
       {invalid && (error ? <p className="parameter-error" id={errorId} role={multiple ? undefined : 'alert'}>{error}</p> : failure?.alert)}
-      {quotable && <button type="button" className="parameter-quote"
-        aria-label={name ? `Quote as JSON string for ${name}` : 'Quote as JSON string'}
-        onClick={() => {
-          updateDraft(name, JSON.stringify(value))
-          restoreFocus(form.current?.querySelector<HTMLElement>(`#${id}`) ?? null)
-        }}>Quote as JSON string</button>}
+      {quotable && <QuoteString id={id} name={field.name} value={value} quote={() => {
+        updateDraft(name, JSON.stringify(value))
+        restoreFocus(form.current?.querySelector<HTMLElement>('#' + id) ?? null)
+      }} />}
     </>
   }
 

@@ -809,8 +809,21 @@ export async function checkStringQuoting() {
     assert.equal(await page.locator('.parameter-error').innerText(), 'Minimum length is 2.')
     assert.equal(submissions.length, 0)
 
+    const quote = button('Quote as JSON string for note')
     await field('note').fill(pasted)
-    await button('Quote as JSON string for note').press('Enter')
+    await field('note').press('Tab')
+    await checkKeyboardFocus(quote)
+    const recheck = page.waitForResponse(origin + details)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await recheck
+    await quote.waitFor()
+
+    await checkKeyboardFocus(quote)
+    assert.equal(await field('note').inputValue(), pasted)
+    assert.equal(detailReads, 2)
+    assert.equal(submissions.length, 0)
+
+    await quote.press('Enter')
     const starting = page.waitForRequest(origin + start)
     await button('Start run').press('Enter')
     await starting
@@ -824,7 +837,7 @@ export async function checkStringQuoting() {
       graph_version: graph.graph_version_id,
       params: { note: pasted },
     })
-    assert.equal(detailReads, 1)
+    assert.equal(detailReads, 2)
     diagnostics.check()
   })
 }

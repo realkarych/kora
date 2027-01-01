@@ -43,6 +43,7 @@ await test('external link labels include numbers only for canonical GitHub issue
     ['https://github.com/example/project/issues/42', 'github_issue', '42', 'Issue #42 · github.com'],
     ['https://github.com/example/project/pull/17', 'github', '17', 'PR #17 · github.com'],
     ['https://github.com/example/project/issues/42', 'github_issue', '43', 'github.com'],
+    ['https://github.com/example/.repo/issues/42', 'github_issue', '42', 'github.com'],
     ['https://github.com/example/project/issues/42', 'github', '42', 'github.com'],
     ['https://github.com/example/project/pull/17', 'github', null, 'github.com'],
     ['https://github.com/example/project/issues/42?view=all', 'github_issue', '42', 'github.com'],

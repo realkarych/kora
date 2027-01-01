@@ -29,13 +29,15 @@ function summaryPreview(text: string): string | null {
   return characters.slice(0, PREVIEW_CHARS).join('').trimEnd() + '…'
 }
 
-function Summary({ text }: { text: string }) {
+function Summary({ item }: { item: PersonalItem }) {
+  const text = item.summary
+  const id = 'summary-' + item.item_id
   const preview = summaryPreview(text)
   if (preview === null) return <p><bdi>{text}</bdi></p>
   return <div className="personal-summary">
     {preview && <p><bdi>{preview}</bdi></p>}
-    <details className="personal-full-summary">
-      <summary>Full summary</summary>
+    <details className="personal-full-summary" data-disclosure={id}>
+      <summary data-focus={id}>Full summary</summary>
       <p><bdi>{text}</bdi></p>
     </details>
   </div>
@@ -185,7 +187,7 @@ export default function PersonalInbox({ namespace, marker, expire, close, visit,
           <HistoryTime timestamp={item.created_at} />
         </div>
         <h3 tabIndex={-1}><bdi>{item.title}</bdi></h3>
-        <Summary text={item.summary} />
+        <Summary item={item} />
         <Outcomes item={item} />
         <div className="personal-actions">
           <button type="button" data-focus={'run-' + item.item_id} disabled={sending} onClick={() => {
