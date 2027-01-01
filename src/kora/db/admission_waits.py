@@ -16,10 +16,11 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.admission_reason_query import BOUNDED, EXPANDED
 from kora.db.admission_reason_v1 import MAX_REASON_BYTES
 from kora.db.admission_wait_v1 import DUE_ROWS, OPEN_ROWS
 from kora.db.graph_physical_work import PhysicalWorkRejected
-from kora.db.known_run_queries import RunColumns, run_time
+from kora.db.known_run_queries import EXPLAINED_WAITS, RunColumns, run_time
 from kora.db.tables import wait
 from kora.db.types import SQLITE, JsonObject, UtcTimestamp
 
@@ -132,13 +133,22 @@ async def same_admission_reason(
             func.typeof(reason) == "text",
             func.octet_length(reason) <= 2 * MAX_REASON_BYTES,
         )
-        matches = reason == expected
-    else:
-        fits = and_(
-            func.pg_catalog.pg_column_compression(reason).is_(None),
-            func.pg_catalog.pg_column_size(reason) <= MAX_REASON_BYTES,
+        query = select(case((fits, reason == expected), else_=False)).where(
+            wait.c.id == wait_id
         )
-        stored = cast(reason, Text()).collate("C")
-        matches = stored == cast(literal(expected, type_=reason.type), Text())
-    query = select(case((fits, matches), else_=False)).where(wait.c.id == wait_id)
-    return await connection.scalar(query) is True
+        return await connection.scalar(query) is True
+    candidate = (
+        select(wait.c.node_instance_id.label("owner"), *EXPLAINED_WAITS.postgres_fields)
+        .select_from(wait)
+        .where(wait.c.id == wait_id)
+        .cte("reason_candidates")
+        .prefix_with("MATERIALIZED")
+    )
+    stored = cast(column("r"), Text()).collate("C")
+    matches = stored == cast(literal(expected, type_=reason.type), Text())
+    comparison = (
+        select(matches)
+        .select_from(text("bounded_reasons"))
+        .add_cte(candidate, EXPANDED, BOUNDED)
+    )
+    return await connection.scalar(comparison) is True

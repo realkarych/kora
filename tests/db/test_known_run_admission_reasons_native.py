@@ -5,11 +5,13 @@ from sqlalchemy import insert, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.admission_reasons import check_reason_shape
+from kora.db.admission_waits import same_admission_reason
 from kora.db.connection import Database, Dialect
 from kora.db.graph_physical_work import PhysicalWorkLimit, PhysicalWorkRejected
 from kora.db.migrations import upgrade_database
 from kora.db.tables import wait
 from kora.db.types import as_json_value
+from kora.ir.json import JsonObject
 from tests.db.native_read_support import owned_reader
 from tests.db.seed import Seeder
 from tests.db.test_grant_history_reads import plan_nodes
@@ -185,6 +187,7 @@ async def test_known_run_admission_reasons_native_bounds(database: Database) -> 
 
 @pytest.mark.asyncio
 async def test_reason_storage_extremes(database: Database) -> None:
+    cases: list[tuple[str, JsonObject]] = []
     pg = database.dialect is Dialect.POSTGRESQL
     async with database.transaction() as writer:
         seed = Seeder(writer)
@@ -198,9 +201,9 @@ async def test_reason_storage_extremes(database: Database) -> None:
                     {"codec": codec},
                 )
             for i in (4, 5):
-                row = await insert_reason(
-                    seed, key, f"n{i}_{codec}", reason_for(ns, item, i)
-                )
+                reason = reason_for(ns, item, i)
+                row = await insert_reason(seed, key, f"n{i}_{codec}", reason)
+                cases.append((row, reason))
                 if codec != "plain":
                     await writer.execute(
                         update(wait)
@@ -227,15 +230,22 @@ async def test_reason_storage_extremes(database: Database) -> None:
                     ) in (750, 736)
     async with snapshot(database) as (reader, budget):
         saved = await inspect_reasons(reader, ns, key, budget)
+        matches = [await same_admission_reason(reader, row, r) for row, r in cases]
+        mismatches = [
+            await same_admission_reason(reader, row, dict(r, kind="changed"))
+            for row, r in cases
+        ]
+
+        assert all(matches)
+        assert not any(mismatches)
         assert saved.waits.admission_reasons == EMPTY | {
             RECOVERY: 3,
             "runtime.max_concurrent": 3,
         }
 
     async with database.transaction() as writer:
-        invalid = await insert_reason(
-            Seeder(writer), key, "oversized", {"private": "s" * 32768}
-        )
+        oversized: JsonObject = {"private": "s" * 32768}
+        invalid = await insert_reason(Seeder(writer), key, "oversized", oversized)
         if pg:
             with await writer.execute(
                 text("""
@@ -250,12 +260,15 @@ async def test_reason_storage_extremes(database: Database) -> None:
             assert codec in ("pglz", "lz4")
             assert stored <= 1024 < expanded
     async with snapshot(database) as (reader, budget):
+        accepted = await same_admission_reason(reader, invalid, oversized)
         with executed_queries(reader) as captured, pytest.raises(PhysicalWorkRejected):
             await inspect_reasons(reader, ns, key, budget)
     [(sql, args)] = [q for q in captured if "reason" in q[0]]
     async with database.read_transaction() as diagnostic:
         with await diagnostic.exec_driver_sql(sql, args) as result:
             projected = {tuple(row)[1]: tuple(row)[-1] for row in result}
+
+    assert not accepted
     assert projected.pop(invalid) is None
     assert len(projected) == 6
     for fields in projected.values():

@@ -41,7 +41,7 @@ from kora.db.dependency_reads import BodyIteration
 from kora.db.graph_resource_owner_reads import MAX_OWNER_ROWS, NativeOwnerRow
 from kora.db.graph_value_json import GraphValueRejected
 from kora.db.graph_version_reads import transport_limit
-from kora.db.identifiers import is_identifier
+from kora.db.identifiers import Clock, is_identifier
 from kora.db.run_input_reads import (
     RunInputBinding,
     RunInputField,
@@ -326,13 +326,13 @@ async def _wait_owner(
 class SingleSlotRecheck:
     limits: PromotionReadLimits
     runtime: str
+    clock: Clock
 
     async def blocked(
         self,
         connection: AsyncConnection,
         candidate: AdmissionCandidateBinding,
         wait_id: str,
-        observed_at: datetime,
     ) -> bool:
         parent = candidate.run
         if not await single_slot_blocked(connection, parent.run_id):
@@ -357,7 +357,7 @@ class SingleSlotRecheck:
             saved is not None
             and saved.status == "running"
             and saved.started_at is not None
-            and not saved.due_at(observed_at)
+            and not saved.due_at(self.clock())
         )
 
 
@@ -415,12 +415,7 @@ async def _acquire_admission_snapshot(
                 and body is None
                 and candidate.status == "waiting"
                 and wait_id is not None
-                and await single_slot.blocked(
-                    connection,
-                    candidate,
-                    wait_id,
-                    observed_at,
-                )
+                and await single_slot.blocked(connection, candidate, wait_id)
             ):
                 raise AdmissionCandidateUnavailable()
             if (

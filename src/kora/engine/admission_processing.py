@@ -209,7 +209,7 @@ class AdmissionProcessor:
             if type(limits.claim_work) is not int or limits.claim_work <= 0:
                 raise AdmissionProcessingFailed()
             single_slot = (
-                SingleSlotRecheck(limits.promotion, self.selection.runtime)
+                SingleSlotRecheck(limits.promotion, self.selection.runtime, self.clock)
                 if periodic_recheck
                 and self.installed
                 and self.installation.personal
