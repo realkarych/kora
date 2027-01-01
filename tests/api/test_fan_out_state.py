@@ -1,10 +1,11 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
@@ -16,7 +17,9 @@ from kora.db.tables import (
     attempt_dispatcher,
     fan_out_item,
     graph_state_entry,
+    node_instance,
     run_inputs,
+    wait,
 )
 from kora.engine.fan_out import unseen
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
@@ -318,6 +321,92 @@ def workflow() -> None:
         max_parallel=1, state_key="processed",
     )
 """
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected", [False, True])
+async def test_reopen_branch_controlled_fan_out_with_old_admission_wait(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    selected: bool,
+) -> None:
+    graph = (
+        MAPPED.replace("Runtime, graph,", "Runtime, branch, graph,")
+        + """
+    gate_input = node.rank("decision", items=select(seed.summary, "items"), limit=2)
+    kept = node.rank("kept", items=select(seed.summary, "items"), limit=2)
+    branch("gate", inputs=[Input("rows", gate_input.output)],
+           when="size(inputs.rows.items) > 1", then=mapped, otherwise=kept)
+"""
+    )
+    rows: list[JsonValue] = [{"id": "a"}]
+    if selected:
+        rows.append({"id": "b"})
+    flow = Workflow(
+        storage_dir,
+        api_capture,
+        preparer,
+        {"seed": [{"items": rows}], "inspect": [{"id": "a"}, {"id": "b"}]},
+    )
+    async with flow.serve(graph, stop_after="seed") as (_, db):
+        await flow.until("seed")
+        async with db.transaction() as writer:
+            key = Seeder(writer).new_id()
+            now = SystemClock().now()
+            owner = (
+                await writer.execute(
+                    update(node_instance)
+                    .where(
+                        node_instance.c.run_id == flow.run_id[4:],
+                        node_instance.c.node_path == "mapped__batch",
+                        node_instance.c.status == "pending",
+                    )
+                    .values(status="waiting", updated_at=now)
+                    .returning(node_instance.c.id)
+                )
+            ).scalar_one()
+            await writer.execute(
+                insert(wait).values(
+                    id=key,
+                    node_instance_id=owner,
+                    kind="admission",
+                    status="open",
+                    wake_at=now + timedelta(seconds=1),
+                    reason={
+                        "version": 1,
+                        "observed_at": now.isoformat(timespec="microseconds"),
+                        "kind": "concurrency_limit",
+                        "scope": {"kind": "global", "id": None},
+                        "limit_name": "max_running_attempts",
+                        "limit": 1,
+                        "used": 1,
+                        "source_graph_version_id": None,
+                    },
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+    async with flow.serve() as (client, db):
+        states = await flow.finished(db)
+        result = (await client.get_run_result("default", flow.run_id)).response
+        async with db.read_snapshot() as reader:
+            closed = await reader.scalar(select(wait.c.status).where(wait.c.id == key))
+            seen = list(
+                await reader.scalars(
+                    select(graph_state_entry.c.entry_key).order_by(
+                        graph_state_entry.c.entry_key
+                    )
+                )
+            )
+
+    assert result.status == "succeeded"
+    assert closed == ("satisfied" if selected else "cancelled")
+    assert seen == (["a", "b"] if selected else [])
+    expected = ("succeeded", 1) if selected else ("skipped", 0)
+    for name in ("mapped__batch", "mapped__item0", "mapped__item1", "mapped"):
+        assert states[name] == expected
 
 
 @pytest.mark.asyncio

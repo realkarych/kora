@@ -39,6 +39,7 @@ from kora.engine.bound_approval import BoundApprovalError, expire_repair_review
 from kora.engine.cancellation import CancellationOutcome, read_pending_state
 from kora.engine.claim_context import ClaimRun, claim_record
 from kora.engine.completion_models import REPORT_OUTCOMES
+from kora.engine.dependency_settlement import reconcile_mapped_waits
 from kora.engine.expiry import observe_attempt_expiry, record_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
@@ -78,7 +79,7 @@ STAGING_IDENTITY = GraphVersionIdentityLimits(
 
 async def _compatible_graph(
     connection: AsyncConnection, scope: GraphResourceScope, profile: StagingProfile
-) -> bool:
+) -> tuple[GraphVersionPin, GraphDocument] | None:
     try:
         version = await acquire_graph_version(
             connection,
@@ -88,7 +89,7 @@ async def _compatible_graph(
             max_encoded_bytes=STAGING_IDENTITY.max_encoded_bytes,
         )
         if version is None:
-            return False
+            return None
         pin = GraphVersionPin(
             scope.graph_id,
             scope.version_id,
@@ -97,8 +98,8 @@ async def _compatible_graph(
         checked = read_graph_version_identity(version, pin, limits=STAGING_IDENTITY)
         document = GraphDocument.model_validate(checked.values.ir)
     except (GraphValueRejected, UnicodeDecodeError, ValidationError):
-        return False
-    return profile.compatible(document)
+        return None
+    return (pin, document) if profile.compatible(document) else None
 
 
 async def admit_staging_inventory(
@@ -148,7 +149,7 @@ async def admit_staging_inventory(
     scope = GraphResourceScope(
         parent.namespace_id, parent.graph_id, parent.graph_version_id
     )
-    return await _compatible_graph(connection, scope, profile)
+    return await _compatible_graph(connection, scope, profile) is not None
 
 
 async def _admitted_nodes(
@@ -615,10 +616,11 @@ class StagingMaintenance:
                         and not await _admitted_nodes(writer, run_id, profile)
                     ):
                         return False
-                    if profile.configured and not await _compatible_graph(
-                        writer, scope, profile
-                    ):
-                        return False
+                    compatible = None
+                    if profile.configured:
+                        compatible = await _compatible_graph(writer, scope, profile)
+                        if compatible is None:
+                            return False
                     scopes = (
                         Scope(ScopeKind.GLOBAL),
                         Scope(ScopeKind.NAMESPACE, (scope.namespace_id,)),
@@ -627,6 +629,17 @@ class StagingMaintenance:
                     )
                     await locks.acquire_scopes(scopes, deadline=deadline)
                     if not review and attempt_id is None and observed_at is None:
+                        if (
+                            compatible is not None
+                            and profile.personal_codex
+                            and parent.status == "running"
+                            and parent.deadline_expired_at is None
+                            and not stopped()
+                            and await reconcile_mapped_waits(
+                                context, compatible[0], compatible[1].graph
+                            )
+                        ):
+                            return True
                         queued = await self._queued_team_attempt(writer, parent)
                 if stopped():
                     return False

@@ -77,6 +77,7 @@ class ReadinessNode:
     batch: JsonObject | None = None
     mapped: str | None = None
     collect_skips: bool = False
+    control_targets: tuple[str, ...] = ()
 
     @property
     def instance_path(self) -> str:
@@ -184,8 +185,18 @@ def _readiness_input(
         None if source.path is MISSING else source.path,
         optional=source.optional is True,
         invariant=body_producer is not None and body_producer.attempt_invariant is True,
-        producer_kind=body_producer.kind if body_producer is not None else None,
+        producer_kind=producer.kind if producer is not None else None,
         export=export,
+    )
+
+
+def branch_sources(graph: Graph, owner: str) -> tuple[ReadinessInput, ...]:
+    inputs = graph.nodes[owner].inputs
+    if inputs is MISSING:
+        raise ReadinessRejected()
+    return tuple(
+        _readiness_input(graph, port, ref, None, personal_dag=True)
+        for port, ref in inputs.items()
     )
 
 
@@ -238,6 +249,53 @@ def _readiness_node(
     )
 
 
+def mapped_controls(
+    graph: Graph | Subgraph, mapped: dict[str, str]
+) -> dict[str, tuple[str, ...]]:
+    batches = {f"{owner}__batch": owner for owner in mapped.values()}
+    members = mapped | batches
+    inherited: dict[str, tuple[str, ...]] = {}
+    for name, owner in members.items():
+        scatter = f"{owner}__batch"
+        targets = (owner,) if name == scatter else (owner, scatter)
+        gates = tuple(t for t in targets if graph.nodes[t].depends_on is not MISSING)
+        if gates:
+            inherited[name] = gates
+    if not inherited:
+        return {}
+
+    ancestors: dict[str, set[str]] = {}
+    for owner in set(batches.values()):
+        control = graph.nodes[owner].depends_on
+        if control is MISSING:
+            continue
+        seen: set[str] = set()
+        pending = list(control)
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            step = graph.nodes[path]
+            if step.inputs is not MISSING:
+                pending.extend(
+                    ref.from_
+                    for ref in step.inputs.values()
+                    if ref.from_ is not MISSING and ref.from_ != "$params"
+                )
+            for target in (path, *inherited.get(path, ())):
+                dependencies = graph.nodes[target].depends_on
+                if dependencies is not MISSING:
+                    pending.extend(dependencies)
+        ancestors[owner] = seen
+    return {
+        name: tuple(
+            t for t in targets if t not in ancestors or name not in ancestors[t]
+        )
+        for name, targets in inherited.items()
+    }
+
+
 def graph_readiness(
     scope: GraphResourceScope,
     pin: GraphVersionPin,
@@ -245,6 +303,8 @@ def graph_readiness(
     body: BodyIteration | None = None,
     *,
     replay_skipped: frozenset[str] = frozenset(),
+    recorded: frozenset[str] = frozenset(),
+    unattempted: frozenset[str] = frozenset(),
 ) -> PreparedReadiness:
     personal_dag = isinstance(graph, Graph) and supported_dag(
         graph, replay_skipped=replay_skipped
@@ -253,30 +313,54 @@ def graph_readiness(
         name: _readiness_node(graph, name, node, body, personal_dag=personal_dag)
         for name, node in graph.nodes.items()
     }
+    target_owners: dict[str, str] = {}
+    for owner in prepared.values():
+        for target in owner.targets:
+            if target in target_owners or target not in graph.nodes:
+                raise ReadinessRejected()
+            dependencies = graph.nodes[target].depends_on
+            if dependencies is MISSING or owner.path not in dependencies:
+                raise ReadinessRejected()
+            target_owners[target] = owner.path
     if personal_dag and any(
         is_builtin(node, "scatter") for node in graph.nodes.values()
     ):
-        for child, owner_name in mapped_nodes(graph).items():
-            prepared[child] = replace(prepared[child], mapped=owner_name)
+        mapped = mapped_nodes(graph)
+        inherited = mapped_controls(graph, mapped)
         for name, node in graph.nodes.items():
+            slots = mapped.get(name)
+            batch = None
             if is_builtin(node, "scatter"):
-                _, _, spec = builtin_operation(
+                _, _, batch = builtin_operation(
                     node.config.model_dump(mode="json", by_alias=True)
                 )
-                prepared[name] = replace(prepared[name], batch=spec)
             elif is_builtin(node, "collect"):
                 prepared[name] = replace(
-                    prepared[name], collect_skips=node.trigger_rule == "one_success"
+                    prepared[name],
+                    required_predecessors=(f"{name}__batch",),
+                    collect_skips=node.trigger_rule == "one_success",
                 )
-    owned_targets: set[str] = set()
-    for owner in prepared.values():
-        for target in owner.targets:
-            if target in owned_targets or target not in graph.nodes:
-                raise ReadinessRejected()
-            controls = graph.nodes[target].depends_on
-            if controls is MISSING or owner.path not in controls:
-                raise ReadinessRejected()
-            owned_targets.add(target)
+                continue
+            elif slots is None:
+                continue
+            aliases = inherited.get(name, ())
+            if name in recorded:
+                aliases = ()
+            elif (
+                slots is not None
+                and f"{slots}__batch" in recorded
+                and name in unattempted
+            ):
+                aliases = ()
+            predecessors = dict.fromkeys(prepared[name].predecessors)
+            predecessors.update(dict.fromkeys(target_owners[path] for path in aliases))
+            prepared[name] = replace(
+                prepared[name],
+                batch=batch,
+                mapped=slots,
+                predecessors=tuple(predecessors),
+                control_targets=aliases,
+            )
 
     ordered = tuple(
         TopologicalSorter(

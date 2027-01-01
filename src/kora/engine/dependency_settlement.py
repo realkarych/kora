@@ -2,20 +2,22 @@ import asyncio
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import update
+from pydantic import MISSING
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.admission_waits import open_wait_statement
 from kora.db.dependency_reads import (
     read_dependency_node,
     selected_group,
     selected_target,
 )
 from kora.db.identifiers import is_identifier
-from kora.db.tables import node_instance
+from kora.db.tables import attempt, fan_out_item, node_instance, wait
 from kora.db.transactions import raise_private_metadata_error
 from kora.db.types import POSTGRESQL, normalise_timestamp
-from kora.engine.attempt_publication import published_input
+from kora.engine.attempt_publication import current_branch_selection, published_input
 from kora.engine.dependency_rules import (
     FAILURES,
     FINISHED,
@@ -27,9 +29,11 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.fan_out import item_decision
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
-from kora.engine.readiness import PreparedReadiness, ReadinessNode
+from kora.engine.readiness import PreparedReadiness, ReadinessNode, graph_readiness
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.writer_mode import writable_postgres_transaction
+from kora.ir.personal_dag import is_builtin
+from kora.ir.topology import Graph
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
 
@@ -69,11 +73,12 @@ async def read_dependencies(
     predecessors: tuple[ReadinessNode, ...],
     *,
     absent_producers: tuple[str, ...] = (),
+    verify_selection: bool = False,
 ) -> DependencyDecision:
     if tuple(node.path for node in predecessors) != target.predecessors:
         return DependencyDecision(DependencyOutcome.REFUSED)
     states: dict[str, str] = {}
-    owner: ReadinessNode | None = None
+    owners: list[tuple[ReadinessNode, str]] = []
     for predecessor in predecessors:
         if predecessor.body != target.body:
             return DependencyDecision(DependencyOutcome.REFUSED)
@@ -91,13 +96,14 @@ async def read_dependencies(
             path in absent_producers and saved.status not in ("skipped", *FAILURES)
         ):
             return DependencyDecision(DependencyOutcome.REFUSED)
-        if target.path in predecessor.targets:
-            owner = predecessor
+        for path_target in (target.path, *target.control_targets):
+            if path_target in predecessor.targets:
+                owners.append((predecessor, path_target))
         states[path] = saved.status
     outcome = decide_dependencies(target.trigger_rule, tuple(states.values()))
     if outcome in (DependencyOutcome.WAITING, DependencyOutcome.REFUSED):
         return DependencyDecision(outcome)
-    if owner is not None:
+    for owner, gate_target in owners:
         gate = decide_dependencies("all_success", (states[owner.path],))
         if gate is not DependencyOutcome.SATISFIED:
             return DependencyDecision(gate, "trigger_rule_unsatisfied")
@@ -124,10 +130,16 @@ async def read_dependencies(
             source = (entry.producer, entry.output)
             consumed = {entry.name: version.version_id}
         if owner.choices:
-            group = await selected_group(connection, run_id, owner.path, owner.choices)
+            group = (
+                await current_branch_selection(
+                    connection, run_id, owner.path, owner.choices, owner.inputs
+                )
+                if verify_selection
+                else await selected_group(connection, run_id, owner.path, owner.choices)
+            )
             if group is None:
                 return DependencyDecision(DependencyOutcome.REFUSED)
-            if target.path not in group:
+            if gate_target not in group:
                 return DependencyDecision(
                     DependencyOutcome.SKIPPED, "branch_not_selected"
                 )
@@ -144,12 +156,14 @@ async def read_dependencies(
             )
             if choice is None:
                 return DependencyDecision(DependencyOutcome.REFUSED)
-            if choice != target.path:
+            if choice != gate_target:
                 return DependencyDecision(
                     DependencyOutcome.SKIPPED, "branch_not_selected"
                 )
     if target.mapped is not None and outcome is DependencyOutcome.SATISFIED:
-        batch = predecessors[0].batch
+        batch = next(
+            (node.batch for node in predecessors if node.batch is not None), None
+        )
         if batch is None:
             return DependencyDecision(DependencyOutcome.REFUSED)
         item = await item_decision(
@@ -179,6 +193,93 @@ async def read_dependencies(
     if required is not DependencyOutcome.SATISFIED:
         return DependencyDecision(required, "required_input_unavailable")
     return DependencyDecision(DependencyOutcome.SATISFIED)
+
+
+async def _unstarted_wait(context: ExpiryContext, node_id: str, status: str) -> bool:
+    connection = context.connection
+    node = node_instance.c
+    unused = select(node.id).where(
+        node.id == node_id,
+        node.run_id == context.run_id,
+        node.top_level.is_(True),
+        node.attempt_count == 0,
+        node.started_at.is_(None),
+        node.consumed_versions == {},
+        ~select(1).where(attempt.c.node_instance_id == node_id).exists(),
+    )
+    if await connection.scalar(unused) is None:
+        return False
+    rows = (
+        await connection.execute(open_wait_statement(connection.dialect.name, node_id))
+    ).all()
+    if status == "ready":
+        return not rows
+    return (
+        len(rows) == 1
+        and is_identifier(rows[0][0])
+        and rows[0][1] == "admission"
+        and rows[0][2] is None
+    )
+
+
+async def reconcile_mapped_waits(
+    context: ExpiryContext, pin: GraphVersionPin, graph: Graph
+) -> bool:
+    paths = {
+        ref.from_
+        for entry in graph.nodes.values()
+        if is_builtin(entry, "collect")
+        and entry.depends_on is not MISSING
+        and entry.inputs is not MISSING
+        for ref in entry.inputs.values()
+        if ref.from_ is not MISSING
+    }
+    if not paths:
+        return False
+    node = node_instance.c
+    waiting = set(
+        await context.connection.scalars(
+            select(node.node_path)
+            .where(
+                node.run_id == context.run_id,
+                node.top_level.is_(True),
+                node.node_path.in_(paths),
+                node.status.in_(("ready", "waiting")),
+                node.attempt_count == 0,
+            )
+            .limit(len(paths) + 1)
+        )
+    )
+    if not waiting:
+        return False
+    readiness = graph_readiness(context.scope, pin, graph)
+    changed: set[str] = set()
+    for target in readiness.nodes:
+        if not (
+            target.path in waiting
+            and target.control_targets
+            or not changed.isdisjoint(target.predecessors)
+        ):
+            continue
+        identity = await context.connection.scalar(
+            select(node.id).where(
+                node.run_id == context.run_id,
+                node.node_path == target.path,
+                node.top_level.is_(True),
+                node.status.in_(("pending", "ready", "waiting")),
+                node.attempt_count == 0,
+            )
+        )
+        if identity is None:
+            continue
+        result = await settle_dependencies(
+            context, pin, readiness, identity, target.path
+        )
+        if result is DependencySettlementState.SETTLED:
+            changed.add(target.path)
+        elif result is DependencySettlementState.EXPIRED:
+            return True
+    return bool(changed)
 
 
 async def _settle_dependencies(
@@ -224,13 +325,21 @@ async def _settle_dependencies(
         return DependencySettlementState.REFUSED
     if current.status in FINISHED:
         return DependencySettlementState.UNCHANGED
-    if current.status != "pending" or not current.unbound or not current.unexpired:
+    if not current.unbound or not current.unexpired:
+        return DependencySettlementState.REFUSED
+    if current.status != "pending" and not (
+        current.status in ("waiting", "ready")
+        and target.body is None
+        and target.control_targets
+        and await _unstarted_wait(context, node_id, current.status)
+    ):
         return DependencySettlementState.REFUSED
     decision = await read_dependencies(
         context.connection,
         context.run_id,
         target,
         tuple(nodes[path] for path in target.predecessors),
+        verify_selection=current.status != "pending",
     )
     outcome = decision.outcome
     now = normalise_timestamp(context.clock())
@@ -241,6 +350,29 @@ async def _settle_dependencies(
         return DependencySettlementState.REFUSED
     if outcome in (DependencyOutcome.SATISFIED, DependencyOutcome.WAITING):
         return DependencySettlementState.UNCHANGED
+    if current.status == "waiting":
+        await context.connection.execute(
+            update(wait)
+            .where(
+                wait.c.node_instance_id == node_id,
+                wait.c.status == "open",
+                wait.c.kind == "admission",
+                wait.c.attempt_id.is_(None),
+            )
+            .values(status="cancelled", updated_at=now)
+        )
+    if target.mapped is not None:
+        slot = fan_out_item.c
+        await context.connection.execute(
+            update(fan_out_item)
+            .where(
+                slot.run_id == context.run_id,
+                slot.child_node_prefix == target.path,
+                slot.status == "pending",
+                slot.attempts == 0,
+            )
+            .values(status="skipped", updated_at=now)
+        )
     await context.connection.execute(
         update(node_instance)
         .where(node_instance.c.id == node_id)

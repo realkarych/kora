@@ -142,9 +142,18 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
         assert published is not None
     case = DependencyCase(promotion, readiness, nodes)
     gate = BranchGate("decide", "link", "choice")
+    owner = next(step for step in readiness.nodes if step.path == "decide")
+    group = BranchGate(
+        "decide",
+        "link",
+        "choice",
+        sources=owner.inputs,
+        choices=(("link",), ("review",)),
+    )
 
     async with database.transaction() as writer:
-        pending = await inputs_current(writer, run_id, (published,), gate)
+        pending = await inputs_current(writer, run_id, (published,), (gate,))
+        before = await inputs_current(writer, run_id, (), (group,))
         context = await case.context(writer)
         selected = await select_branch(
             context, version, LIMITS.projection, inputs, source, nodes["decide"]
@@ -152,19 +161,24 @@ async def test_branch_uses_only_projected_values_and_guards_target_reactivation(
     states = {path: await case.settle(database, path) for path in ("link", "review")}
     _, rows, events = await promotion.snapshot(database)
     async with database.transaction() as writer:
-        active = await inputs_current(writer, run_id, (published,), gate)
+        active = await inputs_current(writer, run_id, (published,), (gate,))
+        selected_group = await inputs_current(writer, run_id, (), (group,))
         await writer.execute(
             update(node_instance)
             .where(node_instance.c.id == nodes["decide"])
             .values(consumed_versions={"choice": source})
         )
-        altered = await inputs_current(writer, run_id, (published,), gate)
+        altered = await inputs_current(writer, run_id, (published,), (gate,))
+        changed = await inputs_current(writer, run_id, (), (group,))
 
     if failure is not None:
         assert isinstance(selected, BranchFailure)
         assert selected.reason == failure
     else:
         assert selected == expected
+    assert not before
+    assert not changed
+    assert selected_group is (expected == "link")
     assert not pending
     assert not altered
     assert active is (expected == "link")

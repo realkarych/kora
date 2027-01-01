@@ -1671,20 +1671,35 @@ async def _dag_plan(
     elif not general_graph(graph) or agent_chain(graph) is not None:
         return None
     owners = await _dag_owners(connection, required_text(target["run_id"]))
-    skipped = frozenset(
+    unattempted = frozenset(
         name
         for name, row in owners.items()
-        if replay
-        and row["top_level"]
+        if row["top_level"]
         and row["status"] == "skipped"
         and row["attempt_count"] == 0
         and row["current_attempt_id"] is None
     )
+    skipped: frozenset[str] = unattempted if replay else frozenset()
     if parameter is None and dag_issue(graph, replay_skipped=skipped) is not None:
         raise AgentRecordsRefused()
     pin = version.pin
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
-    readiness = graph_readiness(scope, pin, graph, replay_skipped=skipped)
+    recorded = frozenset(
+        name
+        for name, row in owners.items()
+        if row["top_level"]
+        and row["status"] == "succeeded"
+        and row["attempt_count"] > 0
+        and row["current_attempt_id"] is not None
+    )
+    readiness = graph_readiness(
+        scope,
+        pin,
+        graph,
+        replay_skipped=skipped,
+        recorded=recorded,
+        unattempted=unattempted,
+    )
     return DagPlan(graph, version, readiness.nodes, owners, parameter)
 
 
