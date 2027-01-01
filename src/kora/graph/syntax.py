@@ -2,7 +2,7 @@ import ast
 import tokenize
 from collections import deque
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from io import StringIO
 from itertools import chain, pairwise
@@ -586,6 +586,10 @@ def report_call(
     name = ir_literal(call.args[0], NODE_ID)
     if any(name == item.agent.name for item in producers):
         raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL002")
+    return target, name, _report_inputs(call)
+
+
+def _report_inputs(call: ast.Call) -> ast.expr:
     for keyword in call.keywords:
         if keyword.arg == "retry":
             raise SourceRefusal(
@@ -609,7 +613,7 @@ def report_call(
     outputs = config["outputs"]
     if not _declares_structured_output(outputs, "report"):
         raise SourceRefusal("Declare the report as StructuredOutput.", outputs.lineno)
-    return target, name, config["inputs"]
+    return config["inputs"]
 
 
 def _require_producer(name: ast.Name, producers: Collection[str]) -> None:
@@ -2026,6 +2030,34 @@ class _Binding:
     change: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class _DagScope:
+    reserved: frozenset[str]
+    models: Mapping[str, ModelSpec]
+    imports: frozenset[str]
+    definitions: Mapping[str, ast.FunctionDef] | None
+    prefix: tuple[str, ...] = ("graph", "nodes")
+
+    @property
+    def in_body(self) -> bool:
+        return self.definitions is None
+
+    def unused_body(
+        self, ref: ast.expr, used: Collection[str]
+    ) -> ast.FunctionDef | None:
+        if self.definitions is None or not isinstance(ref, ast.Name) or ref.id in used:
+            return None
+        return self.definitions.get(ref.id)
+
+
+@dataclass(frozen=True, slots=True)
+class _DagNodes:
+    nodes: dict[str, JsonObject]
+    names: dict[str, _Binding]
+    schemas: dict[str, JsonObject]
+    subgraphs: dict[str, JsonObject | None]
+
+
 def _reference(
     expression: ast.expr,
     names: dict[str, _Binding],
@@ -2272,18 +2304,10 @@ def _dag(
         if len(body.body) > MAX_NODES + 1:
             raise SourceRefusal("Declare at most 32 nodes.", body.lineno)
         definitions[ir_value(body.name, NODE_ID, body.lineno)] = body
-    subgraphs: JsonObject = {}
-    nodes, _, _ = _dag_nodes(
-        function.body,
-        reserved | frozenset(definitions),
-        models,
-        imports,
-        params,
-        definitions,
-        subgraphs,
-    )
+    scope = _DagScope(reserved | frozenset(definitions), models, imports, definitions)
+    dag = _dag_nodes(function.body, scope, params)
     for name, body in definitions.items():
-        if name not in subgraphs:
+        if name not in dag.subgraphs:
             raise SourceRefusal(
                 "Call each declared subgraph once.", body.lineno, "DSL003"
             )
@@ -2291,9 +2315,9 @@ def _dag(
         ir_value(function.name, NODE_ID, function.lineno),
         ir_literal(graph["namespace"], NODE_ID),
         params,
-        nodes,
+        dag.nodes,
         function.lineno,
-        {k: v for k, v in subgraphs.items() if v is not None},
+        {k: v for k, v in dag.subgraphs.items() if v is not None},
         _rotation(graph.get("rotation")),
         _review_rule(graph),
     )
@@ -2383,28 +2407,47 @@ def _transform_config(
 _Predecessors = dict[str, tuple[int, str | None]]
 
 
+@dataclass(frozen=True, slots=True)
+class _StepInputs:
+    inputs: ast.expr
+    workspace: ast.expr | None = None
+    publication: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _TransformInputs:
+    inputs: ast.expr
+    operation: ast.expr
+
+
+@dataclass(frozen=True, slots=True)
+class _BranchInputs:
+    inputs: ast.expr
+    routes: dict[str, ast.expr]
+
+
+_Pending = _StepInputs | _TransformInputs | _BranchInputs
+
+
 def _bind_inputs(
     name: str,
-    inputs: ast.expr,
-    names: dict[str, _Binding],
-    imports: frozenset[str],
-    schemas: Mapping[str, JsonObject],
+    pending: _Pending,
+    dag: _DagNodes,
+    scope: _DagScope,
     predecessors: _Predecessors,
-    prefix: tuple[str, ...],
-    *,
-    publication: bool = False,
 ) -> tuple[JsonObject, dict[str, JsonObject]]:
     refs: JsonObject = {}
     input_schemas: dict[str, JsonObject] = {}
-    for port, value in _input_sources(inputs).items():
-        input_path = (*prefix, name, "inputs", port)
+    for port, value in _input_sources(pending.inputs).items():
+        input_path = (*scope.prefix, name, "inputs", port)
         try:
             if (
-                publication
+                isinstance(pending, _StepInputs)
+                and pending.publication
                 and isinstance(value, ast.Attribute)
                 and value.attr == "result"
                 and isinstance(value.value, ast.Name)
-                and (binding := names.get(value.value.id)) is not None
+                and (binding := dag.names.get(value.value.id)) is not None
                 and binding.default == "report"
                 and binding.output
             ):
@@ -2414,7 +2457,7 @@ def _bind_inputs(
                     "output": binding.output,
                 }
             else:
-                ref = _reference(value, names, imports)
+                ref = _reference(value, dag.names, scope.imports)
         except SourceRefusal as error:
             finding = error.diagnostic
             raise SourceRefusal(
@@ -2428,7 +2471,7 @@ def _bind_inputs(
         producer = str(ref["from"])
         if producer != "$params":
             predecessors[producer] = value.lineno, port
-        schema = schemas[producer]
+        schema = dag.schemas[producer]
         if isinstance(path := ref.get("path"), str):
             try:
                 schema = projected_schema(schema, path)
@@ -2563,19 +2606,18 @@ def _command_config(
 
 
 def _bind_workspace(
-    config: dict[str, ast.expr],
+    step: _StepInputs,
     declaration: JsonObject,
     bindings: JsonObject,
-    names: dict[str, _Binding],
+    dag: _DagNodes,
     imports: frozenset[str],
-    nodes: dict[str, JsonObject],
     predecessors: _Predecessors,
 ) -> None:
-    if "destination" in config:
+    if step.publication:
         return
-    expression = config.get("workspace")
+    expression = step.workspace
     if expression is not None:
-        ref = _reference(expression, names, imports)
+        ref = _reference(expression, dag.names, imports)
         if ref["type"] != "VcsRef" or bindings.get("change", ref) != ref:
             raise SourceRefusal(
                 "Use one matching change workspace and input.", expression.lineno
@@ -2587,7 +2629,7 @@ def _bind_workspace(
     if not isinstance(raw, dict):
         return
     if isinstance(change, dict) and change.get("type") == "VcsRef":
-        source = nodes[str(change["from"])]["config"]
+        source = dag.nodes[str(change["from"])]["config"]
         if (
             not isinstance(source, dict)
             or not isinstance(project := source.get("workspace"), dict)
@@ -2595,479 +2637,524 @@ def _bind_workspace(
         ):
             raise SourceRefusal(
                 "Use a registered coding agent as the producer.",
-                config["inputs"].lineno,
+                step.inputs.lineno,
             )
         expected: JsonObject = {"repo": project["repo"], "rev": project["rev"]}
         if raw.get("workspace") not in ({"repo": "local"}, expected):
             raise SourceRefusal(
-                "The change must match the workspace.", config["inputs"].lineno
+                "The change must match the workspace.", step.inputs.lineno
             )
         raw["workspace"] = {**expected, "from_ref": "inputs.change"}
         if not valid_tool_setting(raw):
             raise SourceRefusal(
                 "Use tools=False only on steps without a Git workspace.",
-                config["inputs"].lineno,
+                step.inputs.lineno,
                 "DSL003",
             )
     if "timeout_seconds" in raw and pinned_workspace(raw) is None:
         raise SourceRefusal(
-            "Use a registered workspace or a change.", config["inputs"].lineno
+            "Use a registered workspace or a change.", step.inputs.lineno
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _DagCall:
+    local: str | None
+    name: str
+    call: ast.Call
+
+    @property
+    def source(self) -> JsonObject:
+        return {"file": SOURCE_LABEL, "line": self.call.lineno}
+
+
+@dataclass(frozen=True, slots=True)
+class _Declaration:
+    binding: _Binding
+    nodes: dict[str, JsonObject]
+    schema: JsonObject | None
+    pending: _Pending | None = None
+
+
+def _parse_dag_call(
+    statement: ast.stmt, reserved: frozenset[str], dag: _DagNodes
+) -> _DagCall:
+    if (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.BinOp)
+        and isinstance(statement.value.op, ast.RShift)
+    ):
+        raise SourceRefusal(
+            "Personal graphs do not support explicit >> edges.",
+            statement.lineno,
+            hint="Remove >>. The input bindings already set the execution order.",
+        )
+    if isinstance(statement, ast.Expr) and is_node_call(statement.value, "human_input"):
+        raise SourceRefusal(
+            "Use node.human_input only in a two-step Inbox graph or a checked review.",
+            statement.lineno,
+        )
+    call = _statement_call(statement, "branch")
+    if call is None:
+        local, call = assignment(statement, reserved | frozenset(dag.names))
+    else:
+        local = None
+    if len(call.args) != 1:
+        raise SourceRefusal("Use one positional node ID.", call.lineno)
+    name = ir_literal(call.args[0], NODE_ID)
+    if name in dag.nodes:
+        raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL003")
+    return _DagCall(local, name, call)
+
+
+def _fan_out(
+    step: _DagCall,
+    config: dict[str, ast.expr],
+    items: JsonObject,
+    scope: _DagScope,
+    dag: _DagNodes,
+) -> _Declaration:
+    body = scope.unused_body(config.pop("body"), dag.subgraphs)
+    if body is None:
+        raise SourceRefusal(
+            "Use one distinct @subgraph body per fan out.", step.call.lineno
+        )
+    mapped = _dag_nodes(
+        body.body[:-1], replace(scope, definitions=None), {"type": "object"}
+    )
+    last = body.body[-1]
+    if not isinstance(last, ast.Return) or last.value is None or len(mapped.nodes) != 1:
+        raise SourceRefusal(
+            "Return the output of a single mapped step.", step.call.lineno
+        )
+    export = _reference(
+        config_fields(last.value, Export)["source"], mapped.names, scope.imports
+    )
+    options = workspace_options(config) if config else {}
+    wrapper = FanOutNode.model_validate(
+        {
+            "kind": "fan_out",
+            "config": {"body": body.name, "over": "items", **options},
+            "inputs": {"items": {**items, "type": "List[StructuredOutput]"}},
+            "outputs": {
+                "output": {"type": "List[StructuredOutput]", "collect": "result"}
+            },
+        }
+    )
+    generated = lower_fan_out(step.name, wrapper, mapped.nodes, export)
+    if dag.nodes.keys() & generated.keys():
+        raise InvalidTransform("Generated fan out names must be distinct.")
+    dag.subgraphs[body.name] = None
+    return _Declaration(
+        _Binding(step.name, "output", "output"),
+        generated,
+        list_schema(include_indices=wrapper.config.include_indices is True),
+    )
+
+
+_LIST_FIELDS: dict[str, tuple[set[str], tuple[str, ...]]] = {
+    "fan_out": (
+        {"items", "body"},
+        (
+            "max_parallel",
+            "max_items",
+            "skip_failures",
+            "state_key",
+            "key",
+            "include_indices",
+            "commit_on",
+        ),
+    ),
+    "rank": ({"items", "limit"}, ("score", "flatten", "dedup_by")),
+    "state_filter": ({"items", "state_key"}, ("key",)),
+    "discover": ({"items", "extensions"}, ()),
+}
+
+
+def _list_operation(
+    step: _DagCall, method: str, scope: _DagScope, dag: _DagNodes
+) -> _Declaration:
+    if scope.in_body:
+        raise SourceRefusal("Use a list operation at graph scope.", step.call.lineno)
+    required, optional = _LIST_FIELDS[method]
+    config = fields(step.call, required, optional=optional)
+    items = _reference(config.pop("items"), dag.names, scope.imports)
+    if (
+        items.get("type") != "StructuredOutput"
+        or "optional" in items
+        or "path" not in items
+    ):
+        raise SourceRefusal("Select a required array field.", step.call.lineno)
+    try:
+        if method == "fan_out":
+            return _fan_out(step, config, items, scope, dag)
+        schema = list_schema()
+        spec = workspace_options(config)
+        if method in ("state_filter", "discover"):
+            spec.update({"kind": method, "output_schema": schema})
+        command = list_command(method, {"items": items}, spec)
+    except (ValidationError, InvalidTransform) as error:
+        raise SourceRefusal(
+            "Check the bounded list operation."
+            if isinstance(error, ValidationError)
+            else str(error),
+            step.call.lineno,
+        ) from None
+    return _Declaration(
+        _Binding(step.name, "output", "output"), {step.name: command}, schema
+    )
+
+
+def _subgraph(step: _DagCall, scope: _DagScope, dag: _DagNodes) -> _Declaration:
+    config = fields(step.call, {"body", "max_attempts"})
+    ref = config["body"]
+    body = scope.unused_body(ref, dag.subgraphs)
+    if body is None:
+        raise SourceRefusal(
+            "Use one declared, non-nested subgraph body per wrapper.",
+            ref.lineno,
+            "DSL003",
+        )
+    nested = replace(
+        scope, definitions=None, prefix=("graph", "subgraphs", body.name, "nodes")
+    )
+    inner = _dag_nodes(body.body[:-1], nested, dag.schemas["$params"])
+    last = body.body[-1]
+    if not isinstance(last, ast.Return) or last.value is None:
+        raise SourceRefusal("Return one named body output.", last.lineno, "DSL003")
+    result = config_fields(last.value, Export)
+    port = ir_literal(result["name"], NODE_ID)
+    export = _reference(result["source"], inner.names, scope.imports)
+    producer = str(export["from"])
+    if producer not in inner.nodes or "optional" in export or "path" in export:
+        raise SourceRefusal("Return a complete node output.", last.lineno, "DSL003")
+    schema = inner.schemas[producer]
+    dag.subgraphs[body.name] = {
+        "source": {"file": SOURCE_LABEL, "line": body.lineno},
+        "nodes": dict(inner.nodes),
+        "outputs": {port: export},
+        "retry": {
+            "max_attempts": _attempts(config["max_attempts"]),
+            "retry_on": ["attempt_failed"],
+        },
+    }
+    declaration: JsonObject = {
+        "source": step.source,
+        "kind": "subgraph",
+        "config": {"body": body.name},
+        "outputs": {port: {"type": "StructuredOutput", "schema": schema}},
+    }
+    return _Declaration(
+        _Binding(step.name, port, "result"), {step.name: declaration}, schema
+    )
+
+
+def _uses_command_workspace(call: ast.Call) -> bool:
+    for key in call.keywords:
+        if key.arg in {"profile", "workspace", "repo", "rev", "timeout_seconds"}:
+            return True
+        if key.arg == "inputs" and "change" in _input_sources(key.value):
+            if any(arg.arg == "cmd" for arg in call.keywords):
+                return True
+    return False
+
+
+def _implicit_inputs(call: ast.Call) -> ast.expr:
+    implicit = ast.parse('[Input("data", PARAMS)]', mode="eval").body
+    return ast.copy_location(implicit, call)
+
+
+def _command_declaration(
+    step: _DagCall,
+    config: dict[str, ast.expr],
+    command: JsonObject,
+    schema: JsonObject,
+    port: str,
+    default_port: str,
+) -> _Declaration:
+    declaration: JsonObject = {
+        "source": step.source,
+        "kind": "command",
+        "config": command,
+        "outputs": {
+            "result": {"type": "CommandResult"},
+            port: {"type": "StructuredOutput", "schema": schema},
+        },
+    }
+    if "retry" in config:
+        declaration["retry"] = _retry(config["retry"])
+    return _Declaration(
+        _Binding(step.name, port, default_port),
+        {step.name: declaration},
+        schema,
+        _StepInputs(
+            config["inputs"],
+            config.get("workspace"),
+            publication="destination" in config,
+        ),
+    )
+
+
+def _workspace_command(step: _DagCall, models: Mapping[str, ModelSpec]) -> _Declaration:
+    config = fields(
+        step.call,
+        set(),
+        optional=(
+            "cmd",
+            "profile",
+            "repo",
+            "rev",
+            "workspace",
+            "timeout_seconds",
+            "inputs",
+            "retry",
+            "output_file",
+            "output_schema",
+            "outputs",
+        ),
+    )
+    command, schema = _command_config(step.call, config, models)
+    if "inputs" not in config:
+        config["inputs"] = _implicit_inputs(step.call)
+    port = _port(config.get("outputs"), "report", "result")
+    return _command_declaration(step, config, command, schema, port, "report")
+
+
+def _feedback_command(step: _DagCall) -> _Declaration:
+    inputs = _report_inputs(step.call)
+    declaration: JsonObject = {
+        "source": step.source,
+        "kind": "command",
+        "config": feedback_config(),
+        "outputs": {
+            "result": {"type": "CommandResult"},
+            "report": {"type": "StructuredOutput"},
+        },
+    }
+    return _Declaration(
+        _Binding(step.name, "report", "report"),
+        {step.name: declaration},
+        {"type": "object"},
+        _StepInputs(inputs),
+    )
+
+
+_EXTENSION_FIELDS: dict[str, tuple[set[str], tuple[str, ...]]] = {
+    "step": ({"sha256", "effect"}, ("secrets", "retry")),
+    "wait": ({"event", "timeout_seconds"}, ()),
+    "evaluate": ({"sha256"}, ()),
+    "publish": (
+        {"destination"},
+        (
+            "mode",
+            "dedup_key",
+            "on_existing",
+            "labels",
+            "notify_inbox",
+            "notify_mentions",
+        ),
+    ),
+}
+
+
+def _extension(
+    step: _DagCall, method: str, models: Mapping[str, ModelSpec]
+) -> _Declaration:
+    required, optional = _EXTENSION_FIELDS[method]
+    config = fields(
+        step.call, required | {"inputs", "output_schema"}, optional=optional
+    )
+    schema = schema_argument(config["output_schema"], models, include_dialect=True)
+    command = _extension_config(step.call, method, config, schema)
+    return _command_declaration(step, config, command, schema, "output", "output")
+
+
+def _step_declaration(
+    step: _DagCall,
+    kind: Literal["agent", "command"],
+    config: dict[str, ast.expr],
+    *,
+    body: bool,
+) -> JsonObject:
+    declaration: JsonObject = {"source": step.source}
+    if "retry" in config:
+        declaration["retry"] = _retry(config["retry"])
+    if "attempt_invariant" in config:
+        invariant = config["attempt_invariant"]
+        if (
+            not body
+            or not isinstance(invariant, ast.Constant)
+            or invariant.value is not True
+        ):
+            raise SourceRefusal(
+                "Use attempt_invariant=True only inside a subgraph.",
+                invariant.lineno,
+                "DSL003",
+            )
+        declaration["attempt_invariant"] = True
+    declaration["kind"] = kind
+    if "trigger_rule" in config:
+        rule = config["trigger_rule"]
+        trigger = choice(rule, TriggerRule)
+        if trigger not in RULES:
+            raise SourceRefusal(
+                "Use TriggerRule.ALL_SUCCESS, "
+                "TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS or "
+                "TriggerRule.ONE_SUCCESS.",
+                rule.lineno,
+            )
+        declaration["trigger_rule"] = trigger
+    return declaration
+
+
+_STEP_OPTIONS = ("outputs", "trigger_rule", "retry", "attempt_invariant")
+
+
+def _dag_agent(step: _DagCall, scope: _DagScope) -> _Declaration:
+    config = fields(
+        step.call,
+        {"output_schema", "harness", "prompt"},
+        optional=(*_STEP_OPTIONS, *_WORKSPACE_FIELDS, "workspace", "inputs"),
+    )
+    if "inputs" not in config:
+        if "workspace" not in config:
+            raise SourceRefusal(
+                "Declare named inputs.", step.call.lineno, "DSL003", hint=_INPUT_HINT
+            )
+        config["inputs"] = _implicit_inputs(step.call)
+    declaration = _step_declaration(step, "agent", config, body=scope.in_body)
+    outputs = config.get("outputs")
+    change = isinstance(outputs, ast.List) and any(
+        isinstance(item, ast.Call) and is_name(item.func, "VcsRef")
+        for item in outputs.elts
+    )
+    if change and outputs is not None:
+        _change_outputs(outputs, allow_summary=True)
+        port = "summary"
+    else:
+        port = _port(outputs, "summary", "session")
+    schema = schema_argument(
+        config["output_schema"], scope.models, include_dialect=True
+    )
+    selected, settings = local_harness(config["harness"])
+    declaration["config"] = {
+        "harness": selected,
+        **_agent_options(config, selected, settings),
+        "prompt": literal(config["prompt"], step.call.lineno),
+        "output_schema": schema,
+    }
+    declaration["outputs"] = {
+        "session": {"type": "AgentSession"},
+        port: {"type": "StructuredOutput"},
+        **({"change": {"type": "VcsRef"}} if change else {}),
+    }
+    return _Declaration(
+        _Binding(step.name, port, "summary", change),
+        {step.name: declaration},
+        schema,
+        _StepInputs(config["inputs"], config.get("workspace")),
+    )
+
+
+def _dag_transform(step: _DagCall, scope: _DagScope) -> _Declaration:
+    config = fields(
+        step.call, {"output_schema", "inputs", "op"}, optional=_STEP_OPTIONS
+    )
+    declaration = _step_declaration(step, "command", config, body=scope.in_body)
+    port = _port(config.get("outputs"), "output", "result")
+    schema = schema_argument(
+        config["output_schema"], scope.models, include_dialect=True
+    )
+    declaration["outputs"] = {
+        "result": {"type": "CommandResult"},
+        port: {"type": "StructuredOutput", "schema": schema},
+    }
+    return _Declaration(
+        _Binding(step.name, port, "output"),
+        {step.name: declaration},
+        schema,
+        _TransformInputs(config["inputs"], config["op"]),
+    )
+
+
+def _declare_node(step: _DagCall, scope: _DagScope, dag: _DagNodes) -> _Declaration:
+    call = step.call
+    if is_name(call.func, "branch") and "branch" in scope.imports:
+        config = fields(
+            call,
+            {"inputs"},
+            optional=("when", "then", "otherwise", "cases", "default"),
+        )
+        return _Declaration(
+            _Binding(step.name, None, None),
+            {step.name: {"source": step.source, "kind": "branch"}},
+            None,
+            _BranchInputs(config["inputs"], config),
+        )
+    if isinstance(call.func, ast.Attribute) and is_name(call.func.value, "node"):
+        method = call.func.attr
+        if method in _LIST_FIELDS:
+            return _list_operation(step, method, scope, dag)
+        if method == "subgraph":
+            return _subgraph(step, scope, dag)
+        if method == "command":
+            if _uses_command_workspace(call):
+                return _workspace_command(step, scope.models)
+            if any(key.arg == "cmd" for key in call.keywords):
+                return _feedback_command(step)
+            return _dag_transform(step, scope)
+        if method in _EXTENSION_FIELDS:
+            return _extension(step, method, scope.models)
+        if method == "agent":
+            return _dag_agent(step, scope)
+        if method == "transform":
+            return _dag_transform(step, scope)
+    raise SourceRefusal("Declare an agent, transform or imported branch.", call.lineno)
+
+
+def _bind_dag_nodes(
+    dag: _DagNodes, scope: _DagScope, pending: Mapping[str, _Pending]
+) -> None:
+    predecessors: dict[str, _Predecessors] = {name: {} for name in dag.nodes}
+    for name, step in pending.items():
+        declaration = dag.nodes[name]
+        bindings, input_schemas = _bind_inputs(
+            name, step, dag, scope, predecessors[name]
+        )
+        declaration["inputs"] = bindings
+        if isinstance(step, _StepInputs):
+            _bind_workspace(
+                step, declaration, bindings, dag, scope.imports, predecessors[name]
+            )
+        elif isinstance(step, _TransformInputs):
+            declaration["config"] = _transform_config(
+                step.operation, input_schemas, dag.schemas[name], name, scope.prefix
+            )
+        else:
+            declaration["config"] = _branch_config(
+                step.routes,
+                dag.names,
+                step.inputs.lineno,
+                body=scope.in_body,
+            )
+            _bind_branch_targets(name, step.inputs.lineno, dag.nodes, predecessors)
+    _check_cycles(predecessors, scope.prefix)
 
 
 def _dag_nodes(
-    statements: list[ast.stmt],
-    reserved: frozenset[str],
-    models: Mapping[str, ModelSpec],
-    imports: frozenset[str],
-    params: JsonObject,
-    definitions: dict[str, ast.FunctionDef] | None,
-    subgraphs: JsonObject,
-    prefix: tuple[str, ...] = ("graph", "nodes"),
-) -> tuple[dict[str, JsonObject], dict[str, _Binding], dict[str, JsonObject]]:
-    names: dict[str, _Binding] = {}
-    nodes: dict[str, JsonObject] = {}
-    schemas = {"$params": params}
-    pending: dict[str, dict[str, ast.expr]] = {}
+    statements: list[ast.stmt], scope: _DagScope, params: JsonObject
+) -> _DagNodes:
+    dag = _DagNodes(nodes={}, names={}, schemas={"$params": params}, subgraphs={})
+    pending: dict[str, _Pending] = {}
     for statement in statements:
-        if (
-            isinstance(statement, ast.Expr)
-            and isinstance(statement.value, ast.BinOp)
-            and isinstance(statement.value.op, ast.RShift)
-        ):
-            raise SourceRefusal(
-                "Personal graphs do not support explicit >> edges.",
-                statement.lineno,
-                hint="Remove >>. The input bindings already set the execution order.",
-            )
-        if isinstance(statement, ast.Expr) and is_node_call(
-            statement.value, "human_input"
-        ):
-            raise SourceRefusal(
-                "Use node.human_input only in a two-step Inbox graph "
-                "or a checked review.",
-                statement.lineno,
-            )
-        call = _statement_call(statement, "branch")
-        if call is not None:
-            binding = None
-        else:
-            binding, call = assignment(statement, reserved | frozenset(names))
-        if len(call.args) != 1:
-            raise SourceRefusal("Use one positional node ID.", call.lineno)
-        name = ir_literal(call.args[0], NODE_ID)
-        if name in nodes:
-            raise SourceRefusal("Node IDs must be distinct.", call.lineno, "DSL003")
-        port = None
-        default_port = None
-        declaration: JsonObject = {
-            "source": {"file": SOURCE_LABEL, "line": call.lineno}
-        }
-        if is_name(call.func, "branch") and "branch" in imports:
-            config = fields(
-                call,
-                {"inputs"},
-                optional=("when", "then", "otherwise", "cases", "default"),
-            )
-            declaration["kind"] = "branch"
-        elif any(
-            is_node_call(call, method)
-            for method in ("fan_out", "rank", "state_filter", "discover")
-        ):
-            if definitions is None or not isinstance(call.func, ast.Attribute):
-                raise SourceRefusal("Use a list operation at graph scope.", call.lineno)
-            method = call.func.attr
-            required, optional = {
-                "fan_out": (
-                    {"items", "body"},
-                    (
-                        "max_parallel",
-                        "max_items",
-                        "skip_failures",
-                        "state_key",
-                        "key",
-                        "include_indices",
-                        "commit_on",
-                    ),
-                ),
-                "rank": ({"items", "limit"}, ("score", "flatten", "dedup_by")),
-                "state_filter": ({"items", "state_key"}, ("key",)),
-                "discover": ({"items", "extensions"}, ()),
-            }[method]
-            config = fields(call, required, optional=optional)
-            items = _reference(config.pop("items"), names, imports)
-            if (
-                items.get("type") != "StructuredOutput"
-                or "optional" in items
-                or "path" not in items
-            ):
-                raise SourceRefusal("Select a required array field.", call.lineno)
-            port = default_port = "output"
-            schemas[name] = list_schema()
-            try:
-                if method == "fan_out":
-                    ref = config.pop("body")
-                    if (
-                        not isinstance(ref, ast.Name)
-                        or ref.id not in definitions
-                        or ref.id in subgraphs
-                    ):
-                        raise SourceRefusal(
-                            "Use one distinct @subgraph body per fan out.", call.lineno
-                        )
-                    body = definitions[ref.id]
-                    steps, locals_, _ = _dag_nodes(
-                        body.body[:-1],
-                        reserved,
-                        models,
-                        imports,
-                        {"type": "object"},
-                        None,
-                        subgraphs,
-                    )
-                    last = body.body[-1]
-                    if (
-                        not isinstance(last, ast.Return)
-                        or last.value is None
-                        or len(steps) != 1
-                    ):
-                        raise SourceRefusal(
-                            "Return the output of a single mapped step.", call.lineno
-                        )
-                    export = _reference(
-                        config_fields(last.value, Export)["source"], locals_, imports
-                    )
-                    options = workspace_options(config) if config else {}
-                    wrapper = FanOutNode.model_validate(
-                        {
-                            "kind": "fan_out",
-                            "config": {"body": ref.id, "over": "items", **options},
-                            "inputs": {
-                                "items": {**items, "type": "List[StructuredOutput]"}
-                            },
-                            "outputs": {
-                                "output": {
-                                    "type": "List[StructuredOutput]",
-                                    "collect": "result",
-                                }
-                            },
-                        }
-                    )
-                    generated = lower_fan_out(name, wrapper, steps, export)
-                    schemas[name] = list_schema(
-                        include_indices=wrapper.config.include_indices is True
-                    )
-                    subgraphs[ref.id] = None
-                    if nodes.keys() & generated.keys():
-                        raise InvalidTransform(
-                            "Generated fan out names must be distinct."
-                        )
-                    nodes.update(generated)
-                else:
-                    spec = workspace_options(config)
-                    if method in ("state_filter", "discover"):
-                        spec.update({"kind": method, "output_schema": schemas[name]})
-                    nodes[name] = list_command(method, {"items": items}, spec)
-            except (ValidationError, InvalidTransform) as error:
-                raise SourceRefusal(
-                    "Check the bounded list operation."
-                    if isinstance(error, ValidationError)
-                    else str(error),
-                    call.lineno,
-                ) from None
-            names[cast(str, binding)] = _Binding(name, port, default_port)
-            continue
-        elif is_node_call(call, "subgraph"):
-            config = fields(call, {"body", "max_attempts"})
-            ref = config["body"]
-            if (
-                definitions is None
-                or not isinstance(ref, ast.Name)
-                or ref.id not in definitions
-                or ref.id in subgraphs
-            ):
-                raise SourceRefusal(
-                    "Use one declared, non-nested subgraph body per wrapper.",
-                    ref.lineno,
-                    "DSL003",
-                )
-            body = definitions[ref.id]
-            steps, locals_, body_schemas = _dag_nodes(
-                body.body[:-1],
-                reserved,
-                models,
-                imports,
-                params,
-                None,
-                subgraphs,
-                ("graph", "subgraphs", ref.id, "nodes"),
-            )
-            last = body.body[-1]
-            if not isinstance(last, ast.Return) or last.value is None:
-                raise SourceRefusal(
-                    "Return one named body output.", last.lineno, "DSL003"
-                )
-            result = config_fields(last.value, Export)
-            default_port = "result"
-            port = ir_literal(result["name"], NODE_ID)
-            export = _reference(result["source"], locals_, imports)
-            producer = str(export["from"])
-            if producer not in steps or "optional" in export or "path" in export:
-                raise SourceRefusal(
-                    "Return a complete node output.", last.lineno, "DSL003"
-                )
-            schemas[name] = body_schemas[producer]
-            subgraphs[ref.id] = {
-                "source": {"file": SOURCE_LABEL, "line": body.lineno},
-                "nodes": dict(steps),
-                "outputs": {port: export},
-                "retry": {
-                    "max_attempts": _attempts(config["max_attempts"]),
-                    "retry_on": ["attempt_failed"],
-                },
-            }
-            declaration.update(
-                {
-                    "kind": "subgraph",
-                    "config": {"body": ref.id},
-                    "outputs": {
-                        port: {"type": "StructuredOutput", "schema": schemas[name]}
-                    },
-                }
-            )
-        elif is_node_call(call, "command") and any(
-            key.arg in {"profile", "workspace", "repo", "rev", "timeout_seconds"}
-            or key.arg == "inputs"
-            and "change" in _input_sources(key.value)
-            and any(arg.arg == "cmd" for arg in call.keywords)
-            for key in call.keywords
-        ):
-            config = fields(
-                call,
-                set(),
-                optional=(
-                    "cmd",
-                    "profile",
-                    "repo",
-                    "rev",
-                    "workspace",
-                    "timeout_seconds",
-                    "inputs",
-                    "retry",
-                    "output_file",
-                    "output_schema",
-                    "outputs",
-                ),
-            )
-            command_config, schema = _command_config(call, config, models)
-            if "inputs" not in config:
-                implicit = ast.parse('[Input("data", PARAMS)]', mode="eval").body
-                config["inputs"] = ast.copy_location(implicit, call)
-            default_port = "report"
-            port = _port(config.get("outputs"), default_port, "result")
-            schemas[name] = schema
-            declaration.update(
-                {
-                    "kind": "command",
-                    "config": command_config,
-                    "outputs": {
-                        "result": {"type": "CommandResult"},
-                        port: {"type": "StructuredOutput", "schema": schema},
-                    },
-                }
-            )
-            if "retry" in config:
-                declaration["retry"] = _retry(config["retry"])
-        elif is_node_call(call, "command") and any(
-            key.arg == "cmd" for key in call.keywords
-        ):
-            _, _, inputs = report_call(statement, reserved, ())
-            config = {"inputs": inputs}
-            default_port = port = "report"
-            schemas[name] = {"type": "object"}
-            declaration.update(
-                {
-                    "kind": "command",
-                    "config": feedback_config(),
-                    "outputs": {
-                        "result": {"type": "CommandResult"},
-                        port: {"type": "StructuredOutput"},
-                    },
-                }
-            )
-        elif (
-            isinstance(call.func, ast.Attribute)
-            and call.func.attr in EXTENSIONS
-            and is_node_call(call, call.func.attr)
-        ):
-            op = call.func.attr
-            required = {
-                "step": {"sha256", "effect"},
-                "wait": {"event", "timeout_seconds"},
-                "evaluate": {"sha256"},
-                "publish": {"destination"},
-            }[op]
-            config = fields(
-                call,
-                required | {"inputs", "output_schema"},
-                optional=("secrets", "retry")
-                if op == "step"
-                else (
-                    "mode",
-                    "dedup_key",
-                    "on_existing",
-                    "labels",
-                    "notify_inbox",
-                    "notify_mentions",
-                )
-                if op == "publish"
-                else (),
-            )
-            schema = schema_argument(
-                config["output_schema"], models, include_dialect=True
-            )
-            schemas[name] = schema
-            port = default_port = "output"
-            declaration.update(
-                {
-                    "kind": "command",
-                    "config": _extension_config(call, op, config, schema),
-                    "outputs": {
-                        "result": {"type": "CommandResult"},
-                        port: {"type": "StructuredOutput", "schema": schema},
-                    },
-                }
-            )
-            if "retry" in config:
-                declaration["retry"] = _retry(config["retry"])
-        else:
-            agent_step = is_node_call(call, "agent")
-            if not agent_step and not (
-                is_node_call(call, "transform") or is_node_call(call, "command")
-            ):
-                raise SourceRefusal(
-                    "Declare an agent, transform or imported branch.", call.lineno
-                )
-            required = (
-                {"output_schema"}
-                | ({"inputs"} if not agent_step else set[str]())
-                | ({"harness", "prompt"} if agent_step else {"op"})
-            )
-            config = fields(
-                call,
-                required,
-                optional=("outputs", "trigger_rule", "retry", "attempt_invariant")
-                + ((*_WORKSPACE_FIELDS, "workspace", "inputs") if agent_step else ()),
-            )
-            if agent_step and "inputs" not in config:
-                if "workspace" not in config:
-                    raise SourceRefusal(
-                        "Declare named inputs.", call.lineno, "DSL003", hint=_INPUT_HINT
-                    )
-                config["inputs"] = ast.copy_location(
-                    ast.parse('[Input("data", PARAMS)]', mode="eval").body, call
-                )
-            if "retry" in config:
-                declaration["retry"] = _retry(config["retry"])
-            if "attempt_invariant" in config:
-                invariant = config["attempt_invariant"]
-                if (
-                    definitions is not None
-                    or not isinstance(invariant, ast.Constant)
-                    or invariant.value is not True
-                ):
-                    raise SourceRefusal(
-                        "Use attempt_invariant=True only inside a subgraph.",
-                        invariant.lineno,
-                        "DSL003",
-                    )
-                declaration["attempt_invariant"] = True
-            declaration["kind"] = "agent" if agent_step else "command"
-            if "trigger_rule" in config:
-                rule = config["trigger_rule"]
-                trigger = choice(rule, TriggerRule)
-                if trigger not in RULES:
-                    raise SourceRefusal(
-                        "Use TriggerRule.ALL_SUCCESS, "
-                        "TriggerRule.NONE_FAILED_MIN_ONE_SUCCESS or "
-                        "TriggerRule.ONE_SUCCESS.",
-                        rule.lineno,
-                    )
-                declaration["trigger_rule"] = trigger
-            native = "session" if agent_step else "result"
-            default_port = "summary" if agent_step else "output"
-            outputs = config.get("outputs")
-            change = (
-                agent_step
-                and isinstance(outputs, ast.List)
-                and any(
-                    isinstance(item, ast.Call) and is_name(item.func, "VcsRef")
-                    for item in outputs.elts
-                )
-            )
-            if change and outputs is not None:
-                _change_outputs(outputs, allow_summary=True)
-                port = default_port
-            else:
-                port = _port(outputs, default_port, native)
-            schema = schema_argument(
-                config["output_schema"], models, include_dialect=True
-            )
-            schemas[name] = schema
-            output: JsonObject = {"type": "StructuredOutput"}
-            if agent_step:
-                selected, settings = local_harness(config["harness"])
-                declaration["config"] = {
-                    "harness": selected,
-                    **_agent_options(config, selected, settings),
-                    "prompt": literal(config["prompt"], call.lineno),
-                    "output_schema": schema,
-                }
-            else:
-                output["schema"] = schema
-            declaration["outputs"] = {
-                native: {"type": "AgentSession" if agent_step else "CommandResult"},
-                port: output,
-                **({"change": {"type": "VcsRef"}} if change else {}),
-            }
-        if binding is not None:
-            ports = declaration.get("outputs")
-            names[binding] = _Binding(
-                name,
-                port,
-                default_port,
-                isinstance(ports, dict) and ports.get("change") == {"type": "VcsRef"},
-            )
-        nodes[name] = declaration
-        if declaration["kind"] != "subgraph":
-            pending[name] = config
-
-    predecessors: dict[str, _Predecessors] = {name: {} for name in nodes}
-    for name, config in pending.items():
-        declaration = nodes[name]
-        inputs = config["inputs"]
-        bindings, input_schemas = _bind_inputs(
-            name,
-            inputs,
-            names,
-            imports,
-            schemas,
-            predecessors[name],
-            prefix,
-            publication="destination" in config,
-        )
-        _bind_workspace(
-            config, declaration, bindings, names, imports, nodes, predecessors[name]
-        )
-        declaration["inputs"] = bindings
-        if declaration["kind"] == "command" and "op" in config:
-            declaration["config"] = _transform_config(
-                config["op"], input_schemas, schemas[name], name, prefix
-            )
-        if declaration["kind"] == "branch":
-            declaration["config"] = _branch_config(
-                config, names, inputs.lineno, body=definitions is None
-            )
-            _bind_branch_targets(name, inputs.lineno, nodes, predecessors)
-    _check_cycles(predecessors, prefix)
-    return nodes, names, schemas
+        step = _parse_dag_call(statement, scope.reserved, dag)
+        declared = _declare_node(step, scope, dag)
+        if step.local is not None:
+            dag.names[step.local] = declared.binding
+        dag.nodes.update(declared.nodes)
+        if declared.schema is not None:
+            dag.schemas[step.name] = declared.schema
+        if declared.pending is not None:
+            pending[step.name] = declared.pending
+    _bind_dag_nodes(dag, scope, pending)
+    return dag
