@@ -176,6 +176,10 @@ The server checks the current graph account, grant, input lineage and sealed req
 
 Apply restrictions from the graph, preset and node together. A denial at any level takes precedence. For example, a graph cannot grant write access to a service the deployment makes read-only. Check tool arguments as well as tool names. If the harness or runtime cannot enforce a restriction, refuse the work.
 
+The [installed `allow_deny` policy](../src/kora/plugins/policy/allow_deny/__init__.py) accepts only `{}` as deployment configuration. Its entry point advertises that schema for discovery and installation. The policy instance's `config_schema` describes the `allow` and `deny` rules in each namespace or node layer.
+
+Before loading fixtures, [conformance](../src/kora/conformance/bridge.py) validates and snapshots the deployment schema and any separate rule schema declared by the internal policy factory. It validates the installation settings against the deployment schema alone. Before exercises, the instance's `deployment_schema` and `config_schema` must match their respective snapshots. Providers with a single schema continue to match the instance's `config_schema` against the entry point's schema.
+
 Treat repository files, prompts, model output and tool requests as untrusted. The current deployment profile rejects `trust_repo_config: true` (ADR-0009).
 
 Use the runtime to isolate workloads and the harness to enforce tool policy. The [shell filter](#shell-policy-input) remains in force while its role is reassessed.

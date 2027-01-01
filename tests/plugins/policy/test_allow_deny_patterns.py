@@ -673,6 +673,8 @@ def test_the_installed_entry_point_loads_allow_deny(kora_capture: Capture) -> No
 
     assert isinstance(created, AllowDenyPolicy)
     assert metadata.config_schema == {"type": "object", "additionalProperties": False}
+    assert created.deployment_schema == metadata.config_schema
+    assert created.config_schema == AllowDenyPolicy.config_schema
     tool_policy_properties = AllowDenyPolicy.config_schema["properties"]
     assert isinstance(tool_policy_properties, dict)
     assert set(tool_policy_properties) == {"allow", "deny"}

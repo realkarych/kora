@@ -48,8 +48,11 @@ def test_conformance_plugin_import_is_light() -> None:
     assert found == []
 
 
-@pytest.mark.parametrize("protocol", BUNDLE_MODULES)
-def test_bridge_loads_only_the_selected_bundle(protocol: str) -> None:
+@pytest.mark.parametrize(
+    ("protocol", "name"),
+    [*((module, "fixture") for module in BUNDLE_MODULES), ("policy", "allow_deny")],
+)
+def test_bridge_loads_only_the_selected_bundle(protocol: str, name: str) -> None:
     source = (
         "import json, sys\n"
         "from kora.conformance.bridge import ConformanceSelection\n"
@@ -57,7 +60,7 @@ def test_bridge_loads_only_the_selected_bundle(protocol: str) -> None:
         "def constructor():\n"
         "    raise AssertionError('constructor must not be called')\n"
         "ConformanceSelection(ProviderMetadata(ProtocolName("
-        f"{protocol!r}), 'fixture', constructor, {{'type':'object'}}, '1'))\n"
+        f"{protocol!r}), {name!r}, constructor, {{'type':'object'}}, '1'))\n"
         f"names = {{'kora.conformance.' + name for name in {BUNDLE_MODULES!r}}}\n"
         "print(json.dumps(sorted(m for m in sys.modules if m in names "
         "or m.startswith(('kora.plugins', 'kora.testing')))))\n"

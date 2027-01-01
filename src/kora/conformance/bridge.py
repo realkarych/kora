@@ -7,7 +7,11 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, TypeAlias, Union, cast
 
-from kora.conformance.inputs import ConformanceInputs
+from kora.conformance.inputs import (
+    ConformanceInputs,
+    require_schema_match,
+    validated_schema_snapshot,
+)
 from kora.ir.json import JsonObject
 from kora.protocols.lifetime import ConformanceLifetime
 from kora.protocols.metadata import ProtocolName, ProviderMetadata
@@ -161,6 +165,16 @@ async def finish_cleanup(
         raise failure
 
 
+def policy_rule_schema(metadata: ProviderMetadata) -> bytes | None:
+    if metadata.protocol is not ProtocolName.POLICY:
+        return None
+    from kora.protocols._policy_factory import PolicyFactory
+
+    if isinstance(metadata.implementation, PolicyFactory):
+        return validated_schema_snapshot(metadata.implementation.rule_schema)
+    return None
+
+
 class PreparedInvocation:
     def __init__(
         self,
@@ -169,12 +183,14 @@ class PreparedInvocation:
         inputs: ConformanceInputs,
         prepared: PreparedConformance,
         change_requests: bool,
+        rule_schema: bytes | None = None,
     ) -> None:
         self._protocol = protocol
         self._implementation = implementation
         self._inputs = inputs
         self._prepared = prepared
         self._change_requests = change_requests
+        self._rule_schema = rule_schema
         self._instance: object | None = None
         self._auxiliaries: list[object] = []
         self._active = True
@@ -209,9 +225,14 @@ class PreparedInvocation:
             raise ConformanceBridgeError(BridgeReason.BUNDLE_INVALID)
         self._exercises = exercises
         self._instance = self._construct()
-        self._inputs.require_matching_schema(
-            getattr(self._instance, "config_schema", None)
-        )
+        schema = getattr(self._instance, "config_schema", None)
+        if self._rule_schema is None:
+            self._inputs.require_matching_schema(schema)
+        else:
+            self._inputs.require_matching_schema(
+                getattr(self._instance, "deployment_schema", None)
+            )
+            require_schema_match(self._rule_schema, schema)
         if self._change_requests:
             from kora.conformance.github import ChangeRequestConformanceInputs
             from kora.conformance.vcs import VcsConformanceInputs
@@ -266,6 +287,7 @@ class ConformanceSelection:
         self._inputs = ConformanceInputs(
             metadata.config_schema, configuration, fixture_data
         )
+        self._rule_schema = policy_rule_schema(metadata)
         bundle_type(self._protocol)
         self.change_requests = (
             metadata.protocol is ProtocolName.VCS
@@ -288,6 +310,7 @@ class ConformanceSelection:
             self._inputs,
             prepared,
             self.change_requests,
+            self._rule_schema,
         )
         completed = False
         try:
