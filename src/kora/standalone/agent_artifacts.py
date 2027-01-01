@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -60,6 +61,7 @@ from kora.plugins.harness.codex.personal_result import (
 )
 from kora.plugins.storage.files import random_identity
 from kora.plugins.storage.local import LocalArtifactStorage, LocalStorageConfiguration
+from kora.plugins.storage.receipts import IssuedMutation
 from kora.protocols.artifact_type import BuiltinArtifactTypeBinding
 from kora.protocols.common import ProtocolContext
 from kora.protocols.effective_artifact_type import (
@@ -74,7 +76,7 @@ from kora.protocols.storage_models import (
     ContentAddress,
     ContentRef,
     ManifestPart,
-    MutationReceipt,
+    MutationResult,
     PartSpec,
     PromotionArguments,
     PromotionRequest,
@@ -85,7 +87,6 @@ from kora.protocols.storage_models import (
     StageWrite,
     StorageLimits,
     StorageModel,
-    StorageMutationSet,
     StorageOperationKind,
     StorageOperationRef,
 )
@@ -280,7 +281,7 @@ class _Stage:
         self.ref = StageRef(
             version=1, storage_identity=storage.identity(), stage_id=stage_id
         )
-        self.issued: list[StorageOperationRef] = []
+        self.issued: list[IssuedMutation] = []
 
     def operation(
         self, kind: StorageOperationKind, arguments: StorageModel
@@ -288,42 +289,47 @@ class _Stage:
         operation = StorageOperationRef.for_arguments(
             self.ref.storage_identity, self.ref.stage_id + "-" + kind, kind, arguments
         )
-        self.issued.append(operation)
+        self.issued.append(IssuedMutation(operation, arguments))
         return operation
+
+    def returned(self, result: MutationResult) -> None:
+        self.issued[-1] = replace(self.issued[-1], response=result)
+
+    @contextmanager
+    def attempt(
+        self, kind: StorageOperationKind, arguments: StorageModel
+    ) -> Generator[StorageOperationRef]:
+        operation = self.operation(kind, arguments)
+        with self.storage.track_registration(operation) as registration:
+            try:
+                yield operation
+            except BaseException:
+                if registration.unregistered:
+                    self.issued.pop()
+                raise
 
     async def release(self) -> None:
         stage = self.ref
-        if len(self.issued) == 1:
-            begin = await self.storage.observe(self.issued[0], self.ctx)
+        if len(self.issued) == 1 and self.issued[0].response is None:
+            begin = await self.storage.observe(self.issued[0].operation, self.ctx)
             if begin.result != stage:
                 return
+            self.returned(stage)
         retire = self.operation("retire_stage", stage)
-        retired = await self.storage.retire_stage(retire, stage, self.ctx)
+        retired, mutations = await self.storage.retire_with_receipts(
+            retire, stage, self.ctx
+        )
         if (
             not retired.completed
             or retired.remaining_bytes
             or retired.remaining_effects
         ):
             raise AgentArtifactError()
-        receipts: list[MutationReceipt] = []
-        for operation in sorted(self.issued, key=lambda item: item.operation_id):
-            observation = await self.storage.observe(operation, self.ctx)
-            if observation.state == "evidence_unavailable":
-                continue
-            if observation.state != "settled" or observation.result is None:
-                raise AgentArtifactError()
-            receipts.append(
-                MutationReceipt(
-                    version=1,
-                    operation_id=operation.operation_id,
-                    kind=operation.kind,
-                    request_digest=operation.request_digest,
-                    outcome_digest=observation.result.metadata_digest(),
-                )
-            )
-        revision = StorageMutationSet(
-            version=1, stage=stage, receipts=tuple(receipts)
-        ).metadata_digest()
+        self.returned(retired)
+        observed = await self.storage.observe_publication(
+            stage, tuple(self.issued), self.ctx, retirement=mutations
+        )
+        revision = observed.metadata_digest()
         request = StageReleaseRequest(
             version=1,
             stage=stage,
@@ -346,6 +352,7 @@ class _Stage:
         begin = self.operation("begin_stage", spec)
         try:
             stage = await complete(self.storage.begin_stage(begin, spec, self.ctx))
+            self.returned(stage)
             part = PartSpec(
                 version=1,
                 index=0,
@@ -354,12 +361,15 @@ class _Stage:
                 digest=digest,
                 final=True,
             )
-            write = self.operation(
+            with self.attempt(
                 "write_part", StageWrite(version=1, stage=stage, spec=part)
-            )
-            written = await complete(
-                self.storage.write_part(write, stage, part, _Payload(payload), self.ctx)
-            )
+            ) as write:
+                written = await complete(
+                    self.storage.write_part(
+                        write, stage, part, _Payload(payload), self.ctx
+                    )
+                )
+            self.returned(written)
             manifest = StageManifest(
                 version=1,
                 stage=stage,
@@ -370,10 +380,11 @@ class _Stage:
                     ),
                 ),
             )
-            seal = self.operation("seal_stage", manifest)
-            sealed = await complete(
-                self.storage.seal_stage(seal, stage, manifest, self.ctx)
-            )
+            with self.attempt("seal_stage", manifest) as seal:
+                sealed = await complete(
+                    self.storage.seal_stage(seal, stage, manifest, self.ctx)
+                )
+            self.returned(sealed)
             if (
                 not sealed.source_complete
                 or sealed.total_size != len(payload)
@@ -388,12 +399,12 @@ class _Stage:
             arguments = PromotionArguments(
                 version=1, content=sealed, address=address, content_generation=1
             )
-            request = PromotionRequest(
-                version=1,
-                arguments=arguments,
-                operation=self.operation("promote", arguments),
-            )
-            result = await complete(self.storage.promote(request, self.ctx))
+            with self.attempt("promote", arguments) as promote:
+                request = PromotionRequest(
+                    version=1, arguments=arguments, operation=promote
+                )
+                result = await complete(self.storage.promote(request, self.ctx))
+            self.returned(result)
             if result.content.address != address or result.content.total_size != len(
                 payload
             ):

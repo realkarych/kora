@@ -23,6 +23,7 @@ from kora.protocols.identity import Count, Identifier
 MAX_STORAGE_METADATA: Final[int] = 16384
 MAX_PAYLOAD_BYTES: Final[int] = 268435456
 MAX_PARTS: Final[int] = 16
+MAX_STAGE_RECEIPTS: Final[int] = 22
 MAX_CHUNK_BYTES: Final[int] = 65536
 
 StorageOperationKind = Literal[
@@ -453,7 +454,9 @@ class MutationReceipt(StorageModel):
 
 class StorageMutationSet(StorageModel):
     stage: StageRef
-    receipts: Annotated[tuple[MutationReceipt, ...], Field(max_length=22)]
+    receipts: Annotated[
+        tuple[MutationReceipt, ...], Field(max_length=MAX_STAGE_RECEIPTS)
+    ]
 
     @model_validator(mode="after")
     def ordered_unique_operations(self) -> Self:

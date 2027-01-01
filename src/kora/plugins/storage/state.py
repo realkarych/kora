@@ -3,6 +3,7 @@ import stat
 from collections.abc import Generator, Iterator
 from concurrent.futures import Future
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from typing import Final, Literal, TypeAlias, TypeVar, cast
 
 from kora.plugins.storage.errors import refuse, require_deadline
@@ -13,6 +14,8 @@ from kora.protocols.errors import KoraProtocolError
 from kora.protocols.identity import MAX_COUNT
 from kora.protocols.storage_models import (
     MAX_PAYLOAD_BYTES,
+    MAX_STAGE_RECEIPTS,
+    MAX_STORAGE_METADATA,
     ContentAddress,
     ContentRef,
     MutationObservation,
@@ -35,6 +38,7 @@ StageObservations: TypeAlias = tuple[
     tuple[str, MutationObservation, PrivateFile | None], ...
 ]
 Settled = TypeVar("Settled", bound=MutationResult)
+_ADDRESS_DIGEST_BYTES: Final = len("sha256:") + 64
 
 SCHEMA: Final[tuple[str, ...]] = (
     "CREATE TABLE root (singleton INTEGER PRIMARY KEY CHECK(singleton=1), epoch "
@@ -87,6 +91,62 @@ def rows(cursor: sqlite3.Cursor) -> Iterator[tuple[object, ...]]:
         yield row
 
 
+def receipt_bytes(value: object) -> bytes:
+    if not isinstance(value, bytes):
+        refuse("storage_integrity")
+    return value
+
+
+def stage_receipts(
+    connection: sqlite3.Connection,
+    stage: StageRef,
+    key: Literal["semantic", "operation_id"],
+    *fields: Literal[
+        "semantic",
+        "operation",
+        "arguments",
+        "result",
+        "details",
+        "publication",
+        "address_digest",
+        "publication_ready",
+    ],
+    limit: int = MAX_STAGE_RECEIPTS,
+) -> tuple[tuple[object, ...], ...]:
+    columns: list[str] = []
+    for field in (key, *fields):
+        if field == "publication_ready":
+            columns.append(
+                "CASE WHEN typeof(publication_ready)='integer' "
+                "AND publication_ready IN (0, 1) THEN publication_ready END"
+            )
+            continue
+        if field in {"operation_id", "semantic"}:
+            width = "BETWEEN 1 AND 256"
+        elif field == "address_digest":
+            width = f"= {_ADDRESS_DIGEST_BYTES}"
+        else:
+            width = "BETWEEN 1 AND ?1"
+        columns.append(
+            f"CASE WHEN typeof({field})='text' "
+            f"AND octet_length({field}) {width} "
+            f"THEN CAST({field} AS BLOB) WHEN {field} IS NULL THEN NULL ELSE 0 END"
+        )
+    query = " ".join(
+        (
+            "SELECT",
+            ", ".join(columns),
+            "FROM receipts WHERE owner_kind='stage' AND owner_key=?2",
+            f"ORDER BY {key} LIMIT ?3",
+        )
+    )
+    parameters = MAX_STORAGE_METADATA, stage.stage_id, limit + 1
+    records = tuple(rows(connection.execute(query, parameters)))
+    if len(records) > limit:
+        refuse("storage_integrity")
+    return records
+
+
 def free_slot(connection: sqlite3.Connection, query: str, count: int) -> int | None:
     occupied = {integer(row[0]) for row in rows(connection.execute(query))}
     return next((index for index in range(count) if index not in occupied), None)
@@ -119,10 +179,22 @@ def settled_result(
     return saved.result
 
 
+@dataclass
+class Registration:
+    operation_id: str
+    existing: bool = False
+    insertion: StorageConnection | None = None
+
+    @property
+    def unregistered(self) -> bool:
+        return not self.existing and self.insertion is None
+
+
 class LocalState:
     def __init__(self, root: RootAnchor) -> None:
         self.root = root
         self.connections = 0
+        self.registration: Registration | None = None
         self.initial_epoch: Final[int] = self.initialize()
 
     def validate_files(self, descriptor: int, empty: int, creating: bool) -> bool:
@@ -255,8 +327,18 @@ class LocalState:
                     raise
                 connection = owned
                 connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                yield connection
-                connection.commit()
+                try:
+                    yield connection
+                    connection.commit()
+                except BaseException:
+                    registration = self.registration
+                    if (
+                        registration is not None
+                        and registration.insertion is connection
+                        and connection.in_transaction
+                    ):
+                        registration.insertion = None
+                    raise
                 if (write or synchronize) and not recovery:
                     self.root.synchronize_directory(self.root.fd)
                 completed = True
@@ -400,6 +482,9 @@ class LocalState:
         )
         if row is None:
             return None
+        registration = self.registration
+        if registration and registration.operation_id == operation.operation_id:
+            registration.existing = True
         saved = StorageOperationRef.model_validate_json(text(row[0]))
         if saved != operation:
             refuse("storage_conflict")
@@ -431,6 +516,12 @@ class LocalState:
                 (owner_kind, owner_key, semantic),
             ).fetchone()
         )
+        registration = self.registration
+        if registration and registration.operation_id == operation.operation_id:
+            if existing is None:
+                registration.insertion = connection
+            else:
+                registration.existing = True
         if existing is not None:
             if text(existing[0]) != operation.operation_id:
                 refuse("storage_conflict")
@@ -533,45 +624,34 @@ class LocalState:
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> StageObservations:
         records: list[tuple[str, MutationObservation, PrivateFile | None]] = []
-        for row in rows(
-            connection.execute(
-                "SELECT semantic, operation, result, details FROM receipts WHERE "
-                "owner_kind='stage' AND owner_key=? ORDER BY semantic",
-                (stage.stage_id,),
-            )
+        for key, stored, result, details in stage_receipts(
+            connection, stage, "semantic", "operation", "result", "details"
         ):
-            operation = StorageOperationRef.model_validate_json(text(row[1]))
+            operation = StorageOperationRef.model_validate_json(receipt_bytes(stored))
             observation = (
                 unsettled_observation(operation, "pending")
-                if row[2] is None
-                else MutationObservation.model_validate_json(text(row[2]))
+                if result is None
+                else MutationObservation.model_validate_json(receipt_bytes(result))
             )
-            records.append(
-                (
-                    text(row[0]),
-                    observation,
-                    None
-                    if row[3] is None
-                    else PrivateFile.model_validate_json(text(row[3])),
-                )
+            identity = (
+                None
+                if details is None
+                else PrivateFile.model_validate_json(receipt_bytes(details))
             )
+            records.append((receipt_bytes(key).decode(), observation, identity))
         return tuple(records)
 
     def retained_stage_bytes(
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> int:
         retained = 0
-        for row in rows(
-            connection.execute(
-                "SELECT semantic, arguments FROM receipts WHERE owner_kind='stage' "
-                "AND owner_key=? AND (semantic LIKE 'part-%' OR semantic='prefix')",
-                (stage.stage_id,),
-            )
-        ):
-            if text(row[0]) == "prefix":
-                retained += PrefixCapture.model_validate_json(text(row[1])).count
-            else:
-                retained += StageWrite.model_validate_json(text(row[1])).spec.size
+        for key, stored in stage_receipts(connection, stage, "semantic", "arguments"):
+            semantic = receipt_bytes(key).decode()
+            arguments = receipt_bytes(stored).decode()
+            if semantic == "prefix":
+                retained += PrefixCapture.model_validate_json(arguments).count
+            elif semantic.lower().startswith("part-"):
+                retained += StageWrite.model_validate_json(arguments).spec.size
         return retained
 
     def reserve_stage(
@@ -642,19 +722,22 @@ class LocalState:
     def mutation_set(
         self, connection: sqlite3.Connection, stage: StageRef
     ) -> StorageMutationSet:
+        connection.set_length_limit(MAX_STORAGE_METADATA)
         receipts: list[MutationReceipt] = []
-        for value in connection.execute(
-            "SELECT operation, result FROM receipts WHERE owner_kind='stage' AND "
-            "owner_key=? ORDER BY operation_id",
-            (stage.stage_id,),
-        ).fetchall():
-            row = row_values(value)
-            if row is None or row[1] is None:
-                refuse("storage_busy")
-            observation = MutationObservation.model_validate_json(text(row[1]))
-            if observation.result is None:
+        for key, stored, result in stage_receipts(
+            connection, stage, "operation_id", "operation", "result"
+        ):
+            operation = StorageOperationRef.model_validate_json(receipt_bytes(stored))
+            observation = MutationObservation.model_validate_json(receipt_bytes(result))
+            if (
+                key != operation.operation_id.encode()
+                or operation.storage_identity != stage.storage_identity
+                or observation.operation != operation
+                or observation.state != "settled"
+                or not observation.effects_closed
+                or observation.result is None
+            ):
                 refuse("storage_integrity")
-            operation = observation.operation
             receipts.append(
                 MutationReceipt(
                     version=1,
