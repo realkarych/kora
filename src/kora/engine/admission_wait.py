@@ -5,7 +5,11 @@ from enum import StrEnum
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
-from kora.db.admission_waits import open_wait_matches
+from kora.db.admission_waits import (
+    admission_wait_time,
+    open_wait_matches,
+    same_admission_reason,
+)
 from kora.db.attempt_capacity import RunRecovery
 from kora.db.claim_sources import (
     ClaimSourceBinding,
@@ -40,6 +44,7 @@ PREPARED: EventSpec = CATALOG.register(
 class AdmissionWaitState(StrEnum):
     CREATED = "created"
     REFRESHED = "refreshed"
+    UNCHANGED = "unchanged"
     EXPIRED = "expired"
     REFUSED = "refused"
 
@@ -58,6 +63,7 @@ async def _save(
     interval: timedelta,
     expected_wait_id: str | None,
     observed_at: datetime | None = None,
+    preserve_wait: bool = False,
 ) -> AdmissionWaitState:
     connection = context.connection
     context.locks.require_connection(connection)
@@ -134,6 +140,16 @@ async def _save(
             binding.node_id,
         )
     else:
+        if preserve_wait:
+            previous = await admission_wait_time(
+                connection, expected_wait_id, include_signals=True
+            )
+            if previous is not None and await same_admission_reason(
+                connection,
+                expected_wait_id,
+                admission_wait_reason(observation, context.scope, runtime, previous),
+            ):
+                return AdmissionWaitState.UNCHANGED
         await connection.execute(
             update(wait)
             .where(wait.c.id == expected_wait_id)
@@ -157,6 +173,7 @@ async def save_admission_wait(
     interval: timedelta,
     expected_wait_id: str | None = None,
     observed_at: datetime | None = None,
+    preserve_wait: bool = False,
 ) -> AdmissionWaitState:
     try:
         result = await _save(
@@ -168,6 +185,7 @@ async def save_admission_wait(
             interval,
             expected_wait_id,
             observed_at,
+            preserve_wait,
         )
     except asyncio.CancelledError as error:
         clear_exception_details(error)

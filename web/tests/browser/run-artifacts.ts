@@ -870,7 +870,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert.match(await error.innerText(), /run changed.*req_stale/u)
   assert.equal(await error.evaluate(element => getComputedStyle(element).color), 'rgb(255, 145, 152)')
-  assert.match(await error.innerText(), /attempt entered a different state.*review the refreshed counts and IDs/u)
+  assert.match(await error.innerText(), /run changed or can no longer be cancelled\. Choose Preview again and review the refreshed counts and IDs/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
   staleCursor = false
   await press(page, 'Preview again')
@@ -881,7 +881,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.filter(request => request === path + 'cancel').length, 0)
   await press(page, 'Confirm run cancellation')
   await error.waitFor()
-  assert.match(await error.innerText(), /run changed/u)
+  assert.match(await error.innerText(), /run changed or can no longer be cancelled\. Choose Preview again/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
 
   apply = route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' })

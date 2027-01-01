@@ -310,6 +310,7 @@ async def _admit(
     interval: timedelta,
     expected_wait_id: str | None,
     periodic_recheck: bool,
+    preserve_wait: bool,
 ) -> AttemptAdmissionState:
     state = await _eligible(
         context, prepared, limits, expected_wait_id, periodic_recheck
@@ -379,6 +380,7 @@ async def _admit(
             interval=interval,
             expected_wait_id=expected_wait_id,
             observed_at=now,
+            preserve_wait=periodic_recheck and preserve_wait,
         )
         if waiting is AdmissionWaitState.REFUSED:
             raise AdmissionWaitFailed()
@@ -464,6 +466,7 @@ async def admit_attempt(
     interval: timedelta,
     expected_wait_id: str | None = None,
     periodic_recheck: bool = False,
+    preserve_wait: bool = False,
 ) -> AttemptAdmissionState:
     try:
         result = await _admit(
@@ -476,6 +479,7 @@ async def admit_attempt(
             interval,
             expected_wait_id,
             periodic_recheck,
+            preserve_wait,
         )
     except asyncio.CancelledError as error:
         clear_exception_details(error)

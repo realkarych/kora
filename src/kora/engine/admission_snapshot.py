@@ -11,8 +11,16 @@ from kora.db.admission_snapshot_reads import (
     read_admission_candidate,
     read_admission_price_id,
 )
-from kora.db.admission_waits import open_wait_statement
-from kora.db.attempt_capacity import GraphCapSource, read_graph_cap_source
+from kora.db.admission_waits import (
+    admission_wait_time,
+    open_wait_statement,
+    same_admission_reason,
+)
+from kora.db.attempt_capacity import (
+    GraphCapSource,
+    read_graph_cap_source,
+    single_slot_blocked,
+)
 from kora.db.claim_snapshot_reads import (
     POLICY_ROW_BYTES,
     PRICE_ROW_BYTES,
@@ -42,8 +50,10 @@ from kora.db.run_input_reads import (
 )
 from kora.db.tables import node_instance, wait
 from kora.db.types import DIGEST_LENGTH, IDENTIFIER_LENGTH, NAME_LENGTH, PATH_LENGTH
-from kora.engine.attempt_capacity import PreparedGraphCaps
+from kora.engine.admission_wait_reason import admission_wait_reason
+from kora.engine.attempt_capacity import CapacityLimit, PreparedGraphCaps
 from kora.engine.dependency_rules import UNFINISHED
+from kora.engine.expiry_reads import read_expiry_run_source
 from kora.engine.graph_execution_contract import (
     CheckedExecutionContract,
     ExecutionContractReadLimits,
@@ -57,6 +67,7 @@ from kora.engine.graph_snapshot import (
 )
 from kora.engine.locks import COMPONENT
 from kora.engine.readiness import PreparedReadiness
+from kora.engine.run_promotion_read import PromotionReadLimits
 from kora.engine.start_records import MAX_PARAMS_BYTES
 from kora.ir.personal_dag import MAX_EXPANDED_NODES
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
@@ -311,6 +322,45 @@ async def _wait_owner(
     return identity
 
 
+@dataclass(frozen=True, slots=True)
+class SingleSlotRecheck:
+    limits: PromotionReadLimits
+    runtime: str
+
+    async def blocked(
+        self,
+        connection: AsyncConnection,
+        candidate: AdmissionCandidateBinding,
+        wait_id: str,
+        observed_at: datetime,
+    ) -> bool:
+        parent = candidate.run
+        if not await single_slot_blocked(connection, parent.run_id):
+            return False
+        previous = await admission_wait_time(connection, wait_id, include_signals=False)
+        if previous is None:
+            return False
+        scope = GraphResourceScope(
+            parent.namespace_id, parent.graph_id, parent.version_id
+        )
+        limit = CapacityLimit("global", "max_running_attempts", 1, 1, None)
+        if not await same_admission_reason(
+            connection,
+            wait_id,
+            admission_wait_reason(limit, scope, self.runtime, previous),
+        ):
+            return False
+        saved = await read_expiry_run_source(
+            connection, scope, parent.run_id, self.limits
+        )
+        return (
+            saved is not None
+            and saved.status == "running"
+            and saved.started_at is not None
+            and not saved.due_at(observed_at)
+        )
+
+
 async def _acquire_admission_snapshot(
     database: Database,
     node_id: str,
@@ -321,6 +371,7 @@ async def _acquire_admission_snapshot(
     agent_only: bool,
     body: BodyIteration | None,
     dependencies: AdmissionDependencies | None,
+    single_slot: SingleSlotRecheck | None,
 ) -> AcquiredAdmissionSnapshot:
     if (
         type(node_id) is not str
@@ -358,6 +409,20 @@ async def _acquire_admission_snapshot(
             wait_id = await _wait_owner(
                 connection, candidate, observed_at, periodic_recheck
             )
+            if (
+                single_slot is not None
+                and periodic_recheck
+                and body is None
+                and candidate.status == "waiting"
+                and wait_id is not None
+                and await single_slot.blocked(
+                    connection,
+                    candidate,
+                    wait_id,
+                    observed_at,
+                )
+            ):
+                raise AdmissionCandidateUnavailable()
             if (
                 body is None
                 and dependencies is not None
@@ -437,6 +502,7 @@ async def acquire_admission_snapshot(
     agent_only: bool = False,
     body: BodyIteration | None = None,
     dependencies: AdmissionDependencies | None = None,
+    single_slot: SingleSlotRecheck | None = None,
 ) -> AcquiredAdmissionSnapshot:
     acquired = False
     try:
@@ -450,6 +516,7 @@ async def acquire_admission_snapshot(
             agent_only,
             body,
             dependencies,
+            single_slot,
         )
         acquired = True
         return result

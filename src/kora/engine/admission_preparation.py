@@ -21,6 +21,7 @@ from kora.engine.admission_snapshot import (
     AdmissionSnapshotLimits,
     PreparedGraphCache,
     PreparedGraphCacheEntry,
+    SingleSlotRecheck,
     acquire_admission_snapshot,
 )
 from kora.engine.attempt_capacity import PreparedGraphCaps, prepare_graph_caps
@@ -258,6 +259,7 @@ async def prepare_admission_snapshot(
     body: BodyIteration | None = None,
     dependencies: AdmissionDependencies | None = None,
     graph_cache: PreparedGraphCache | None = None,
+    single_slot: SingleSlotRecheck | None = None,
 ) -> PreparedAdmissionSnapshot:
     acquired: AcquiredAdmissionSnapshot | None = None
     prepared: PreparedAdmissionSnapshot | None = None
@@ -279,6 +281,7 @@ async def prepare_admission_snapshot(
             agent_only=agent_only,
             body=body,
             dependencies=dependencies,
+            single_slot=single_slot,
         )
         prepared = _prepare(
             acquired,

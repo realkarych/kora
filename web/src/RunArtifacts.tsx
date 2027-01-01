@@ -44,7 +44,9 @@ type PanelProps<T> = {
 
 function message({ status, code }: InspectionFailure, applying?: boolean) {
   if (status === 403) return 'Access denied. Check your namespace permissions.'
-  if (status === 409 && applying !== undefined) return 'The run changed or can no longer be cancelled. Preview again.'
+  if (status === 409 && applying !== undefined) {
+    return 'The run changed or can no longer be cancelled. Choose Preview again and review the refreshed counts and IDs before confirming.'
+  }
   if (applying) return 'Cancellation could not be confirmed. Preview again to check the run before making another request.'
   if (status === 503 && code === 'API011' && applying === undefined) return 'The service is temporarily busy. Try again in a moment.'
   if (status === 404) return 'Unavailable. The requested record may be missing or unpublished.'

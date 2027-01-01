@@ -1,11 +1,27 @@
 from datetime import datetime
 
-from sqlalchemy import Executable, Text, column, literal_column, select, text, tuple_
+from sqlalchemy import (
+    Executable,
+    Text,
+    and_,
+    case,
+    cast,
+    column,
+    func,
+    literal,
+    literal_column,
+    select,
+    text,
+    tuple_,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.admission_reason_v1 import MAX_REASON_BYTES
 from kora.db.admission_wait_v1 import DUE_ROWS, OPEN_ROWS
+from kora.db.graph_physical_work import PhysicalWorkRejected
+from kora.db.known_run_queries import RunColumns, run_time
 from kora.db.tables import wait
-from kora.db.types import SQLITE, UtcTimestamp
+from kora.db.types import SQLITE, JsonObject, UtcTimestamp
 
 
 def open_wait_statement(dialect: str, node_id: str) -> Executable:
@@ -78,3 +94,51 @@ def due_admission_statement(
         if after is None
         else statement.where(tuple_(wake, node, identity) > after)
     )
+
+
+async def admission_wait_time(
+    connection: AsyncConnection, wait_id: str, *, include_signals: bool
+) -> datetime | None:
+    sqlite = connection.dialect.name == SQLITE
+    fields = RunColumns(sqlite)
+    query = (
+        select(fields.timestamp("updated_at"))
+        .select_from(wait)
+        .where(wait.c.id == wait_id)
+    )
+    if not include_signals:
+        query = query.where(wait.c.subscription.is_(None), wait.c.observation.is_(None))
+    stamp: object = await connection.scalar(query)
+    if stamp is None:
+        return None
+    encoding = "UTF-8"
+    if sqlite:
+        current: object = await connection.scalar(text("PRAGMA encoding"))
+        if current not in ("UTF-8", "UTF-16le", "UTF-16be"):
+            return None
+        encoding = str(current)
+    try:
+        return run_time(stamp, encoding)
+    except PhysicalWorkRejected:
+        return None
+
+
+async def same_admission_reason(
+    connection: AsyncConnection, wait_id: str, expected: JsonObject
+) -> bool:
+    reason = wait.c.reason
+    if connection.dialect.name == SQLITE:
+        fits = and_(
+            func.typeof(reason) == "text",
+            func.octet_length(reason) <= 2 * MAX_REASON_BYTES,
+        )
+        matches = reason == expected
+    else:
+        fits = and_(
+            func.pg_catalog.pg_column_compression(reason).is_(None),
+            func.pg_catalog.pg_column_size(reason) <= MAX_REASON_BYTES,
+        )
+        stored = cast(reason, Text()).collate("C")
+        matches = stored == cast(literal(expected, type_=reason.type), Text())
+    query = select(case((fits, matches), else_=False)).where(wait.c.id == wait_id)
+    return await connection.scalar(query) is True
