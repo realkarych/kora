@@ -266,8 +266,8 @@ def refusal(
                 message = (
                     "The review request reached a time or size limit. "
                     "For actions that save an entry, check the saved assessment or "
-                    "review before retrying with the same request key; for previews "
-                    "and drafts, retry."
+                    "review before retrying with the same request key. "
+                    "You can retry previews and drafts."
                 )
             else:
                 message = "The run review reached a time or size limit. Retry later."
