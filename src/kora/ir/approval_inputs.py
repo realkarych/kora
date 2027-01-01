@@ -11,10 +11,15 @@ from kora.ir.agent_session_view import (
     AgentSessionViewUnavailable,
     read_agent_session_view,
 )
+from kora.ir.agent_workspace import TRUSTED_COMMAND_REPORT_SCHEMA
 from kora.ir.contracts import BuiltinTypeContract, TypeContract
 from kora.ir.declarations import InputRef, OutputDecl
 from kora.ir.json import JsonObject
-from kora.ir.output_schemas import StructuredAncestry, is_native_output_role
+from kora.ir.output_schemas import (
+    StructuredAncestry,
+    is_command_structured_output_role,
+    is_native_output_role,
+)
 from kora.ir.personal_dag import projected_schema
 from kora.ir.schema_equality import compare_json
 from kora.ir.topology import (
@@ -106,6 +111,12 @@ class DirectInputContexts:
                 if not self.matching(configured, schema):
                     return None
                 schema = configured
+        elif isinstance(node, CommandNode) and node.config.output_file is MISSING:
+            if schema is MISSING or not self.matching(
+                TRUSTED_COMMAND_REPORT_SCHEMA, schema
+            ):
+                return None
+            schema = TRUSTED_COMMAND_REPORT_SCHEMA
         if schema is MISSING:
             schema = self.roots["urn:kora:artifact:StructuredOutput"]
         return InputView(schema, SchemaView.STRUCTURED_OUTPUT)
@@ -122,7 +133,7 @@ class DirectInputContexts:
         if (
             isinstance(node, CommandNode)
             and name != "result"
-            and (node.config.output_file is MISSING or len(node.outputs) != 2)
+            and not is_command_structured_output_role(node, name, output)
         ):
             return None
         if not isinstance(contract, BuiltinTypeContract):

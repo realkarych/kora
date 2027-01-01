@@ -14,7 +14,7 @@ from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import ApiError, KoraClient
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
-from kora.db.tables import attempt, attempt_patch_payload
+from kora.db.tables import attempt, attempt_patch_payload, node_instance
 from kora.engine.report_inputs import SummarySource
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.agent_workspace import (
@@ -28,6 +28,8 @@ from kora.ir.json import JsonObject
 from kora.ir.node import ExecutionFailureReason
 from kora.ir.vcs_ref import checked_projection
 from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.run_cancellation import CancelRunRequest
+from kora.models.run_events import RunEvent
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -844,3 +846,296 @@ def test_trusted_command_budget_above_default_stall_limit_is_not_clamped() -> No
     budget = compute_budget(claim, 120.0, "900000000", renewable=True)
 
     assert budget == 1200.0
+
+
+@pytest.mark.asyncio
+async def test_command_profile_branch_select_whole_report_retry_and_cancel(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    root = storage_dir.resolve()
+    clock = AuthorityClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    _, _ = checkout(root)
+    counter = root / "attempts.count"
+    started_flag = root / "slow.started"
+    stdout_marker = "PRIVATE_COMMAND_STDOUT_LINE_"
+    retry_script = (
+        f"from pathlib import Path; import sys; "
+        f"p = Path({str(counter)!r}); "
+        f"n = int(p.read_text()) if p.exists() else 0; "
+        f"p.write_text(str(n + 1)); "
+        f"sys.exit(1) if n == 0 else print({stdout_marker!r} * 220)"
+    )
+    ok_script = f"print({stdout_marker!r} * 220)"
+    slow_script = (
+        f"from pathlib import Path; import signal; "
+        f"Path({str(started_flag)!r}).write_text('ready'); "
+        f"signal.pause()"
+    )
+    repositories = PersonalRepositories.configured(
+        json.dumps(
+            {
+                "site": {
+                    "path": str(root / "demo"),
+                    "refs": ["HEAD"],
+                    "commands": {
+                        "suite": {
+                            "argv": [sys.executable, "-c", retry_script],
+                            "max_timeout_seconds": 90,
+                        },
+                        "whole": {
+                            "argv": [sys.executable, "-c", ok_script],
+                            "max_timeout_seconds": 90,
+                        },
+                        "slow": {
+                            "argv": [sys.executable, "-c", slow_script],
+                            "max_timeout_seconds": 90,
+                        },
+                        "tests": {
+                            "argv": [sys.executable, "-c", "print('kept')"],
+                            "max_timeout_seconds": 90,
+                        },
+                        "fallback": {
+                            "argv": [sys.executable, "-c", "print('rejected')"],
+                            "max_timeout_seconds": 90,
+                        },
+                    },
+                }
+            }
+        ),
+        "/usr/bin:/bin",
+        root,
+    )
+    select_graph = storage_dir / "select_branch.py"
+    select_graph.write_text(
+        """from pydantic import BaseModel
+
+from kora.graph import Input, Runtime, branch, graph, node, select
+from kora.harness import Codex
+from kora.policy import Retry, RetryOn
+
+
+class Verdict(BaseModel):
+    kept: bool
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def release_select() -> None:
+    check = node.command(
+        "check",
+        repo="site",
+        rev="HEAD",
+        profile="suite",
+        retry=Retry(max_attempts=2, retry_on=[RetryOn.COMMAND_FAILED]),
+    )
+    keep = node.agent(
+        "keep",
+        harness=Codex(),
+        prompt="Confirm status.",
+        inputs=[Input("ok", select(check.report, "passed"))],
+        output_schema=Verdict,
+    )
+    reject = node.command("reject", repo="site", rev="HEAD", profile="fallback")
+    branch(
+        "dispatch",
+        inputs=[
+            Input("ok", select(check.report, "passed")),
+            Input("code", select(check.report, "exit_code")),
+        ],
+        when="inputs.ok && inputs.code == 0",
+        then=keep,
+        otherwise=reject,
+    )
+"""
+    )
+    whole_graph = storage_dir / "whole_branch.py"
+    whole_graph.write_text(
+        """from kora.graph import Input, Runtime, branch, graph, node
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def release_whole() -> None:
+    check = node.command("check", repo="site", rev="HEAD", profile="whole")
+    keep = node.command("keep", repo="site", rev="HEAD", profile="tests")
+    reject = node.command("reject", repo="site", rev="HEAD", profile="fallback")
+    branch(
+        "dispatch",
+        inputs=[Input("check", check.report)],
+        when="inputs.check.passed && inputs.check.exit_code == 0",
+        then=keep,
+        otherwise=reject,
+    )
+"""
+    )
+    cancel_graph = storage_dir / "cancel_branch.py"
+    cancel_graph.write_text(
+        """from kora.graph import Input, Runtime, branch, graph, node, select
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def release_cancel() -> None:
+    check = node.command("check", repo="site", rev="HEAD", profile="slow")
+    keep = node.command("keep", repo="site", rev="HEAD", profile="tests")
+    reject = node.command("reject", repo="site", rev="HEAD", profile="fallback")
+    branch(
+        "dispatch",
+        inputs=[Input("ok", select(check.report, "passed"))],
+        when="inputs.ok",
+        then=keep,
+        otherwise=reject,
+    )
+"""
+    )
+    compiled_select = compile_graph(select_graph)
+    compiled_whole = compile_graph(whole_graph)
+    compiled_cancel = compile_graph(cancel_graph)
+    assert isinstance(compiled_select, CompiledGraph), compiled_select
+    assert isinstance(compiled_whole, CompiledGraph), compiled_whole
+    assert isinstance(compiled_cancel, CompiledGraph), compiled_cancel
+
+    turns: list[str] = []
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ['{"kept":true}'],
+        turns,
+        delivered,
+        projects=repositories,
+    )
+    app = service.application(preparer)
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", issued.cli_credential, asgi_app=app) as cli,
+        ):
+            await service.recover()
+
+            async def deploy_and_trigger(
+                name: str, compiled: CompiledGraph, key: str
+            ) -> AcceptedRun:
+                version = (
+                    await cli.deploy(
+                        "default",
+                        DeployRequest(
+                            graph=name,
+                            ir=OpaqueObject(compiled.document),
+                            resources=(),
+                        ),
+                    )
+                ).response
+                accepted = (
+                    await cli.trigger(
+                        "default",
+                        name,
+                        TriggerRequest(
+                            params=OpaqueObject({}),
+                            graph_version=version.graph_version_id,
+                        ),
+                        key,
+                    )
+                ).response
+                assert isinstance(accepted, AcceptedRun)
+                return accepted
+
+            async def wait_for_event(run_id: str, kind: str) -> tuple[RunEvent, ...]:
+                while True:
+                    items = (
+                        await cli.list_run_events("default", run_id)
+                    ).response.items
+                    if any(item.kind == kind for item in items):
+                        return items
+                    await asyncio.sleep(0.05)
+
+            async with running_worker(service), asyncio.timeout(90):
+                run_select = await deploy_and_trigger(
+                    "release_select", compiled_select, "select-run"
+                )
+                for _ in range(3):
+                    await delivered.get()
+                select_events = await wait_for_event(run_select.run_id, "run.succeeded")
+                select_result = (
+                    await cli.get_run_result("default", run_select.run_id)
+                ).response
+
+                run_whole = await deploy_and_trigger(
+                    "release_whole", compiled_whole, "whole-run"
+                )
+                for _ in range(2):
+                    await delivered.get()
+                whole_events = await wait_for_event(run_whole.run_id, "run.succeeded")
+                whole_result = (
+                    await cli.get_run_result("default", run_whole.run_id)
+                ).response
+
+                run_cancel = await deploy_and_trigger(
+                    "release_cancel", compiled_cancel, "cancel-run"
+                )
+                while not started_flag.exists():
+                    await asyncio.sleep(0.05)
+                preview = (
+                    await cli.preview_run_cancellation("default", run_cancel.run_id)
+                ).response
+                await cli.cancel_run(
+                    "default",
+                    run_cancel.run_id,
+                    CancelRunRequest(revision=preview.revision),
+                )
+                await delivered.get()
+                cancel_events = await wait_for_event(run_cancel.run_id, "run.cancelled")
+            async with database.read_transaction() as reader:
+                cancelled_attempts = list(
+                    (
+                        await reader.scalars(
+                            select(node_instance.c.node_path)
+                            .join(
+                                attempt,
+                                attempt.c.node_instance_id == node_instance.c.id,
+                            )
+                            .where(
+                                node_instance.c.run_id
+                                == run_cancel.run_id.removeprefix("run_")
+                            )
+                        )
+                    ).all()
+                )
+    finally:
+        await database.close_sqlite_serving()
+
+    assert counter.read_text() == "2"
+    assert select_result.output == {"kept": True}
+    assert any(
+        item.kind == "branch.selected" and item.selected_targets == ("keep",)
+        for item in select_events
+    )
+    assert any(
+        item.kind == "node.skipped" and item.node_path == "reject"
+        for item in select_events
+    )
+    assert len(turns) == 1
+    assert stdout_marker not in turns[0]
+    assert whole_result.output["passed"] is True
+    assert any(
+        item.kind == "branch.selected" and item.selected_targets == ("keep",)
+        for item in whole_events
+    )
+    assert any(
+        item.kind == "node.skipped" and item.node_path == "reject"
+        for item in whole_events
+    )
+    assert not any(item.kind == "branch.selected" for item in cancel_events)
+    assert not any(
+        item.node_path in ("keep", "reject")
+        and (
+            item.kind in ("node.queued", "node.running")
+            or item.kind.startswith("attempt.")
+        )
+        for item in cancel_events
+    )
+    assert cancelled_attempts == ["check"]

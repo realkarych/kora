@@ -9,9 +9,9 @@ from pydantic import MISSING
 from kora.ir.agent_chain import literal_agent_config, literal_parameter
 from kora.ir.agent_workspace import (
     PERSONAL_HARNESSES,
-    command_argv,
-    project_name,
+    is_pinned_command_workspace,
     trusted_command,
+    trusted_command_issue,
 )
 from kora.ir.config import Retry
 from kora.ir.declarations import InputRef
@@ -693,26 +693,14 @@ def _validate_node(
             raise InvalidTransform(
                 "Declare one structured output with an object schema within 64 KiB."
             )
-        raw = node.config.model_dump(mode="json", by_alias=True)
-        if trusted_command(raw):
-            if raw.keys() - {"cmd", "workspace", "timeout_seconds", "output_file"} or (
-                node.config.output_file is not MISSING
-                and not project_name(node.config.output_file)
-            ):
-                raise InvalidTransform(
-                    "Use a registered workspace and a simple output filename."
-                )
-            if node.config.cmd[0] == "kora-profile":
-                if len(node.config.cmd) != 2 or not project_name(node.config.cmd[1]):
-                    raise InvalidTransform("Use one named command profile.")
-            else:
-                try:
-                    command_argv(raw["cmd"])
-                except ValueError:
-                    raise InvalidTransform(
-                        "Use static arguments and a direct executable."
-                    ) from None
+        if node.config.timeout_seconds is not MISSING and is_pinned_command_workspace(
+            node.config.workspace
+        ):
+            issue = trusted_command_issue(node.config)
+            if issue is not None:
+                raise InvalidTransform(issue)
             return None
+        raw = node.config.model_dump(mode="json", by_alias=True)
         try:
             op, ports, spec = builtin_operation(raw)
             if op in EXTENSIONS and (
