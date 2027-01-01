@@ -881,9 +881,9 @@ class KoraClient:
     `http://127.0.0.1` and omit `ca_bundle`.
 
     `request_timeout` is a positive finite deadline in seconds per request.
-    The default is 15 seconds, or 40 for loopback 127.0.0.1 assessments
-    (HTTP or HTTPS) that allow judging. Those assessments also cap explicit
-    timeouts at 40. Remote HTTPS origins keep 15 seconds.
+    Requests default to 15 seconds. Assessments that allow judging on
+    127.0.0.1 (HTTP or HTTPS) default to 40 seconds. An explicit timeout
+    overrides the default for every request.
     `max_connections` caps concurrent connections and must be positive. Pass
     `diagnostics` to record request outcomes.
 
