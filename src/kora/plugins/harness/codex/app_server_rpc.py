@@ -285,6 +285,11 @@ class AppServerRpc:
         self._used_request_ids: set[int] = set()
         self._busy = False
         self._unusable = False
+        self._turn_start_pending = False
+
+    @property
+    def turn_start_pending(self) -> bool:
+        return self._turn_start_pending
 
     def check_deadline(self, deadline: float) -> None:
         if self._clock() >= deadline:
@@ -423,6 +428,7 @@ class AppServerRpc:
                 await pending
                 self.check_deadline(deadline)
         if message.get("method") == "turn/start":
+            self._turn_start_pending = True
             begin_codex()
         try:
             self._writer.write(frame)
@@ -489,6 +495,8 @@ class AppServerRpc:
                 self._dispatch(message, observe)
             if message.request_id != request_id:
                 raise RpcError(RpcFailure.UNEXPECTED_REPLY)
+        if method == "turn/start":
+            self._turn_start_pending = False
         if message.refused:
             raise RpcError(RpcFailure.REMOTE_ERROR)
         return message.result

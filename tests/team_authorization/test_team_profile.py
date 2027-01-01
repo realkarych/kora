@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc
+from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES, ChatGPTRefused
 from kora.plugins.harness.codex.launch_configuration import (
     CODEX_VERSION,
@@ -29,9 +30,10 @@ from tests.plugins.harness.codex.test_app_server_output import (
     terminal_params,
 )
 from tests.plugins.harness.codex.test_app_server_turn import STARTED, TURN, frame
+from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
 from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
 from tests.plugins.harness.codex.test_chatgpt import HOME, WORK, reply, request
-from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
+from tests.plugins.harness.codex.test_selected_startup import THREAD_ID, remaining_bytes
 from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
 
 __all__ = ["storage_dir"]
@@ -293,9 +295,21 @@ async def prepare(connection: Wire, fault: str) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fault",
-    ["personal", "url", "key", "file", "tool", "network", "mcp", "reroute", "ok"],
+    [
+        "personal",
+        "url",
+        "key",
+        "file",
+        "tool",
+        "network",
+        "mcp",
+        "reroute",
+        "stop",
+        "ok",
+    ],
 )
 async def test_only_a_verified_team_thread_receives_input(fault: str) -> None:
+    stop = asyncio.Event()
     authorized = asyncio.Event()
 
     async def authorize() -> None:
@@ -311,7 +325,7 @@ async def test_only_a_verified_team_thread_receives_input(fault: str) -> None:
                 prompt="Classify",
                 schema={"type": "object"},
                 deadline=future_deadline(),
-                stop=asyncio.Event(),
+                stop=stop,
                 clock=SystemClock(),
                 confirm=lambda: True,
                 authorize=authorize,
@@ -319,13 +333,23 @@ async def test_only_a_verified_team_thread_receives_input(fault: str) -> None:
         )
         await prepare(connection, fault)
 
-        if fault not in ("ok", "reroute"):
+        if fault not in ("ok", "reroute", "stop"):
             with pytest.raises((TeamTurnRefused, ChatGPTRefused)):
                 await task
 
             assert not authorized.is_set()
             return
         await request(connection, "turn/start")
+        if fault == "stop":
+            stop.set()
+            with pytest.raises(TurnError) as stopped:
+                await task
+
+            assert authorized.is_set()
+            assert stopped.value.reason is TurnFailure.STOP_BEFORE_START
+            assert await remaining_bytes(connection) == b""
+            assert not owned_tasks()
+            return
         await connection.send(reply(6, STARTED))
         if fault == "reroute":
             await connection.send(frame({"method": "model/rerouted", "params": {}}))

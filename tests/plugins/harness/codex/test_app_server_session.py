@@ -24,7 +24,11 @@ from kora.plugins.harness.codex.app_server_session import (
     TurnObservations,
 )
 from kora.plugins.harness.codex.app_server_tools import ToolObservation
-from kora.plugins.harness.codex.app_server_turn import TerminalStatus
+from kora.plugins.harness.codex.app_server_turn import (
+    TerminalStatus,
+    TurnError,
+    TurnFailure,
+)
 from kora.plugins.harness.codex.app_server_usage import UsageError, UsageFailure
 from kora.plugins.harness.codex.terminal_result import project_terminal_result
 from tests.plugins.harness.codex.test_app_server_errors import (
@@ -610,6 +614,48 @@ async def test_failure_preserves_confirmed_partial_state_and_settles_tasks(
         assert owned_tasks() == set()
         if stop is not None:
             assert not stop.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acknowledged", [False, True])
+async def test_stop_during_provisional_usage_requires_a_matching_start_reply(
+    acknowledged: bool,
+) -> None:
+    async with wire() as connection:
+        session = AppServerTurnSession(THREAD, max_messages=1, max_tools=1)
+        stop = asyncio.Event()
+        operation = connection.start(
+            session.run(
+                connection.rpc,
+                prompt=PROMPT,
+                deadline=future_deadline(),
+                stop=stop,
+                observe=lambda _notice: stop.set(),
+            )
+        )
+        await start_request(connection)
+
+        reply = started() if acknowledged else b'{"id":'
+        connection.reader.feed_data(usage_frame() + reply)
+        if acknowledged:
+            await interrupt_request(connection)
+            await connection.send(
+                frame({"id": 2, "result": {}}), completed(status="interrupted")
+            )
+            result = await operation
+
+            assert result.status == "interrupted"
+            assert session.snapshot().usage == usage_snapshot(FIRST)
+        else:
+            with pytest.raises(TurnError) as stopped:
+                await operation
+            with pytest.raises(RpcError) as unusable:
+                await connection.rpc.receive(deadline=future_deadline())
+
+            assert stopped.value.reason is TurnFailure.STOP_BEFORE_START
+            assert unusable.value.reason is RpcFailure.UNUSABLE
+            assert session.snapshot() == TurnObservations()
+        assert not owned_tasks()
 
 
 @pytest.mark.parametrize("terminal_first", [False, True])

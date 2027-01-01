@@ -1,10 +1,10 @@
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeVar, cast
 
 from kora.plugins.harness.codex.app_server_messages import (
     CompletedMessage,
@@ -21,6 +21,7 @@ from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure, ChatGPTRef
 from kora.plugins.harness.media_staging import MEDIA_TYPES
 from kora.plugins.harness.trace_capture import bind_codex
 
+_T = TypeVar("_T")
 TerminalStatus = Literal["completed", "failed", "interrupted"]
 TERMINAL_METHOD = "turn/completed"
 MAX_FINAL_MESSAGE_BYTES = 1_048_576
@@ -43,6 +44,25 @@ class TurnError(Exception):
     def __init__(self, reason: TurnFailure) -> None:
         self.reason = reason
         super().__init__(reason.value)
+
+
+async def wait_for_startup(
+    operation: Coroutine[object, object, _T],
+    stop: asyncio.Event,
+    *,
+    prefer_reply: bool = False,
+) -> _T:
+    reading = asyncio.create_task(operation, name="codex-rpc-read")
+    stopping = asyncio.create_task(stop.wait(), name="codex-rpc-stop")
+    try:
+        await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        if not reading.done() or (stop.is_set() and not prefer_reply):
+            raise TurnError(TurnFailure.STOP_BEFORE_START)
+        return reading.result()
+    finally:
+        reading.cancel()
+        stopping.cancel()
+        await asyncio.gather(reading, stopping, return_exceptions=True)
 
 
 @dataclass(frozen=True, repr=False)
@@ -203,7 +223,7 @@ async def observe_app_server_turn(
         completion = terminal
         return None
 
-    reply = await rpc.call(
+    start = rpc.call(
         "turn/start",
         params,
         deadline=deadline,
@@ -212,6 +232,10 @@ async def observe_app_server_turn(
         before_write=before_start_write,
         check_buffered=validate_turn is not None,
     )
+    if stop is None or (before_start_write is None and stop.is_set()):
+        reply = await start
+    else:
+        reply = await wait_for_startup(start, stop, prefer_reply=True)
     turn_id = started_turn_id(reply)
     if validate_turn is not None:
         validate_turn(reply)

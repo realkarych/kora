@@ -82,7 +82,7 @@ send("config")
 assert request("plugin/installed") == {"cwds":[]}
 send("plugins")
 """
-SERVER = (
+WORKSPACE_STARTUP = (
     SERVER_STARTUP
     + """
 start = request("thread/start")
@@ -108,6 +108,11 @@ for path in responses["images"]:
     with open(path, "rb") as stream:
         assert stream.read(2) == bytes.fromhex("ffd8")
 assert params["outputSchema"] == responses["schema"]
+"""
+)
+SERVER = (
+    WORKSPACE_STARTUP
+    + """
 send("turn")
 if responses["barrier"]:
     import time

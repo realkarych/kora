@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sys
 from hashlib import sha256
 from pathlib import Path
@@ -14,6 +15,7 @@ from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import (
+    attempt_dispatcher,
     fan_out_item,
     graph_state_entry,
     personal_notification_delivery,
@@ -21,6 +23,7 @@ from kora.db.tables import (
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.run_cancellation import CancelRunRequest
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -42,6 +45,7 @@ from tests.plugins.harness.codex.test_native_video import (
     INSPECTION_FAILURES,
     INSPECTION_SNAPSHOTS,
     ISOLATED_FAILURES,
+    NATIVE_TURN_START,
     isolation_refusal_script,
 )
 from tests.plugins.harness.codex.test_selected_startup import PRIVATE_CANARY
@@ -625,6 +629,123 @@ async def test_native_isolation_refusal_never_repeats_inspection(
         "config_error"
     ]
     assert not staged[0].exists()
+    assert source.read_bytes() == VIDEO
+
+
+@pytest.mark.asyncio
+async def test_cancel_unacknowledged_native_turn_releases_the_only_slot(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    media = storage_dir.resolve() / "media"
+    media.mkdir()
+    source = media / "clip.mp4"
+    source.write_bytes(VIDEO)
+    marker = storage_dir / "waiting"
+    script = (
+        NATIVE_TURN_START
+        + f"""
+import signal
+if not os.path.exists({str(marker)!r}):
+    with open({str(marker)!r}, "x") as waiting:
+        waiting.write(str(os.getpid()))
+    signal.pause()
+turn, usage = responses["turn"].splitlines()
+respond(14, json.loads(turn)["result"])
+print(usage, flush=True)
+send("answer")
+"""
+    )
+    code = video_source(
+        "codex",
+        'media=["clip.mp4"], media_mode=MediaMode.NATIVE, '
+        'media_provider="video-understanding", mcp=True',
+    )
+    request = submission(storage_dir / "graph.py", code, "repair")
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    staged: list[Path] = []
+
+    def record(workspace: AgentWorkspace) -> None:
+        assert workspace.video
+        assert workspace.video.source
+        staged.append(workspace.video.source.parent)
+
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ["{}", '{"tested":true}'],
+        [],
+        delivered,
+        edit=record,
+        codex_script=script,
+        environment={"HOME": str(storage_dir), "KORA_MEDIA_ROOT": str(media)},
+    )
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            running_worker(service),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as client,
+        ):
+            await client.deploy("default", request)
+            first = (
+                await client.trigger(
+                    "default",
+                    "repair",
+                    TriggerRequest(params=OpaqueObject({})),
+                    "first",
+                )
+            ).response
+            assert isinstance(first, AcceptedRun)
+            async with asyncio.timeout(30):
+                while not marker.exists() or not marker.stat().st_size:
+                    await asyncio.sleep(0.01)
+            pid = int(marker.read_text())
+            os.kill(pid, 0)
+            preview = await client.preview_run_cancellation("default", first.run_id)
+
+            async with asyncio.timeout(10):
+                receipt = await client.cancel_run(
+                    "default",
+                    first.run_id,
+                    CancelRunRequest(revision=preview.response.revision),
+                )
+                cancelled = await delivered.get()
+                after = await client.preview_run_cancellation("default", first.run_id)
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+            async with database.read_transaction() as reader:
+                closed = (
+                    await reader.execute(
+                        select(
+                            attempt_dispatcher.c.closed_at,
+                            attempt_dispatcher.c.evidence,
+                        ).where(attempt_dispatcher.c.attempt_id == cancelled.attempt_id)
+                    )
+                ).one()
+            async with asyncio.timeout(30):
+                second = await start_run(client, "repair", "second", {})
+                finished = await delivered.get()
+    finally:
+        await database.close_sqlite_serving()
+
+    assert receipt.response.status == "cancellation_requested"
+    assert after.response.run_status == "cancelled"
+    assert after.response.outstanding_attempts == 0
+    assert closed.closed_at is not None
+    assert closed.evidence is not None
+    assert first.run_id == "run_" + cancelled.run_id
+    assert second == "run_" + finished.run_id
+    assert len(staged) == 2
+    assert all(not path.exists() for path in staged)
     assert source.read_bytes() == VIDEO
 
 

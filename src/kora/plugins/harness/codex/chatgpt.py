@@ -1,11 +1,11 @@
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable, Collection, Coroutine
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, replace
 from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import cast
 
 from kora.ir.structured_json import valid_unicode
 from kora.plugins.harness.codex import native_video
@@ -32,6 +32,7 @@ from kora.plugins.harness.codex.app_server_turn import (
     TurnFailure,
     media_prompt,
     reject_premature_completion,
+    wait_for_startup,
 )
 from kora.plugins.harness.codex.app_server_usage import (
     TokenCounts,
@@ -102,7 +103,6 @@ _NATIVE_ITEMS = (
 
 _APPS_SERVER = "codex_apps"
 _IDLE = {"type": "idle"}
-_T = TypeVar("_T")
 
 
 class NativeItemRefused(ChatGPTRefused):
@@ -167,19 +167,7 @@ class StartupCall:
                     deadline=self.deadline, observe=self.observe_startup
                 )
 
-        await self.while_running(receive())
-
-    async def while_running(self, operation: Coroutine[object, object, _T]) -> _T:
-        reading = asyncio.create_task(operation, name="codex-rpc-read")
-        stopping = asyncio.create_task(self.stop.wait(), name="codex-rpc-stop")
-        try:
-            await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
-            self.running()
-            return reading.result()
-        finally:
-            reading.cancel()
-            stopping.cancel()
-            await asyncio.gather(reading, stopping, return_exceptions=True)
+        await wait_for_startup(receive(), self.stop)
 
 
 @dataclass(frozen=True, repr=False)
@@ -956,8 +944,9 @@ async def start_isolated_thread(
         or started.get("activePermissionProfile", False) is not None
     ):
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
-    listing = await call.while_running(
-        call("mcpServerStatus/list", {"threadId": thread_id, "limit": SERVER_LIMIT})
+    listing = await wait_for_startup(
+        call("mcpServerStatus/list", {"threadId": thread_id, "limit": SERVER_LIMIT}),
+        call.stop,
     )
     if listing != {"data": [], "nextCursor": None}:
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
@@ -1203,7 +1192,7 @@ async def run_chatgpt_turn(
     del account
     startup = start_chatgpt_thread(call, workspace, scratch, profile, home=home)
     if video is not None and video.mode == "native":
-        thread = await call.while_running(startup)
+        thread = await wait_for_startup(startup, stop)
         prompt += "\n\n" + video.description
     else:
         thread = await startup

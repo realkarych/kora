@@ -430,6 +430,7 @@ async def run_gated_chatgpt_turn(
     loop = asyncio.get_running_loop()
     clock = SystemClock()
     registered = None
+    rpc = None
     cancelled = False
     provider_refused = False
     try:
@@ -500,18 +501,16 @@ async def run_gated_chatgpt_turn(
         raise
     finally:
         video = workspace.video
-        interrupted_inspection = (
-            video is not None
-            and video.mode == "native"
-            and not video.delivered
-            and (stop.is_set() or cancelled)
+        interrupted_start = (stop.is_set() or cancelled) and (
+            (rpc is not None and rpc.turn_start_pending)
+            or (video is not None and video.mode == "native" and not video.delivered)
         )
         await joined(
             finish_gate(
                 gate,
                 clock,
                 registered,
-                interrupted=interrupted_inspection
+                interrupted=interrupted_start
                 or (profile is not None and stop.is_set()),
                 provider_refused=provider_refused,
             )

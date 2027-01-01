@@ -95,6 +95,7 @@ from tests.plugins.harness.codex.test_isolated_thread import (
 from tests.plugins.harness.codex.test_personal import (
     SERVER,
     SERVER_STARTUP,
+    WORKSPACE_STARTUP,
     local_closure,
     server,
 )
@@ -273,6 +274,25 @@ for index in (8, 9):
     respond(index, dict(data=[{inventory()!r}], nextCursor=None))
 get = request("mcpServer/tool/call")
 assert get["tool"] == {METADATA!r}
+"""
+)
+
+
+NATIVE_TURN_START = (
+    INSPECTION_STARTUP
+    + f"""
+respond(10, {metadata()!r})
+assert request("mcpServer/tool/call")["tool"] == {VIEW!r}
+respond(11, {result(LABEL, IMAGE)!r})
+assert request("thread/start")["isolatedDynamicTools"] is True
+response = {isolated_response()!r}
+response["cwd"] = response["thread"]["cwd"] = os.getcwd()
+respond(12, response)
+request("mcpServerStatus/list")
+respond(13, {EMPTY!r})
+params = request("turn/start")
+assert params["threadId"] == {THREAD_ID!r}
+assert params["input"][1]["type"] == "localImage"
 """
 )
 
@@ -1233,31 +1253,41 @@ async def test_upload_transport_refused_before_sending_path(
     assert source.exists()
 
 
-@pytest.mark.parametrize("tool", [METADATA, VIEW])
+@pytest.mark.parametrize("stage", [METADATA, VIEW, "native", "frames", "workspace"])
 @pytest.mark.parametrize("action", ["stop", "cancel"])
 @pytest.mark.asyncio
-async def test_stalled_inspection_is_cancelled_and_reaped(
-    tmp_path: Path, tool: str, action: str
+async def test_stalled_inspection_or_turn_start_is_cancelled_and_reaped(
+    tmp_path: Path, stage: str, action: str
 ) -> None:
     root = tmp_path.resolve()
     home, workspace = root / "home", root / "workspace"
-    source = root / "0.webm"
-    source.write_bytes(b"private-video")
-    video = VideoInput("native", "video-understanding", source)
     marker = root / "waiting"
-    script = (
-        INSPECTION_STARTUP
-        + f"""
+    source = root / "0.webm"
+    images: tuple[Path, ...] = ()
+    native = stage in (METADATA, VIEW, "native")
+    if native:
+        source.write_bytes(b"private-video")
+        video = VideoInput("native", "video-understanding", source)
+        script = NATIVE_TURN_START if stage == "native" else INSPECTION_STARTUP
+        if stage == VIEW:
+            script += f"""
+respond(10, {metadata()!r})
+assert request("mcpServer/tool/call")["tool"] == {VIEW!r}
+"""
+    else:
+        script = WORKSPACE_STARTUP
+        video = VideoInput("frames") if stage == "frames" else None
+        if video:
+            images = video.prepare((Frame(0, JPEG_FRAME),), root)
+    script += f"""
 import signal
-if sys.argv[-1] == {VIEW!r}:
-    respond(10, {metadata()!r})
-    assert request("mcpServer/tool/call")["tool"] == {VIEW!r}
 with open({str(marker)!r}, "x"):
     pass
 signal.pause()
 """
+    gate = server(
+        root, home, workspace, stage, prompt=PROMPT, images=images, script=script
     )
-    gate = server(root, home, workspace, tool, script=script)
     stop = asyncio.Event()
     closure = local_closure(root)
     task = asyncio.create_task(
@@ -1265,7 +1295,7 @@ signal.pause()
             gate,
             home=home,
             workspace=AgentWorkspace(
-                workspace, (), (), "/usr/bin:/bin", True, video=video
+                workspace, images, (), "/usr/bin:/bin", native, video=video
             ),
             scratch=root / "scratch",
             prompt=PROMPT,
@@ -1282,8 +1312,11 @@ signal.pause()
             while not marker.exists():
                 if task.done():
                     await task
-                    pytest.fail("Inspection finished without waiting")
+                    pytest.fail("Peer finished without waiting")
                 await asyncio.sleep(0.01)
+            assert closure.evidence is None
+
+        async with asyncio.timeout(4):
             if action == "stop":
                 stop.set()
                 with pytest.raises(PersonalTurnError, match="turn_stop_before_start"):
@@ -1301,8 +1334,10 @@ signal.pause()
     assert closure.evidence is not None
     assert isinstance(closure.evidence.runtime, TerminationReceipt)
     assert not owned_tasks()
-    assert not video.delivered
-    assert source.exists()
+    if video is not None:
+        assert not video.delivered
+        assert bool(video.hashes) == (stage in ("native", "frames"))
+    assert source.exists() == (stage in (METADATA, VIEW))
 
 
 @pytest.mark.parametrize("damage", ["substitute", "missing"])
