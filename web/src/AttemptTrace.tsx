@@ -139,32 +139,42 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
     show(current)
     setBusy(view)
     fail(undefined)
+    const traceElement = (element: Element | null) =>
+      element !== null && (element === toggle.current || !!content.current?.contains(element))
     const onAccessLost = (status: 401 | 403) => {
-      const focused = active === document.activeElement
+      const currentFocus = document.activeElement
+      const restore = active === currentFocus || traceElement(currentFocus)
       flushSync(() => {
         if (status === 401 || scope.marker !== csrfToken()) scope.expire()
         else denied()
       })
-      if (focused) restoreFocus(document.getElementById('trace-denied'))
+      if (restore && !currentFocus?.isConnected) restoreFocus(document.getElementById('trace-denied'))
     }
     const onNotFound = () => {
-      const focused = active === document.activeElement
+      const currentFocus = document.activeElement
+      const focused = active === currentFocus
+      const wasInContent = currentFocus !== null && !!content.current?.contains(currentFocus)
       flushSync(() => { show(undefined) })
-      if (focused) restoreFocus(toggle.current)
+      if (focused || (wasInContent && !currentFocus.isConnected)) restoreFocus(toggle.current)
     }
     const result = await read({ ...scope, onAccessLost, onNotFound }, attempt, request.signal, view, current, candidate)
     if (request.signal.aborted) return
     pending.current = null
     if (scope.marker !== csrfToken()) { scope.expire(); return }
     const next = result.kind === 'ready' ? result.value : undefined
-    const focused = active === document.activeElement
+    const currentFocus = document.activeElement
+    const focused = active === currentFocus
+    const wasInContent = currentFocus !== null && !!content.current?.contains(currentFocus)
     flushSync(() => {
       setBusy(undefined)
       show(next)
       if (result.kind === 'failed') fail(result)
     })
-    if (!focused) return
-    if (refreshed) {
+    const dropped = wasInContent && !currentFocus.isConnected
+    if (!focused && !dropped) return
+    if (dropped && !focused) {
+      restoreFocus(next ? stepHeader.current : toggle.current)
+    } else if (refreshed) {
       restoreFocus(next ? (activeOutline(next.outline) ? refreshButton.current : stepHeader.current) : toggle.current)
     } else if (view === 'prompt' && next?.prompt) {
       if (!prompt || !next.prompt.next_cursor) restoreFocus(promptRegion.current)

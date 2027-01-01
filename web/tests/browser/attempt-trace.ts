@@ -486,6 +486,9 @@ async function checkLiveAttemptTraceRefresh() {
     const turnsPage = { ...header, status: 'succeeded', view: 'turns', availability: 'present', truncated: false,
       next_cursor: null, turns: [{ seq: 0, role: 'assistant', kind: 'message', call_id: null, tool_name: null,
         is_error: false, text: 'Completed reply.', truncated: false, masked: false, timestamp: at }] }
+    const promptPage = { ...header, ...info, status: 'running', view: 'prompt', render_profile: 'literal',
+      prompt_chunk: 'Prompt snapshot.', truncated: false, next_cursor: null, offset_bytes: 0, total_bytes: 16,
+      resolved_inputs: null, resolved_inputs_truncated: false }
     const endpoint = path + '/attempts/' + attempt + '/trace'
     const summary = endpoint + '?view=outline'
     const calls: string[] = []
@@ -494,13 +497,28 @@ async function checkLiveAttemptTraceRefresh() {
     const trace = panel.locator('.attempt-trace')
     const stepHeader = trace.locator('.trace-step')
     const refresh = trace.getByRole('button', { name: 'Refresh trace', exact: true })
+    const digests = trace.locator('details summary', { hasText: 'Request digests' })
+    const promptRegion = trace.getByRole('region', { name: 'Rendered Kora prompt' })
+    const costButton = panel.getByRole('button', { name: 'Show attempt cost', exact: true })
     const press = (name: string) => page.getByRole('button', { name, exact: true }).press('Enter')
+    const holdRefresh = async (fulfill: Parameters<Parameters<Page['route']>[1]>[0]['fulfill'] extends (opts: infer O) => unknown ? O : never) => {
+      const gate = new AbortController()
+      await page.route(summary, async route => {
+        await once(gate.signal, 'abort')
+        await route.fulfill(fulfill)
+      }, { times: 1 })
+      const pending = page.waitForRequest(summary)
+      await refresh.focus()
+      await refresh.press('Enter')
+      await pending
+      return gate
+    }
 
     await page.route(path + '/events?**', route => route.fulfill({ json: { ...eventGraph, items, observed_at: at, next_cursor: null } }))
     await page.route(endpoint + '?**', async (route, request) => {
       const query = new URL(request.url()).search
       calls.push(query)
-      await route.fulfill({ json: query === '?view=outline' ? currentOutline : turnsPage })
+      await route.fulfill({ json: query === '?view=outline' ? currentOutline : query === '?view=prompt' ? promptPage : turnsPage })
     })
     await page.setViewportSize({ width: 320, height: 568 })
     await Promise.all([
@@ -593,13 +611,15 @@ async function checkLiveAttemptTraceRefresh() {
 
     await press('Show attempt trace')
     await refresh.waitFor()
-    await page.route(summary, route => route.fulfill({ status: 503, json: { error: {
+    const unavailable = { status: 503, json: { error: {
       code: 'API011', details: {}, location: null, request_id: 'req_test',
       message: 'Required service is unavailable.', retryable: true,
-    } } }), { times: 1 })
+    } } }
+    const failDigests = await holdRefresh(unavailable)
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(digests)
 
-    await refresh.focus()
-    await refresh.press('Enter')
+    failDigests.abort()
     await trace.getByText(/The trace service is unavailable/u).waitFor()
 
     assert.equal(await stepHeader.count(), 0)
@@ -609,11 +629,55 @@ async function checkLiveAttemptTraceRefresh() {
 
     await press('Show attempt trace')
     await refresh.waitFor()
-    await holdDeniedTraceBody(page, summary)
-    await page.route(summary, route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' }), { times: 1 })
+    const keepDigests = await holdRefresh({ json: succeededOutline })
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(digests)
 
-    await refresh.focus()
-    await refresh.press('Enter')
+    keepDigests.abort()
+    await trace.getByRole('button', { name: 'Show turns' }).waitFor()
+
+    await checkKeyboardFocus(digests)
+    await press('Hide attempt trace')
+
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    await press('Show prompt & inputs')
+    await promptRegion.waitFor()
+    const dropPrompt = await holdRefresh({ json: succeededOutline })
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(promptRegion)
+
+    dropPrompt.abort()
+    await trace.getByRole('button', { name: 'Show turns' }).waitFor()
+
+    assert.equal(await promptRegion.count(), 0)
+    await checkKeyboardFocus(stepHeader)
+    await press('Hide attempt trace')
+
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    const outsideFocus = await holdRefresh(unavailable)
+    await costButton.focus()
+    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(costButton)
+
+    outsideFocus.abort()
+    await trace.getByText(/The trace service is unavailable/u).waitFor()
+
+    await checkKeyboardFocus(costButton)
+    await press('Hide attempt trace')
+
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    await holdDeniedTraceBody(page, summary)
+    const deniedDigests = await holdRefresh({ status: 403, contentType: 'application/json', body: 'private' })
+    await page.keyboard.press('Tab')
+    await checkKeyboardFocus(digests)
+
+    deniedDigests.abort()
     await panel.getByText(/Transcripts access required/u).waitFor()
 
     assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), '403')
@@ -621,7 +685,7 @@ async function checkLiveAttemptTraceRefresh() {
     assert.doesNotMatch(await panel.innerText(), /private|test-model/u)
     await checkKeyboardFocus(panel.locator('#trace-denied'))
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
-      'requestfailed', 'http', 'console', 'http', 'console',
+      'requestfailed', 'http', 'console', 'http', 'console', 'http', 'console',
     ])
   })
 }
