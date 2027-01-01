@@ -97,10 +97,16 @@ export async function personalInboxChecks(output: string) {
     assert.equal(await page.getByText(/No GitHub notification/iu).count(), 0)
     assert.equal(await page.locator('.personal-inbox img').count(), 0)
     assert.equal(await page.locator('.personal-inbox a').count(), 3)
+    assert.equal(await page.locator('.personal-full-summary').count(), 0)
     const link = page.getByRole('link', { name: /github.com/u }).first()
     assert.equal(await link.getAttribute('href'), item.external_url)
     assert.equal(await link.getAttribute('target'), '_blank')
     assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(await link.getAttribute('referrerpolicy'), 'no-referrer')
+    assert.deepEqual(
+      await page.locator('.personal-inbox a bdi').allTextContents(),
+      ['Issue #42 · github.com', 'PR #17 · github.com', 'Issue #43 · github.com'],
+    )
     await checkKeyboardFocus(page.getByRole('heading', { name: failed.title }))
     await appearance(page, output, 'personal-inbox')
     await checkNativeSelect(status, 44)
@@ -288,4 +294,114 @@ export async function personalInboxChecks(output: string) {
     assert.equal(await page.locator('.personal-inbox').count(), 0)
     diagnostics.check()
   })
+
+  await journey('disabled', async (page, diagnostics) => {
+    const firstLine = 'The loading indicator stays visible after the detail view opens for a request made on a slow connection.'
+    const longSummary = [
+      firstLine,
+      '',
+      '**Example**',
+      '',
+      'Show <img src=x> and [link](https://evil.test) as "plain" \\ text without rendering markup.',
+      'Open the inbox, switch to unread messages, then open the first result and return to the list.',
+      'After returning, the selected run stays visible and the loading indicator remains on the screen.',
+      '',
+      '**How to verify**',
+      '',
+      'Use a slow connection and navigate back to the results while the previous request is still in flight.',
+      'Repeat with a short summary, a long summary and two messages that refer to the same run.',
+      'Check the loading indicator disappears as soon as the selected entry and the list are both available.',
+    ].join('\n')
+    const boundary = '📬'.repeat(140)
+    const singleLine = boundary + 'x'.repeat(81)
+    assert(longSummary.length > 580)
+    const longItem = {
+      ...item, item_id: '6'.repeat(26), title: 'Loading indicator after opening details', summary: longSummary,
+      external_url: 'https://github.com/example/project/issues/45', external_id: '45',
+      notification_status: 'none', notification_detail: null,
+    }
+    const ambiguousItem = {
+      ...read, item_id: '7'.repeat(26), title: 'Ambiguous GitHub URL', summary: 'Short plain note.',
+      external_url: 'https://github.com/example/project/issues/44?tab=1#issuecomment-2', external_id: '44',
+      notification_status: 'none', notification_detail: null,
+    }
+    const customHostItem = {
+      ...read, item_id: '8'.repeat(26), title: 'Custom tracker link', summary: singleLine,
+      external_url: 'https://tracker.example/org/repo/issues/99', external_id: '99',
+      notification_status: 'none', notification_detail: null,
+    }
+    let listReads = 0
+    await page.route(origin + '/api/v1/auth/current-session**', route => route.fulfill({
+      headers: { 'X-Kora-Personal-Inbox': 'default' }, json: account,
+    }))
+    await page.route(endpoint + '?**', route => {
+      listReads++
+      const items = [longItem, ambiguousItem, customHostItem]
+      if (listReads === 3) items.reverse()
+      return route.fulfill({ json: { items, next_cursor: null } })
+    })
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(session)
+    await page.getByRole('button', { name: 'Inbox', exact: true }).press('Enter')
+    const longRow = page.locator('.personal-inbox li', { has: page.getByRole('heading', { name: longItem.title, exact: true }) })
+    await longRow.waitFor()
+
+    const disclosure = longRow.locator('details.personal-full-summary')
+    const toggle = disclosure.locator('summary')
+    assert.equal(await disclosure.getAttribute('open'), null)
+    assert.equal(await page.locator('.personal-full-summary').count(), 2)
+    assert.equal(await longRow.locator('.personal-summary > p bdi').textContent(), firstLine)
+    const compact = page.locator('.personal-inbox li', { has: page.getByRole('heading', { name: customHostItem.title }) })
+    assert.equal(await compact.locator('.personal-summary > p bdi').textContent(), boundary + '…')
+    assert.equal(await compact.locator('details p bdi').textContent(), singleLine)
+    assert.equal(await page.locator('.personal-inbox img').count(), 0)
+    for (const [width, height] of [[320, 568], [375, 812]] as const) {
+      await page.setViewportSize({ width, height })
+      const outcomeBox = await longRow.locator('.personal-outcomes').boundingBox()
+      const openRunBox = await longRow.getByRole('button', { name: 'Open run', exact: true }).boundingBox()
+      assert(outcomeBox && openRunBox && outcomeBox.y + outcomeBox.height <= height && openRunBox.y + openRunBox.height <= height)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true)
+    }
+
+    await toggle.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await disclosure.getAttribute('open'), '')
+    assert.equal(await disclosure.locator('p bdi').textContent(), longSummary)
+    assert.equal(await page.locator('.personal-inbox img').count(), 0)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true)
+    assert.equal(listReads, 1)
+
+    await page.keyboard.press('Enter')
+    assert.equal(await disclosure.getAttribute('open'), null)
+    assert.equal(listReads, 1)
+
+    assert.deepEqual(
+      await page.locator('.personal-inbox a bdi').allTextContents(),
+      ['Issue #45 · github.com', 'github.com', 'tracker.example'],
+    )
+    assert.equal(await page.getByRole('link', { name: /tracker\.example/u }).getAttribute('href'), customHostItem.external_url)
+    assert.equal(await page.getByRole('link', { name: /Issue #45 · github\.com/u }).getAttribute('href'), longItem.external_url)
+    assert.equal(await page.getByRole('link', { name: /^github\.com \(new tab\)$/u }).getAttribute('href'), ambiguousItem.external_url)
+
+    await toggle.press('Enter')
+    const refreshed = page.waitForResponse(endpoint + '?**')
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await refreshed
+    await toggle.waitFor()
+
+    assert.equal(listReads, 2)
+    assert.equal(await disclosure.getAttribute('open'), '')
+    assert.equal(await compact.locator('details').getAttribute('open'), null)
+    await checkKeyboardFocus(toggle)
+
+    const refresh = page.getByRole('button', { name: 'Refresh Inbox', exact: true })
+    await refresh.press('Enter')
+    await page.locator('.personal-inbox li').first().getByRole('heading', { name: customHostItem.title }).waitFor()
+
+    assert.equal(listReads, 3)
+    assert.equal(await disclosure.getAttribute('open'), '')
+    assert.equal(await compact.locator('details').getAttribute('open'), null)
+    await checkKeyboardFocus(refresh)
+    diagnostics.check()
+  }, true)
 }

@@ -1,5 +1,5 @@
 import Icon from './Icon'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { LaunchableGraphDetails } from './api/generated/run-events'
 import { exactInteger } from './api/graphs'
 import { isRecord, validJsonUnicode } from './api/runEvents'
@@ -140,6 +140,21 @@ function jsonError(text: string, fallback: string) {
   return fallback
 }
 
+type QuoteProps = { id: string; name: string; value: string; quote: () => void }
+
+function QuoteString({ id, name, value, quote }: QuoteProps) {
+  const available = useMemo(() => {
+    const trimmed = value.trim()
+    if (!trimmed || !validJsonUnicode(value)) return false
+    return !trimmed.startsWith('"') || !trimmed.endsWith('"') || typeof parse(value) !== 'string'
+  }, [value])
+
+  if (!available) return null
+  return <button type="button" className="parameter-quote" data-focus={'quote-' + id}
+    aria-label={name ? 'Quote as JSON string for ' + name : 'Quote as JSON string'}
+    onClick={quote}>Quote as JSON string</button>
+}
+
 function errorsAfterEdit(errors: FieldErrors, name: string | null, updated: Draft, inputs: Field[]) {
   const remaining = new Map(errors)
   remaining.delete(name)
@@ -217,28 +232,38 @@ export default function GraphParameters({ details, draft, change, submit, locked
     if (!issues.size) submit(body)
   }
 
+  function updateDraft(name: string | null, next: string) {
+    const updated = new Map(draft).set(name, next)
+    let size = 0
+    for (const text of updated.values()) size += text.length
+    if (size > maximum) {
+      setErrors(new Map(errors).set(name, 'Input too large. The last edit was discarded. Reduce the request to 4 MiB or less.'))
+      return
+    }
+    if (errors.size) setErrors(errorsAfterEdit(errors, name, updated, inputs))
+    change(updated)
+  }
+
   function editor(name: string | null, index: number, rows: number, placeholder: string, required = false) {
-    const description = inputs[index]?.description ? 'description-' + String(index) : 'parameter-help'
+    const field = inputs[index]
+    const description = field?.description ? 'description-' + String(index) : 'parameter-help'
     const id = `parameter-${String(index)}`
+    const value = draft.get(name) ?? ''
     const error = errors.get(name)
     const invalid = !!error || (!errors.size && rejected === name)
     const errorId = multiple ? id + '-error' : 'input-error'
-    return <><textarea id={id} data-focus={id} value={draft.get(name) ?? ''} rows={rows}
+    const quotable = !locked && field && field.types.length === 1 && field.types[0] === 'string'
+      && !Array.isArray(field.rules.enum) && !Object.hasOwn(field.rules, 'const')
+    return <><textarea id={id} data-focus={id} value={value} rows={rows}
       autoCapitalize="none" autoComplete="off" spellCheck={false} aria-required={required}
       placeholder={placeholder} readOnly={locked} aria-invalid={invalid}
       aria-describedby={invalid ? description + ' ' + errorId : description}
-      onChange={event => {
-        const updated = new Map(draft).set(name, event.currentTarget.value)
-        let size = 0
-        for (const text of updated.values()) size += text.length
-        if (size > maximum) {
-          setErrors(new Map(errors).set(name, 'Input too large. The last edit was discarded. Reduce the request to 4 MiB or less.'))
-          return
-        }
-        if (errors.size) setErrors(errorsAfterEdit(errors, name, updated, inputs))
-        change(updated)
-      }} />
+      onChange={event => { updateDraft(name, event.currentTarget.value) }} />
       {invalid && (error ? <p className="parameter-error" id={errorId} role={multiple ? undefined : 'alert'}>{error}</p> : failure?.alert)}
+      {quotable && <QuoteString id={id} name={field.name} value={value} quote={() => {
+        updateDraft(name, JSON.stringify(value))
+        restoreFocus(form.current?.querySelector<HTMLElement>('#' + id) ?? null)
+      }} />}
     </>
   }
 

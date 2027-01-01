@@ -26,6 +26,17 @@
 .personal-heading time, .personal-detail { color: var(--muted); font-size: 13px; }
 .personal-inbox h3 { width: fit-content; margin: 8px 0 4px; font-size: 17px; line-height: 24px; }
 .personal-inbox p { max-width: 75ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.personal-summary, .personal-full-summary { margin-top: 4px; }
+.personal-full-summary summary {
+  width: fit-content;
+  padding-block: 10px;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+}
+.personal-full-summary summary:hover { text-decoration: underline; }
+.personal-full-summary p { margin-top: 4px; }
 .personal-outcomes, .personal-actions { margin-top: 12px; }
 .personal-detail { margin-top: 6px; }
 .personal-inbox .run-state {
