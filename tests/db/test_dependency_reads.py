@@ -1,13 +1,20 @@
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, select, update
+from sqlalchemy import event, insert, select, update
+from sqlalchemy.engine import ExecutionContext
 
 from kora.db.connection import Database, Dialect
-from kora.db.dependency_reads import DependencyNodeState, read_dependency_node
-from kora.db.tables import node_instance
+from kora.db.dependency_reads import (
+    BodyIteration,
+    DependencyNodeState,
+    read_dependency_node,
+)
+from kora.db.tables import fan_out_item, node_instance
+from kora.engine.dependency_rules import DependencyOutcome
 from kora.engine.dependency_settlement import DependencySettlementState
-from tests.db.seed import Seeder
+from kora.engine.fan_out import item_decision
+from tests.db.seed import DIGEST, Seeder
 from tests.db.test_expiry_query_work import query_plan
 from tests.db.test_graph_read_admission import executed_queries
 from tests.engine.dependency_settlement_support import dependency_case
@@ -95,4 +102,119 @@ async def test_dependency_read_never_returns_unknown_status_content(
 
     assert unknown is None
     assert pending == DependencyNodeState("pending", True, True)
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_dependency_and_item_statements_recheck_state_in_the_same_transaction(
+    database: Database,
+) -> None:
+    case = await dependency_case(database)
+    run_id, producer_id = case.promotion.run_id, case.node_ids["producer"]
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        batch_id = await seed.node(run_id, "items__batch", "succeeded")
+        stamps = seed.stamps()
+        await writer.execute(
+            insert(fan_out_item),
+            [
+                dict(
+                    run_id=run_id,
+                    fan_out_node_instance_id=batch_id,
+                    item_index=i,
+                    item_digest=DIGEST,
+                    child_node_prefix=f"items__item{i}",
+                    status="pending",
+                    attempts=0,
+                    state_key=None,
+                    entry_key=None,
+                    **stamps,
+                )
+                for i in (0, 1)
+            ],
+        )
+
+        active = await seed.attempt(producer_id, "running")
+    reads: list[object] = []
+
+    def capture(
+        connection: object,
+        cursor: object,
+        statement: str,
+        parameters: tuple[object, ...],
+        context: ExecutionContext,
+        many: bool,
+    ) -> None:
+        if statement.startswith("SELECT"):
+            reads.append(context.invoked_statement)
+
+    async with database.transaction() as writer:
+        event.listen(writer.sync_connection, "before_cursor_execute", capture)
+        try:
+            initial = await read_dependency_node(
+                writer, run_id, "producer", "command", "all_success"
+            )
+            first = await item_decision(
+                writer, run_id, "items__item0", "items__batch", {"parallel": 1}
+            )
+            await writer.execute(
+                update(node_instance)
+                .where(node_instance.c.id == producer_id)
+                .values(
+                    status="running",
+                    current_attempt_id=active,
+                    deadline_expired_at=case.promotion.clock.now(),
+                )
+            )
+            await writer.execute(
+                update(fan_out_item)
+                .where(
+                    fan_out_item.c.run_id == run_id,
+                    fan_out_item.c.child_node_prefix == "items__item1",
+                )
+                .values(status="running")
+            )
+            changed = await read_dependency_node(
+                writer, run_id, "producer", "command", "all_success"
+            )
+            waiting = await item_decision(
+                writer, run_id, "items__item0", "items__batch", {"parallel": 1}
+            )
+            independent = await read_dependency_node(
+                writer, run_id, "approval", "human_input", "all_success"
+            )
+            other = await item_decision(
+                writer, run_id, "items__item0", "different_batch", {"parallel": 1}
+            )
+        finally:
+            event.remove(writer.sync_connection, "before_cursor_execute", capture)
+    async with database.read_transaction() as reader:
+        observed = await read_dependency_node(
+            reader, run_id, "producer", "command", "all_success"
+        )
+        with executed_queries(reader) as blocked:
+            invalid = await read_dependency_node(
+                reader,
+                run_id,
+                "producer",
+                "command",
+                "all_success",
+                body=BodyIteration(producer_id, "loop", 0),
+            )
+        malformed = await read_dependency_node(
+            reader, run_id, "BAD/PATH", "command", "all_success"
+        )
+
+    assert initial == DependencyNodeState("failed", True, True)
+    assert changed == observed == DependencyNodeState("running", False, False)
+    assert independent == DependencyNodeState("pending", True, True)
+    assert first is DependencyOutcome.SATISFIED
+    assert waiting is DependencyOutcome.WAITING
+    assert other is DependencyOutcome.SKIPPED
+    assert invalid is malformed is None
+    assert blocked == []
+    assert len(reads) == 6
+    assert reads[0] is reads[2] is reads[4]
+    assert reads[1] is reads[3] is reads[5]
+    assert reads[0] is not reads[1]
     assert database.units_in_flight() == 0

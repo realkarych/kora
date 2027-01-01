@@ -1,7 +1,16 @@
 import re
 from dataclasses import dataclass
 
-from sqlalchemy import ColumnElement, FromClause, and_, case, false, select, true
+from sqlalchemy import (
+    ColumnElement,
+    FromClause,
+    and_,
+    bindparam,
+    case,
+    false,
+    select,
+    true,
+)
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.db.identifiers import is_identifier
@@ -97,6 +106,23 @@ class DependencyNodeState:
     unexpired: bool
 
 
+_DEPENDENCY_STATE = select(
+    case((node_instance.c.status.in_(STATES), node_instance.c.status)),
+    node_instance.c.current_attempt_id.is_(None),
+    node_instance.c.deadline_expired_at.is_(None),
+)
+_TOP_LEVEL_DEPENDENCY = _DEPENDENCY_STATE.where(
+    node_instance.c.run_id == bindparam("run_id", type_=node_instance.c.run_id.type),
+    node_instance.c.node_path
+    == bindparam("node_path", type_=node_instance.c.node_path.type),
+    node_instance.c.top_level.is_(True),
+    node_instance.c.subgraph_attempt == 1,
+    node_instance.c.kind == bindparam("kind", type_=node_instance.c.kind.type),
+    node_instance.c.trigger_rule
+    == bindparam("trigger_rule", type_=node_instance.c.trigger_rule.type),
+)
+
+
 async def read_dependency_node(
     connection: AsyncConnection,
     run_id: str,
@@ -110,29 +136,42 @@ async def read_dependency_node(
 ) -> DependencyNodeState | None:
     if body is not None and not body.valid():
         return None
-    fields = node_instance.c
-    statement = select(
-        case((fields.status.in_(STATES), fields.status)),
-        fields.current_attempt_id.is_(None),
-        fields.deadline_expired_at.is_(None),
-    ).where(
-        current_body(run_id, body),
-        (
-            _instance(node_instance, run_id, path, body, invariant)
-            if body is not None or kind != "subgraph" or not LOCAL_NAME.fullmatch(path)
-            else and_(
-                fields.run_id == run_id,
-                fields.top_level.is_(True),
-                fields.node_path == path,
-                fields.subgraph_attempt.between(1, 100),
-            )
-        ),
-        fields.kind == kind,
-        fields.trigger_rule == trigger_rule,
-    )
-    if node_id is not None:
-        statement = statement.where(fields.id == node_id)
-    with await connection.execute(statement) as result:
+    params: dict[str, str] | None = None
+    if (
+        body is None
+        and node_id is None
+        and kind != "subgraph"
+        and LOCAL_NAME.fullmatch(path) is not None
+    ):
+        params = {
+            "run_id": run_id,
+            "node_path": path,
+            "kind": kind,
+            "trigger_rule": trigger_rule,
+        }
+        statement = _TOP_LEVEL_DEPENDENCY
+    else:
+        fields = node_instance.c
+        statement = _DEPENDENCY_STATE.where(
+            current_body(run_id, body),
+            (
+                _instance(node_instance, run_id, path, body, invariant)
+                if body is not None
+                or kind != "subgraph"
+                or not LOCAL_NAME.fullmatch(path)
+                else and_(
+                    fields.run_id == run_id,
+                    fields.top_level.is_(True),
+                    fields.node_path == path,
+                    fields.subgraph_attempt.between(1, 100),
+                )
+            ),
+            fields.kind == kind,
+            fields.trigger_rule == trigger_rule,
+        )
+        if node_id is not None:
+            statement = statement.where(fields.id == node_id)
+    with await connection.execute(statement, params) as result:
         row = result.one_or_none()
     if row is None or type(row[0]) is not str:
         return None

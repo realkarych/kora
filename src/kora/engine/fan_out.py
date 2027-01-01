@@ -1,7 +1,7 @@
 from datetime import datetime
 from hashlib import sha256
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import bindparam, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -101,19 +101,31 @@ async def create_items(
         await context.connection.execute(insert(fan_out_item), rows)
 
 
+_ITEM_DECISION_STATEMENT = (
+    select(fan_out_item.c.child_node_prefix, fan_out_item.c.status)
+    .join(node_instance, node_instance.c.id == fan_out_item.c.fan_out_node_instance_id)
+    .where(
+        fan_out_item.c.run_id
+        == bindparam("item_run_id", type_=fan_out_item.c.run_id.type),
+        node_instance.c.run_id
+        == bindparam("owner_run_id", type_=node_instance.c.run_id.type),
+        node_instance.c.node_path
+        == bindparam("owner_path", type_=node_instance.c.node_path.type),
+    )
+)
+
+
 async def item_decision(
     connection: AsyncConnection, run_id: str, path: str, owner: str, spec: JsonObject
 ) -> DependencyOutcome:
-    c = fan_out_item.c
     rows = (
         await connection.execute(
-            select(c.child_node_prefix, c.status)
-            .join(node_instance, node_instance.c.id == c.fan_out_node_instance_id)
-            .where(
-                c.run_id == run_id,
-                node_instance.c.run_id == run_id,
-                node_instance.c.node_path == owner,
-            )
+            _ITEM_DECISION_STATEMENT,
+            {
+                "item_run_id": run_id,
+                "owner_run_id": run_id,
+                "owner_path": owner,
+            },
         )
     ).all()
     statuses = {row[0]: row[1] for row in rows}

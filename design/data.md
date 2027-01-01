@@ -31,6 +31,10 @@ SQLite admission, claim, grant history and expiry queries reuse the SQL expressi
 
 When a [DAG read](../src/kora/engine/agent_records.py) checks multiple completed steps, it builds the artifact and [attempt usage](../src/kora/db/worker_usage.py) queries once for that read. Each step still reads and validates its own rows. The usage query checks the namespace through the attempt, node and run each time.
 
+[Dependency checks](../src/kora/db/dependency_reads.py) for ordinary top-level steps and [mapped item checks](../src/kora/engine/fan_out.py) reuse parameterized SQL statements. Every check binds the current arguments and reads the current transaction's rows. A change made earlier in the same transaction is visible to the next check.
+
+For a [saved output](../src/kora/standalone/agent_artifacts.py), check the storage reference, size and payload digest on every read. Decode the stored JSON for a structured output, agent session or command result once. Validate its shape and limits, encode the checked value and require an exact match with the stored bytes. Return that value to the caller.
+
 After byte admission, the [graph value reader](../src/kora/db/graph_values.py) can use the standard JSON codec when it rejects duplicate names and nonfinite numbers and reproduces the exact compact ASCII input. A literal DEL or a number that could expand when encoded goes through the budgeted reader. The [iterative codec](../src/kora/ir/graph_json.py) also handles deeply nested values, large integers and refusals. Each graph version read verifies the digests again.
 
 The [engine](../src/kora/engine/graph_types.py) uses the same codec choice when decoding admitted graph and contract sections for claims, scheduling and artifact projections. Within one saved [output inventory](../src/kora/engine/graph_output_inventory.py) read, each structured output can reuse the exact type contract text checked against that graph. [Schema preparation](../src/kora/engine/graph_schema_preparation.py) charges the full source size, checks the graph and type bytes against the verified pair and decodes fresh records for each output.
