@@ -20,7 +20,6 @@ from kora.engine.readiness import (
     branch_groups,
     branch_sources,
     branch_targets,
-    mapped_controls,
 )
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import encode_run_input_value
@@ -35,7 +34,7 @@ from kora.ir.graph_json import (
     scalar_text,
 )
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.personal_dag import mapped_nodes, personal_extension
+from kora.ir.personal_dag import mapped_controls, mapped_nodes, personal_extension
 from kora.ir.personal_extensions import PersonalExtension
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe

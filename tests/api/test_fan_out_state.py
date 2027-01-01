@@ -410,6 +410,72 @@ async def test_reopen_branch_controlled_fan_out_with_old_admission_wait(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("early_skip", [False, True])
+async def test_reopen_fan_out_with_old_skip_order(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    early_skip: bool,
+) -> None:
+    prefix = MAPPED.split("    mapped =")[0]
+    graph = (
+        prefix.replace("Runtime, graph,", "Runtime, branch, graph,")
+        + """
+    rows = node.rank("rows", items=select(seed.summary, "items"), limit=2)
+    other = node.rank("other", items=select(seed.summary, "items"), limit=2)
+    branch("first", inputs=[Input("rows", seed.summary)],
+           when="size(inputs.rows.items) > 1", then=other, otherwise=rows)
+    mapped = node.fan_out(
+        "mapped", items=select(rows.output, "items"), body=read, max_items=2,
+        max_parallel=1, state_key="processed",
+    )
+    more = node.rank("more", items=select(seed.summary, "items"), limit=2)
+    gate_input = node.rank("decision", items=select(more.output, "items"), limit=2)
+    kept = node.rank("kept", items=select(seed.summary, "items"), limit=2)
+    branch("gate", inputs=[Input("rows", gate_input.output)],
+           when="size(inputs.rows.items) == 0", then=mapped, otherwise=kept)
+"""
+    )
+    rows: list[JsonValue] = [{"id": "a"}]
+    if early_skip:
+        rows.append({"id": "b"})
+    flow = Workflow(storage_dir, api_capture, preparer, {"seed": [{"items": rows}]})
+    stop = "seed" if early_skip else "decision"
+    members = ("mapped__batch", "mapped__item0", "mapped__item1")
+    restored = members if early_skip else (*members, "mapped")
+    previous = "skipped" if early_skip else "pending"
+    async with flow.serve(graph, stop_after=stop) as (_, db):
+        await flow.until(stop)
+        async with db.transaction() as writer:
+            cols = node_instance.c
+            nodes = await writer.scalars(
+                update(node_instance)
+                .where(
+                    cols.run_id == flow.run_id[4:],
+                    cols.node_path.in_(restored),
+                    cols.status == ("pending" if early_skip else "skipped"),
+                    cols.attempt_count == 0,
+                    cols.current_attempt_id.is_(None),
+                )
+                .values(status=previous)
+                .returning(cols.node_path)
+            )
+            assert set(nodes) == set(restored)
+
+    async with flow.serve() as (client, db):
+        states = await flow.finished(db)
+        result = (await client.get_run_result("default", flow.run_id)).response
+        async with db.read_snapshot() as reader:
+            seen = await reader.scalar(select(graph_state_entry.c.entry_key))
+
+    assert result.status == "succeeded"
+    assert seen is None
+    assert states["kept"] == ("succeeded", 1)
+    for name in (*members, "mapped"):
+        assert states[name] == ("skipped", 0)
+
+
+@pytest.mark.asyncio
 async def test_retry_one_item_after_restart(
     storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
 ) -> None:

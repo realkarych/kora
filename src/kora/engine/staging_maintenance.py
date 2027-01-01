@@ -39,7 +39,7 @@ from kora.engine.bound_approval import BoundApprovalError, expire_repair_review
 from kora.engine.cancellation import CancellationOutcome, read_pending_state
 from kora.engine.claim_context import ClaimRun, claim_record
 from kora.engine.completion_models import REPORT_OUTCOMES
-from kora.engine.dependency_settlement import reconcile_mapped_waits
+from kora.engine.dependency_settlement import reconcile_mapped_routes
 from kora.engine.expiry import observe_attempt_expiry, record_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import read_expiry_run_source
@@ -78,7 +78,11 @@ STAGING_IDENTITY = GraphVersionIdentityLimits(
 
 
 async def _compatible_graph(
-    connection: AsyncConnection, scope: GraphResourceScope, profile: StagingProfile
+    connection: AsyncConnection,
+    scope: GraphResourceScope,
+    profile: StagingProfile,
+    *,
+    recorded_routes: bool = False,
 ) -> tuple[GraphVersionPin, GraphDocument] | None:
     try:
         version = await acquire_graph_version(
@@ -99,7 +103,9 @@ async def _compatible_graph(
         document = GraphDocument.model_validate(checked.values.ir)
     except (GraphValueRejected, UnicodeDecodeError, ValidationError):
         return None
-    return (pin, document) if profile.compatible(document) else None
+    if not profile.compatible(document, recorded_routes=recorded_routes):
+        return None
+    return pin, document
 
 
 async def admit_staging_inventory(
@@ -618,7 +624,14 @@ class StagingMaintenance:
                         return False
                     compatible = None
                     if profile.configured:
-                        compatible = await _compatible_graph(writer, scope, profile)
+                        closing = profile.personal_codex and (
+                            parent.status in ("succeeded", "failed", "cancelled")
+                            or parent.deadline_expired_at is not None
+                            or observed_at is not None
+                        )
+                        compatible = await _compatible_graph(
+                            writer, scope, profile, recorded_routes=closing
+                        )
                         if compatible is None:
                             return False
                     scopes = (
@@ -635,7 +648,7 @@ class StagingMaintenance:
                             and parent.status == "running"
                             and parent.deadline_expired_at is None
                             and not stopped()
-                            and await reconcile_mapped_waits(
+                            and await reconcile_mapped_routes(
                                 context, compatible[0], compatible[1].graph
                             )
                         ):

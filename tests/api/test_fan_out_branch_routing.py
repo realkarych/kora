@@ -369,10 +369,16 @@ def test_branch_targeted_fan_out_validation_and_topology(tmp_path: Path) -> None
     ]
     child(direct_item, "graph", "nodes", "submit_items").pop("depends_on")
     child(direct_item, "graph", "nodes", "submit_items__item0")["depends_on"] = ["gate"]
-    cyclic = deepcopy(ir)
-    child(cyclic, "graph", "nodes", "gate", "inputs")["batch"] = {
+    batch_input = deepcopy(ir)
+    child(batch_input, "graph", "nodes", "gate", "inputs")["batch"] = {
         "type": "StructuredOutput",
         "from": "submit_items__batch",
+        "output": "output",
+    }
+    effect = deepcopy(ir)
+    child(effect, "graph", "nodes", "gate", "inputs")["receipt"] = {
+        "type": "StructuredOutput",
+        "from": "submit_items__item0",
         "output": "output",
     }
     incompatible = deepcopy(ir)
@@ -386,7 +392,7 @@ def test_branch_targeted_fan_out_validation_and_topology(tmp_path: Path) -> None
         check_deployment_document(
             GraphDocument.model_validate(doc), PERSONAL, DEFAULT_POLICY
         )
-        for doc in (direct_item, cyclic, incompatible)
+        for doc in (direct_item, batch_input, incompatible, effect)
     ]
 
     assert child(nodes, "submit_items")["depends_on"] == ["gate"]
@@ -397,6 +403,10 @@ def test_branch_targeted_fan_out_validation_and_topology(tmp_path: Path) -> None
     assert checked[0].deployable
     assert checked[1].deployable
     assert not checked[2].deployable
+    assert not checked[3].deployable
+    assert any(
+        "cyclic" in error.message.lower() for error in checked[3].diagnostics.errors
+    )
     assert any(
         "Mandatory inputs" in error.message for error in checked[2].diagnostics.errors
     )

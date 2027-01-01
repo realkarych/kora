@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from pydantic import MISSING
-from sqlalchemy import select, update
+from sqlalchemy import ColumnElement, and_, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -29,11 +29,16 @@ from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.fan_out import item_decision
 from kora.engine.graph_version_identity import GraphVersionPin
 from kora.engine.locks import COMPONENT
-from kora.engine.readiness import PreparedReadiness, ReadinessNode, graph_readiness
+from kora.engine.readiness import (
+    PreparedReadiness,
+    ReadinessNode,
+    branch_groups,
+    graph_readiness,
+)
 from kora.engine.run_promotion_read import read_promotion_status
 from kora.engine.writer_mode import writable_postgres_transaction
 from kora.ir.personal_dag import is_builtin
-from kora.ir.topology import Graph
+from kora.ir.topology import BranchNode, Graph
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import clear_exception_details
 
@@ -222,32 +227,55 @@ async def _unstarted_wait(context: ExpiryContext, node_id: str, status: str) -> 
     )
 
 
-async def reconcile_mapped_waits(
+async def reconcile_mapped_routes(
     context: ExpiryContext, pin: GraphVersionPin, graph: Graph
 ) -> bool:
-    paths = {
-        ref.from_
-        for entry in graph.nodes.values()
-        if is_builtin(entry, "collect")
-        and entry.depends_on is not MISSING
-        and entry.inputs is not MISSING
-        for ref in entry.inputs.values()
-        if ref.from_ is not MISSING
-    }
-    if not paths:
-        return False
     node = node_instance.c
+    gate = node_instance.alias("mapped_control").c
+    excluded: list[ColumnElement[bool]] = []
+    for name, entry in graph.nodes.items():
+        if (
+            not is_builtin(entry, "collect")
+            or entry.depends_on is MISSING
+            or entry.inputs is MISSING
+        ):
+            continue
+        (owner,) = entry.depends_on
+        control = graph.nodes[owner]
+        if not isinstance(control, BranchNode):
+            return False
+        group = next(group for group in branch_groups(control.config) if name in group)
+        paths = [ref.from_ for ref in entry.inputs.values() if ref.from_ is not MISSING]
+        excluded.append(
+            and_(
+                node.node_path.in_(paths),
+                select(gate.id)
+                .where(
+                    gate.run_id == context.run_id,
+                    gate.top_level.is_(True),
+                    gate.node_path == owner,
+                    gate.kind == "branch",
+                    gate.status.in_(FINISHED),
+                    or_(
+                        gate.status != "succeeded", gate.branch_selection != list(group)
+                    ),
+                )
+                .exists(),
+            )
+        )
+    if not excluded:
+        return False
     waiting = set(
         await context.connection.scalars(
             select(node.node_path)
             .where(
                 node.run_id == context.run_id,
                 node.top_level.is_(True),
-                node.node_path.in_(paths),
-                node.status.in_(("ready", "waiting")),
+                or_(*excluded),
+                node.status.in_(("pending", "ready", "waiting")),
                 node.attempt_count == 0,
             )
-            .limit(len(paths) + 1)
+            .limit(len(graph.nodes) + 1)
         )
     )
     if not waiting:
@@ -268,6 +296,8 @@ async def reconcile_mapped_waits(
                 node.top_level.is_(True),
                 node.status.in_(("pending", "ready", "waiting")),
                 node.attempt_count == 0,
+                node.started_at.is_(None),
+                node.consumed_versions == {},
             )
         )
         if identity is None:
@@ -339,7 +369,7 @@ async def _settle_dependencies(
         context.run_id,
         target,
         tuple(nodes[path] for path in target.predecessors),
-        verify_selection=current.status != "pending",
+        verify_selection=bool(target.control_targets),
     )
     outcome = decision.outcome
     now = normalise_timestamp(context.clock())

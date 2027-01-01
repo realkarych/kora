@@ -87,6 +87,14 @@ def supplied_ir(path: Path, mode: str) -> JsonObject:
         cases[0]["to"] = ["analysis", "analysis__item0"]
         nodes["analysis__item0"]["depends_on"] = ["gate"]
         nodes["analysis__batch"].pop("depends_on")
+    elif mode == "fallback_needs_batch":
+        nodes["analysis__batch"].pop("depends_on")
+        fallback_inputs = cast(dict[str, JsonObject], nodes["fallback"]["inputs"])
+        fallback_inputs["data"] = {
+            "from": "analysis__batch",
+            "type": "StructuredOutput",
+            "output": "output",
+        }
     elif mode == "read_batch":
         nodes["analysis__batch"].pop("depends_on")
         gate_inputs = cast(dict[str, JsonObject], gate["inputs"])
@@ -146,6 +154,7 @@ async def _observe(
         ("grouped_both", True),
         ("separate_branches", True),
         ("incompatible_same_branch", False),
+        ("fallback_needs_batch", False),
     ],
 )
 def test_supplied_fan_out_route_validation(

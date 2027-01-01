@@ -18,6 +18,7 @@ from kora.ir.json import JsonObject
 from kora.ir.personal_dag import (
     builtin_operation,
     is_builtin,
+    mapped_controls,
     mapped_nodes,
     supported_dag,
 )
@@ -249,53 +250,6 @@ def _readiness_node(
     )
 
 
-def mapped_controls(
-    graph: Graph | Subgraph, mapped: dict[str, str]
-) -> dict[str, tuple[str, ...]]:
-    batches = {f"{owner}__batch": owner for owner in mapped.values()}
-    members = mapped | batches
-    inherited: dict[str, tuple[str, ...]] = {}
-    for name, owner in members.items():
-        scatter = f"{owner}__batch"
-        targets = (owner,) if name == scatter else (owner, scatter)
-        gates = tuple(t for t in targets if graph.nodes[t].depends_on is not MISSING)
-        if gates:
-            inherited[name] = gates
-    if not inherited:
-        return {}
-
-    ancestors: dict[str, set[str]] = {}
-    for owner in set(batches.values()):
-        control = graph.nodes[owner].depends_on
-        if control is MISSING:
-            continue
-        seen: set[str] = set()
-        pending = list(control)
-        while pending:
-            path = pending.pop()
-            if path in seen:
-                continue
-            seen.add(path)
-            step = graph.nodes[path]
-            if step.inputs is not MISSING:
-                pending.extend(
-                    ref.from_
-                    for ref in step.inputs.values()
-                    if ref.from_ is not MISSING and ref.from_ != "$params"
-                )
-            for target in (path, *inherited.get(path, ())):
-                dependencies = graph.nodes[target].depends_on
-                if dependencies is not MISSING:
-                    pending.extend(dependencies)
-        ancestors[owner] = seen
-    return {
-        name: tuple(
-            t for t in targets if t not in ancestors or name not in ancestors[t]
-        )
-        for name, targets in inherited.items()
-    }
-
-
 def graph_readiness(
     scope: GraphResourceScope,
     pin: GraphVersionPin,
@@ -305,9 +259,10 @@ def graph_readiness(
     replay_skipped: frozenset[str] = frozenset(),
     recorded: frozenset[str] = frozenset(),
     unattempted: frozenset[str] = frozenset(),
+    recorded_routes: bool = False,
 ) -> PreparedReadiness:
     personal_dag = isinstance(graph, Graph) and supported_dag(
-        graph, replay_skipped=replay_skipped
+        graph, replay_skipped=replay_skipped, recorded_routes=recorded_routes
     )
     prepared = {
         name: _readiness_node(graph, name, node, body, personal_dag=personal_dag)
@@ -344,12 +299,14 @@ def graph_readiness(
             elif slots is None:
                 continue
             aliases = inherited.get(name, ())
-            if name in recorded:
-                aliases = ()
-            elif (
-                slots is not None
-                and f"{slots}__batch" in recorded
-                and name in unattempted
+            if name in recorded or (
+                name in unattempted
+                and (
+                    slots is not None
+                    or any(
+                        entry.producer in unattempted for entry in prepared[name].inputs
+                    )
+                )
             ):
                 aliases = ()
             predecessors = dict.fromkeys(prepared[name].predecessors)
