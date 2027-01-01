@@ -12,6 +12,7 @@ from kora.cli.parameters import (
     ParameterSyntaxError,
     trigger_parameters,
 )
+from kora.client.operations import response_document
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
     NAMESPACE_VARIABLE,
@@ -149,5 +150,5 @@ def schedule_command(
         call,
         as_json,
         lambda result: summary(result, action),
-        lambda result: result.document,
+        response_document,
     )

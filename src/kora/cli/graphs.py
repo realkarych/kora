@@ -39,6 +39,7 @@ from kora.client.documents import (
 )
 from kora.client.errors import Outcome
 from kora.client.graph_diagnostics import graph_diagnostics
+from kora.client.operations import TriggerInputs, response_document, valid_start_key
 from kora.client.personal import STATE_VARIABLE, PersonalRuntime
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -49,7 +50,6 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import (
-    IDEMPOTENCY_KEY,
     CandidateListing,
     DeployedGraphVersion,
     GraphDefault,
@@ -63,7 +63,7 @@ from kora.ir.json import JsonObject
 from kora.models.graphs import OpaqueObject
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.models.preflight import AccountStatus, ExecutorEvidence
-from kora.models.runs import SkippedRun, TriggerRequest
+from kora.models.runs import SkippedRun
 from kora.observability import (
     CATALOG,
     EventSpec,
@@ -458,7 +458,7 @@ def deploy_command(
         call,
         as_json,
         _summary,
-        lambda deployed: deployed.document,
+        response_document,
         api_hints={"API011": DEPLOY_BUSY},
     )
 
@@ -490,7 +490,7 @@ def stage_candidate_command(
             f"Trial only  {saved.response.graph}  {saved.response.candidate_id}  "
             f"author {saved.response.author_id}"
         ),
-        lambda saved: saved.document,
+        response_document,
         unknown_hint="Check kora candidates or repeat the same submission.",
         api_overrides={
             "API002": "Check the graph account, revision and trial capacity."
@@ -533,7 +533,7 @@ def candidates_command(
         call,
         as_json,
         summary,
-        lambda result: result.document,
+        response_document,
     )
 
 
@@ -576,7 +576,7 @@ def set_default_command(
             f"{result.response.graph} defaults to {result.response.graph_version_id} "
             f"(number {result.response.number})"
         ),
-        lambda result: result.document,
+        response_document,
         api_hints=hints,
     )
 
@@ -629,11 +629,11 @@ def trigger_command(
 
     seconds = wait_seconds(options.wait, options.timeout, as_json)
     key = options.idempotency_key
-    if key is not None and IDEMPOTENCY_KEY.fullmatch(key) is None:
+    if not valid_start_key(key):
         invalid_argument("invalid --idempotency-key", as_json)
     try:
         params = OpaqueObject(trigger_parameters(options.parameters))
-        request = TriggerRequest(
+        request = TriggerInputs(
             params=params,
             graph_version=options.graph_version,
             allow_unenforced_secrets=options.allow_unenforced_secrets,
@@ -698,12 +698,7 @@ def trigger_command(
                     DEPLOY_BUSY + " Reuse the same --idempotency-key if supplied."
                 )
                 deployed = await deploy_with_retry(client, deployment)
-                start = TriggerRequest(
-                    params=params,
-                    graph_version=deployed.response.graph_version_id,
-                    allow_unenforced_secrets=options.allow_unenforced_secrets,
-                    rotation_target_id=options.rotation_target_id,
-                )
+                start = request.pinned(deployed.response)
             inspect = f"kora launchable-graphs {safe_text(graph)}{follow_up}"
             if start.graph_version is not None:
                 inspect += f" --graph-version {safe_text(start.graph_version)}"
@@ -758,7 +753,7 @@ def trigger_command(
         call,
         as_json,
         summary,
-        lambda result: result.document,
+        response_document,
         api_hints=hints,
         configuration_hint=configuration_hint,
         unknown_hint=f"Kora may already have accepted this start. {retry}",
@@ -790,5 +785,5 @@ def graph_state_command(
         call,
         as_json,
         lambda result: json.dumps(result.document, indent=2),
-        lambda result: result.document,
+        response_document,
     )

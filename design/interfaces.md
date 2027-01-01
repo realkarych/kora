@@ -789,6 +789,8 @@ A namespace can subscribe to approval requests, invalidations, expirations, run 
 
 Keep the request and response models, [API registration](../src/kora/api/application.py), client, CLI, MCP, affected console views and [parity tests](../tests/api/test_parity.py) together. Regenerate affected clients through the existing tooling. Check both success and refusal through each public surface. Internal worker operations remain service operations.
 
+Each [operating MCP registration](../src/kora/mcp/operating.py) pairs a schema with its handler. The CLI and MCP share [trigger inputs](../src/kora/client/operations.py) and the command models for schedules, webhooks and team administration. The [registration test](../tests/client/test_operation_registration.py) compares those Typer commands with `tools/list`. The [trigger test](../tests/client/test_trigger_parity.py) sends every optional start argument through HTTP, CLI and MCP and checks the receipt, saved inputs and effects of replay and refusal.
+
 See [manual-trigger tests](../tests/api/test_trigger_route.py), [start receipts](../src/kora/engine/start_replay.py), [event queries](../src/kora/api/run_event_query.py) and [console session handling](../src/kora/api/console_sessions.py).
 
 ## Team server and decoupled worker
