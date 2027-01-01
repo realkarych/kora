@@ -5,6 +5,7 @@ import pwd
 import stat
 from collections.abc import Awaitable, Callable
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import MISSING
@@ -17,6 +18,7 @@ from kora.plugins.harness.claude.personal_stream import MODEL, read_claude_turn
 from kora.plugins.harness.codex.personal import (
     PersonalClosure,
     PersonalTurnError,
+    TurnStage,
     personal_process,
     verify_binary,
 )
@@ -170,9 +172,18 @@ def claude_input(prompt: str, workspace: AgentWorkspace) -> bytes:
             content.append({"type": "text", "text": f"Skill {name}\n{text}"})
         remaining = MAX_IMAGE_BYTES
         images_root = workspace.images_root or workspace.root
-        for path in workspace.images:
+        video = workspace.video
+        if video is not None and (
+            video.mode != "frames"
+            or not video.hashes
+            or len(video.hashes) != len(workspace.images)
+        ):
+            raise PersonalTurnError("invalid_attachment")
+        for index, path in enumerate(workspace.images):
             name = path.relative_to(images_root)
             data = _read_file(images_root, path, remaining)
+            if video is not None and sha256(data).digest() != video.hashes[index]:
+                raise PersonalTurnError("invalid_attachment")
             remaining -= len(data)
             content.append(
                 {
@@ -184,8 +195,9 @@ def claude_input(prompt: str, workspace: AgentWorkspace) -> bytes:
                     },
                 }
             )
-    except (OSError, ValueError):
-        raise_safe(PersonalTurnError("invalid_attachment"))
+    except (OSError, ValueError, PersonalTurnError):
+        stage = TurnStage.MEDIA_DELIVERY if workspace.video else TurnStage.TURN_FAILED
+        raise_safe(PersonalTurnError("invalid_attachment", stage=stage))
     return (
         canonical_bytes(
             {
@@ -215,6 +227,7 @@ async def run_gated_claude_turn(
     return await run_gated_cli(
         gate,
         payload=lambda: claude_input(prompt, workspace),
+        sent=workspace.video.confirm if workspace.video else None,
         read=lambda reader: read_claude_turn(
             reader,
             sink,

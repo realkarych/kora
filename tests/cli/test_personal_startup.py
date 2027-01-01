@@ -535,7 +535,7 @@ def test_empty_executable_refused_without_launch(
     assert not (state / "credentials").exists()
 
 
-def test_up_forwards_publisher_path_only(
+def test_up_forwards_publisher_and_media_paths_only(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     publishers = tmp_path / "publishers.json"
@@ -545,6 +545,7 @@ def test_up_forwards_publisher_path_only(
         "KORA_STATE_DIR": str(tmp_path / "state"),
         "KORA_PERSONAL_CODEX": os.path.realpath(sys.executable),
         "KORA_PERSONAL_PUBLISHERS": str(publishers),
+        "KORA_MEDIA_ROOT": str(tmp_path / "media"),
         "GITHUB_TOKEN": "private-test-value",
     }
     forwarded: dict[str, str] = {}
@@ -562,4 +563,5 @@ def test_up_forwards_publisher_path_only(
     result = capfd.readouterr()
 
     assert forwarded["KORA_PERSONAL_PUBLISHERS"] == str(publishers)
+    assert forwarded["KORA_MEDIA_ROOT"] == str(tmp_path / "media")
     assert "private-test-value" not in str(forwarded) + result.out + result.err

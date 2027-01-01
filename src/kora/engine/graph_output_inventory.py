@@ -106,10 +106,11 @@ def _restore_output(
     inputs: DecodedOutputInputs,
     contract: JsonObject,
     checked: CheckedInventorySources | None,
+    native_texts: dict[str, str],
     limit: int,
 ) -> GraphOutputContract | GraphOutputRefusal:
     if contract["declared_type"] in _NATIVE_OUTPUT_TYPES:
-        text = derive_native_output(inputs)
+        text = derive_native_output(inputs, inventory_texts=native_texts)
         return GraphOutputContract.from_text(text)
     policy = read_output_policy(contract.get("schema_validation"))
     text = derive_output(inputs, policy)
@@ -135,6 +136,7 @@ def derive_inventory(
     personal_exports = False
     budget.reserve(2)
     entries: list[str] = []
+    native_texts: dict[str, str] = {}
     for index, path_text in enumerate(paths):
         budget.reserve(_ENTRY_OVERHEAD + len(path_text) + int(index > 0))
         input_size = source_size + len(path_text)
@@ -161,7 +163,7 @@ def derive_inventory(
         if isinstance(source, dict):
             inputs = DecodedOutputInputs(raw, records, selected, remaining)
             result = _restore_output(
-                ir_text, types_text, inputs, source, checked, limit
+                ir_text, types_text, inputs, source, checked, native_texts, limit
             )
         elif name in _NATIVE_OUTPUT_TYPES:
             result = build_graph_native_output_contract(

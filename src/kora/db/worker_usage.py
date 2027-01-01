@@ -1,7 +1,8 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import bindparam, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -67,12 +68,15 @@ def stored_usage(row: RowMapping) -> StoredUsage:
     return StoredUsage(normalized, estimate, dispatcher, floor)
 
 
-async def read_attempt_usage(
-    connection: AsyncConnection, namespace_id: str, attempt_id: str
-) -> tuple[StoredUsage, ...]:
+def prepare_attempt_usage(
+    connection: AsyncConnection,
+) -> Callable[[str, str], Awaitable[tuple[StoredUsage, ...]]]:
+    scope_attempt = bindparam("scope_attempt_id", type_=attempt.c.id.type)
+    namespace = bindparam("namespace_id", type_=run.c.namespace_id.type)
+    usage_attempt = bindparam("usage_attempt_id", type_=usage_record.c.attempt_id.type)
     node_id = (
         select(attempt.c.node_instance_id)
-        .where(attempt.c.id == attempt_id)
+        .where(attempt.c.id == scope_attempt)
         .scalar_subquery()
     )
     run_id = (
@@ -87,15 +91,31 @@ async def read_attempt_usage(
             *payload_projection(connection, usage_record.c.source, SOURCE_BYTE_LIMIT),
             *payload_projection(connection, usage_record.c.same_basis_usd_floor, 128),
         )
-        .where(scope == namespace_id, usage_record.c.attempt_id == attempt_id)
+        .where(scope == namespace, usage_record.c.attempt_id == usage_attempt)
         .order_by(usage_record.c.model)
         .limit(MAX_SAVED_USAGE_ROWS + 1)
     )
-    result = await connection.execute(statement)
-    try:
-        rows = result.mappings().all()
-    finally:
-        result.close()
-    if len(rows) > MAX_SAVED_USAGE_ROWS:
-        raise CostReadRefused()
-    return tuple(stored_usage(row) for row in rows)
+
+    async def read(namespace_id: str, attempt_id: str) -> tuple[StoredUsage, ...]:
+        parameters = {
+            "scope_attempt_id": attempt_id,
+            "namespace_id": namespace_id,
+            "usage_attempt_id": attempt_id,
+        }
+        result = await connection.execute(statement, parameters)
+        try:
+            rows = result.mappings().all()
+        finally:
+            result.close()
+        if len(rows) > MAX_SAVED_USAGE_ROWS:
+            raise CostReadRefused()
+        return tuple(stored_usage(row) for row in rows)
+
+    return read
+
+
+async def read_attempt_usage(
+    connection: AsyncConnection, namespace_id: str, attempt_id: str
+) -> tuple[StoredUsage, ...]:
+    read = prepare_attempt_usage(connection)
+    return await read(namespace_id, attempt_id)

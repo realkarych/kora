@@ -71,6 +71,25 @@ export function stepEvidence(events: RunEvent[], finished: boolean) {
   return result
 }
 
+export function stepKind(definition: GraphDefinition | undefined, nodePath: string | null | undefined): TopologyNode['kind'] | null {
+  if (!definition || !nodePath) return null
+  let body = definition.root
+  const segments = nodePath.split('.')
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index]
+    if (!segment) return null
+    const id = segment.split('@')[0]
+    const node = body.nodes.find(item => item.id === id)
+    if (!node) return null
+    if (index === segments.length - 1) return node.kind
+    if (!node.body) return null
+    const nested = definition.subgraphs.get(node.body)
+    if (!nested) return null
+    body = nested
+  }
+  return null
+}
+
 export function bodyChoices(definition: GraphDefinition, evidence: Map<string, Evidence | null>) {
   const choices = new Map([['', { body: definition.root, prefix: '', label: 'Root graph' }]])
   for (const [name, body] of definition.subgraphs) choices.set(name, { body, prefix: '', label: name + ' · definition' })

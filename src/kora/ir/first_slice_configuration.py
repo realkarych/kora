@@ -4,6 +4,7 @@ from pydantic import MISSING
 
 from kora.ir.agent_chain import agent_chain, literal_agent_config
 from kora.ir.agent_workspace import (
+    MEDIA_OPTIONS,
     local_options,
     repository_request,
     requires_repository,
@@ -182,6 +183,22 @@ class ConfigurationChecks:
         if not isinstance(node, AgentNode):
             return
         config = node.config
+        if not MEDIA_OPTIONS.isdisjoint(config.model_fields_set):
+            if not local_options(config.model_dump(mode="json")) or (
+                config.media is not MISSING
+                and any(
+                    ref.startswith("inputs.")
+                    and (node.inputs is MISSING or ref.split(".")[1] not in node.inputs)
+                    for ref in config.media
+                )
+            ):
+                self.refuse(
+                    "Select one scratch video by relative path or declared input. "
+                    "Only native mode requires a provider and MCP.",
+                    path + ("config", "media"),
+                    node.source,
+                    name,
+                )
         if requires_repository(node):
             if (
                 repository_request(config.model_dump(mode="json", by_alias=True))

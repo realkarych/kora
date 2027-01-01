@@ -4355,8 +4355,9 @@ export async function checkStepActionLayout() {
     const matching = { ...failure, id: row(3, 'attempt.failed').id, kind: 'attempt.failed', reason: 'harness_error' }
     const otherAttempt = { ...matching, id: row(2, 'attempt.failed').id, attempt_id: 'att_' + '1'.repeat(26), reason: 'artifact_invalid' }
     let records: unknown[] = [row(5, 'run.failed'), failure, matching, otherAttempt, start]
+    let rootGraph = chain(['validate'])
     await page.route(pagePath, route => route.fulfill({ json: { ...history, items: records } }))
-    await page.route(version, route => route.fulfill({ json: { ...topology, root: chain(['validate']) } }))
+    await page.route(version, route => route.fulfill({ json: { ...topology, root: rootGraph } }))
     await page.goto(url)
     await page.locator('#map-validate').waitFor()
 
@@ -4412,6 +4413,113 @@ export async function checkStepActionLayout() {
         && firstButton.right <= secondButton.left
         && element.scrollWidth <= element.clientWidth
     }))
+
+    const commandGuidance = 'The command exited with a nonzero status. Command output is not recorded in attempt trace. '
+      + 'Review the command profile and code before reproducing manually in isolation using the recorded revision if present.'
+    const processGuidance = 'The step process exited with a nonzero status. Check the step events and any saved records for this step.'
+    const commandRoot = { nodes: [{ id: 'verify', kind: 'command', body: null }], edges: [] }
+    const commandFailure = { ...row(4, 'node.failed', 'verify', 1), attempt_id: saved.attempt_id }
+    const commandAttempt = { ...commandFailure, id: row(3, 'attempt.failed').id, kind: 'attempt.failed', reason: 'nonzero_exit' }
+    const commandOther = { ...commandAttempt, id: row(2, 'attempt.failed').id, attempt_id: 'att_' + '1'.repeat(26), reason: 'artifact_invalid' }
+    rootGraph = commandRoot
+    records = [
+      row(5, 'run.failed'),
+      { ...commandFailure, reason: 'command_failed' },
+      commandAttempt,
+      commandOther,
+      start,
+    ]
+    await page.setViewportSize({ width: 320, height: 844 })
+    await page.reload()
+    await page.locator('#map-verify').waitFor()
+    assert.equal(await page.locator('.step-actions p').innerText(), commandGuidance)
+    await button('Inspect step and attempts').press('Enter')
+    await inspector.locator('.step-actions p').waitFor()
+    assert.equal(await inspector.locator('.step-actions p').innerText(), commandGuidance)
+    assert(await inspector.evaluate(element => {
+      const text = element.querySelector('.step-actions > p')?.getBoundingClientRect()
+      const buttons = Array.from(element.querySelectorAll('.step-actions > button')).map(item => item.getBoundingClientRect())
+      const [firstButton, secondButton] = buttons
+      if (!text || !firstButton || !secondButton || buttons.length !== 2) return false
+      return text.bottom <= firstButton.top && text.bottom <= secondButton.top
+        && Math.abs(firstButton.top - secondButton.top) <= 2
+        && firstButton.right <= secondButton.left
+        && element.scrollWidth <= element.clientWidth
+    }))
+    await inspector.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: 'att_' + '1'.repeat(26) }).press('Enter')
+    assert.equal(await inspector.locator('.step-actions').count(), 0)
+    await page.keyboard.press('Escape')
+    await inspector.waitFor({ state: 'detached' })
+
+    const omittedReasonFailure: Record<string, unknown> = { ...commandFailure }
+    delete omittedReasonFailure.reason
+    for (const stepFailure of [{ ...commandFailure, reason: null }, omittedReasonFailure]) {
+      records = [row(5, 'run.failed'), stepFailure, commandAttempt, start]
+      await page.setViewportSize({ width: 1280, height: 844 })
+      await page.reload()
+      await page.locator('#map-verify').waitFor()
+      assert.equal(await page.locator('.step-actions p').innerText(), commandGuidance)
+    }
+
+    rootGraph = chain(['validate'])
+    const agentOmittedFailure: Record<string, unknown> = { ...failure }
+    delete agentOmittedFailure.reason
+    for (const [agentFailure, expected] of [
+      [{ ...failure, reason: null }, processGuidance],
+      [agentOmittedFailure, processGuidance],
+      [{ ...failure, reason: 'harness_error' }, 'Check the events for this step.'],
+    ] as const) {
+      records = [row(5, 'run.failed'), agentFailure, { ...matching, reason: 'nonzero_exit' }, start]
+      await page.setViewportSize({ width: 1280, height: 844 })
+      await page.reload()
+      await page.locator('#map-validate').waitFor()
+      assert.equal(await page.locator('.step-actions p').innerText(), expected)
+    }
+
+    rootGraph = commandRoot
+    for (const [caseRecords, expected] of [
+      [
+        [row(5, 'run.failed'), { ...commandFailure, reason: 'command_failed' }, { ...commandAttempt, reason: 'command_failed' }, start],
+        'Check the events for this step.',
+      ],
+      [
+        [row(5, 'run.failed'), { ...commandFailure, attempt_id: null, reason: 'command_failed' }, row(3, 'wait.timed_out', 'verify', 1), start],
+        'The wait for an event timed out. A late signal cannot resume this step.',
+      ],
+      [
+        [row(5, 'run.failed'), { ...commandFailure, reason: 'worker_shutdown' }, commandAttempt, start],
+        'Check the events for this step.',
+      ],
+      [
+        [row(5, 'run.failed'), { ...commandFailure, reason: 'command_failed' }, { ...commandAttempt, attempt_id: 'att_' + '1'.repeat(26) }, start],
+        'Check the events for this step.',
+      ],
+    ] as const) {
+      records = [...caseRecords]
+      await page.setViewportSize({ width: 1280, height: 844 })
+      await page.reload()
+      await page.locator('#map-verify').waitFor()
+      assert.equal(await page.locator('.step-actions p').innerText(), expected)
+    }
     diagnostics.check()
+  }, false, true, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const start = row(1, 'run.started')
+    const commandFailure = { ...row(4, 'node.failed', 'verify', 1), attempt_id: saved.attempt_id, reason: 'command_failed' }
+    const commandAttempt = { ...commandFailure, id: row(3, 'attempt.failed').id, kind: 'attempt.failed', reason: 'nonzero_exit' }
+    const processGuidance = 'The step process exited with a nonzero status. Check the step events and any saved records for this step.'
+    await page.route(pagePath, route => route.fulfill({ json: { ...history, items: [row(5, 'run.failed'), commandFailure, commandAttempt, start] } }))
+    await page.route(version, route => route.fulfill({ status: 404, json: { error: {
+      code: 'API001', message: 'Not found.', location: null, details: {}, request_id: 'req_missing', retryable: false,
+    } } }))
+    await page.goto(url)
+    await page.locator('.graph-notice').getByText(/Recorded events are still available/u).waitFor()
+    const failedRow = page.getByRole('list', { name: 'Run events' }).locator('li').nth(1)
+    await failedRow.getByRole('button', { name: /Inspect step for/u }).click()
+    const inspector = page.locator('#event-inspector')
+    await inspector.locator('.step-actions p').waitFor()
+    assert.equal(await inspector.locator('.step-actions p').innerText(), processGuidance)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
   }, false, true, true)
 }

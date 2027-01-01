@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import sys
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -9,9 +11,11 @@ from sqlalchemy import select
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
+from kora.client.errors import ApiError
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import (
+    attempt_dispatcher,
     fan_out_item,
     graph_state_entry,
     personal_notification_delivery,
@@ -19,8 +23,11 @@ from kora.db.tables import (
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.run_cancellation import CancelRunRequest
 from kora.models.runs import AcceptedRun, TriggerRequest
+from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.workspace import AgentWorkspace
+from kora.plugins.publisher.offline import Simulation
 from kora.protocols.publisher import GitHubIssueTarget
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
@@ -28,9 +35,22 @@ from kora.standalone.personal_repositories import PersonalRepositories
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_mcp import running_worker
 from tests.api.personal_wave2_support import LOOP
+from tests.api.support import lifespan
 from tests.api.test_personal_publication import Tracker, action, fixture, submission
 from tests.api.test_report_scenario import recorded_service
+from tests.cli.test_video_modes import source as video_source
 from tests.client.support import running_app
+from tests.engine.graph_output_cases import child
+from tests.plugins.harness.codex.test_native_video import (
+    INSPECTION_FAILURES,
+    INSPECTION_SNAPSHOTS,
+    ISOLATED_FAILURES,
+    NATIVE_TURN_START,
+    isolation_refusal_script,
+)
+from tests.plugins.harness.codex.test_selected_startup import PRIVATE_CANARY
+from tests.plugins.harness.test_coding_media import JPEG_FRAME
+from tests.plugins.harness.test_video import VIDEO
 from tests.plugins.publisher.test_live import ISSUE, PAT, PR, ROOT
 from tests.plugins.vcs.git_support import git
 from tests.plugins.vcs.test_personal_worktree import checkout
@@ -107,9 +127,37 @@ def project(root: Path) -> PersonalRepositories:
     )
 
 
+@pytest.mark.parametrize("graph_name", ["dead_code", "component_hardening"])
+def test_coding_recipes_publish_the_reviewed_change_and_full_report(
+    graph_name: str,
+) -> None:
+    request = definition(graph_name)
+
+    nodes = child(request.ir, "graph", "nodes")
+    publish = child(nodes, "publish", "inputs")
+    review = child(nodes, "review", "inputs")
+
+    assert publish["change"] == {"type": "VcsRef", "from": "edit", "output": "change"}
+    assert publish["verification"] == review["tests"]
+    assert publish["verification"] == {
+        "type": "StructuredOutput",
+        "from": "verify",
+        "output": "report",
+    }
+    assert publish["review"] == {
+        "type": "StructuredOutput",
+        "from": "review",
+        "output": "summary",
+    }
+
+
 @pytest.mark.asyncio
-async def test_dead_code(
-    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+@pytest.mark.parametrize("graph_name", ["dead_code", "component_hardening"])
+async def test_coding_recipes_deduplicate_verified_patches(
+    graph_name: str,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
 ) -> None:
     root = storage_dir.resolve()
     clock = SystemClock()
@@ -119,25 +167,29 @@ async def test_dead_code(
     projects = project(root)
     repo = root / "demo"
     initial = git(root, "rev-parse", "HEAD", cwd=repo)
-    request = definition("dead_code")
+    request = definition(graph_name)
     turns: list[str] = []
+    workspaces: list[AgentWorkspace] = []
     commits: list[str] = []
+    patches: list[Path] = []
     phase = "bad"
-
-    def edit(space: AgentWorkspace) -> None:
-        commits.append(git(root, "rev-parse", "HEAD", cwd=space.root))
-        if len(commits) == 1:
-            git(root, "commit", "--allow-empty", "-m", "advance", cwd=repo)
-        elif len(commits) in (4, 7, 11):
-            (space.root / "data").write_text(phase)
-        elif len(commits) in (8, 12):
-            assert (space.root / "data").read_text() == phase
+    evidence = "unused"
 
     def answer(prompt: str) -> tuple[str, None]:
-        if len(turns) == 1:
+        workspace = workspaces[-1].root
+        commits.append(git(root, "rev-parse", "HEAD", cwd=workspace))
+        if len(commits) == 1:
+            git(root, "commit", "--allow-empty", "-m", "advance", cwd=repo)
             return "{}", None
         if prompt.startswith("Audit"):
-            return '{"evidence":"unused","proven":true,"key":"unused-code"}', None
+            return json.dumps({"evidence": evidence, "proven": True}), None
+        if prompt.startswith("Implement"):
+            (workspace / "data").write_text(phase)
+            patches.append(workspace.with_suffix(".patch"))
+        if prompt.startswith("Review"):
+            assert (workspace / "data").read_text() == phase
+            if phase == "withheld":
+                return '{"evidence":"regression","approved":false}', None
         return '{"evidence":"confirmed","approved":true}', None
 
     database = Database(settings, observe_sqlite_serving=True)
@@ -150,7 +202,7 @@ async def test_dead_code(
         turns,
         asyncio.Queue(),
         projects=projects,
-        edit=edit,
+        edit=workspaces.append,
     )
 
     try:
@@ -164,29 +216,61 @@ async def test_dead_code(
                 await client.deploy("default", request)
                 bad = await start_run(client, request.graph, "bad", {}, fails=True)
                 events = (await client.list_run_events("default", bad)).response.items
-                assert not host.writes
+                failed_writes = len(host.writes)
                 phase = "good"
                 head = git(root, "rev-parse", "HEAD", cwd=repo)
                 first = await start_run(client, request.graph, "good", {})
                 created = await action(client, first)
+                writes = len(host.writes)
                 git(root, "commit", "--allow-empty", "-m", "next", cwd=repo)
                 other = git(root, "rev-parse", "HEAD", cwd=repo)
-                phase = "other"
+                evidence = "no callers found"
                 second = await start_run(client, request.graph, "repeat", {})
                 reused = await action(client, second)
+                repeat_writes = len(host.writes)
+                phase = "other"
+                third = await start_run(client, request.graph, "different", {})
+                distinct = await action(client, third)
+                phase = "withheld"
+                rejected = await start_run(client, request.graph, "withheld", {})
+                note = (await client.get_run_result("default", rejected)).response
+                actions = (await client.list_run_actions("default", rejected)).response
     finally:
         await database.close_sqlite_serving()
 
-    assert commits == [initial] * 4 + [head] * 3 + [created.bound_commit_sha] + [
-        other
-    ] * 3 + [reused.bound_commit_sha]
+    assert len(commits) == 20
+    assert commits[:4] == [initial] * 4
+    assert commits[4:8] == [head] * 3 + [created.bound_commit_sha]
+    assert commits[8:12] == [other] * 3 + [reused.bound_commit_sha]
+    assert commits[12:16] == [other] * 3 + [distinct.bound_commit_sha]
+    assert commits[16:19] == [other] * 3
+    assert commits[19] != other
     assert len({initial, head, other}) == 3
     assert any(e.node_path == "verify" and e.kind == "attempt.failed" for e in events)
+    assert failed_writes == 0
+    reviews = [prompt for prompt in turns if prompt.startswith("Review")]
+    assert len(reviews) == 4
+    assert "unused" in reviews[0]
+    assert "no callers found" in reviews[1]
+    assert "no callers found" in reviews[2]
+    _, original, repeat, different, _ = [path.read_bytes() for path in patches]
+    assert original == repeat != different
+    assert created.dedup_key == reused.dedup_key == sha256(original).hexdigest()
+    assert distinct.dedup_key == sha256(different).hexdigest()
+    assert distinct.dedup_key != created.dedup_key
     assert created.number == reused.number == 7
+    assert created.publication_status == distinct.publication_status == "published"
     assert reused.publication_status == "reused"
-    assert [body["draft"] for path, body in host.writes if path == ROOT + "/pulls"] == [
-        True
-    ]
+    assert reused.deduplicated
+    assert reused.observed_head_sha == created.bound_commit_sha
+    assert reused.bound_commit_sha != reused.observed_head_sha
+    assert repeat_writes == writes
+    assert distinct.number == 8
+    drafts = [body for path, body in host.writes if path == ROOT + "/pulls"]
+    assert [body["draft"] for body in drafts] == [True, True]
+    assert drafts[0]["head"] != drafts[1]["head"]
+    assert note.output == {"reason": "regression"}
+    assert not actions.items
 
 
 @pytest.mark.asyncio
@@ -207,7 +291,7 @@ async def test_component_hardening(
         clock,
         api_capture,
         [
-            '{"evidence":"none","key":"none","proven":false}',
+            '{"evidence":"none","proven":false}',
             '{"approved":false,"evidence":"none"}',
         ]
         * 5,
@@ -298,7 +382,7 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
         clock,
         api_capture,
         [
-            '{"evidence":"confirmed candidate","key":"candidate-1","proven":true}',
+            '{"evidence":"confirmed candidate","proven":true}',
             '{"evidence":"looks real","approved":true}',
             '{"evidence":"leaving tree unchanged","approved":false}',
         ],
@@ -408,6 +492,366 @@ async def test_discovery_preflight_requires_media_and_harness(
 
 
 @pytest.mark.asyncio
+async def test_native_video_preflight_checks_literal_formats(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    database = Database(settings, observe_sqlite_serving=True)
+    media = storage_dir.resolve() / "media"
+    media.mkdir()
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        [],
+        [],
+        asyncio.Queue(),
+        environment={"HOME": str(storage_dir), "KORA_MEDIA_ROOT": str(media)},
+    )
+    executable = storage_dir / "unused"
+    executable.write_bytes(b"recorded")
+    executable.chmod(0o700)
+    names = ("clip.mov", "clip.mkv", "clip.MP4", "clip.webm", "inputs.data.file")
+    requests: list[DeployRequest] = []
+    for index, name in enumerate(names):
+        if not name.startswith("inputs."):
+            (media / name).write_bytes(b"offline")
+        code = video_source(
+            "codex",
+            f'media=["{name}"], media_mode=MediaMode.NATIVE, '
+            'media_provider="video-understanding", mcp=True',
+        )
+        requests.append(submission(storage_dir / f"graph{index}.py", code, "repair"))
+
+    try:
+        async with (
+            running_app(service.application(preparer)) as url,
+            KoraClient(url, issued.cli_credential) as client,
+        ):
+            results = [
+                (await client.preflight("default", request)).response.installation
+                for request in requests
+            ]
+    finally:
+        await database.close_sqlite_serving()
+
+    assert [result.valid for result in results] == [False, False, True, True, True]
+    for result in results[:2]:
+        (error,) = result.errors
+        assert error.code == "IR028"
+        assert "MP4" in str(error.hint)
+        assert "WebM" in str(error.hint)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "missing-ack",
+        "same-thread",
+        "unsupported",
+        "unsupported-exit",
+        "history",
+        "buffered-history",
+        "premature-turn",
+        "buffered-command",
+        "buffered-message",
+        "buffered-completion",
+        "turn-command",
+        "turn-message",
+        "summary-message",
+        *INSPECTION_FAILURES,
+        *INSPECTION_SNAPSHOTS,
+        *ISOLATED_FAILURES,
+    ],
+)
+@pytest.mark.asyncio
+async def test_native_isolation_refusal_never_repeats_inspection(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer, refusal: str
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    media = storage_dir.resolve() / "media"
+    media.mkdir()
+    source = media / "clip.mp4"
+    source.write_bytes(VIDEO)
+    log = storage_dir / "inspections"
+    staged: list[Path] = []
+
+    def record(workspace: AgentWorkspace) -> None:
+        assert workspace.video
+        assert workspace.video.source
+        staged.append(workspace.video.source)
+
+    code = "from kora.policy import Retry, RetryOn\n" + video_source(
+        "codex",
+        'media=["clip.mp4"], media_mode=MediaMode.NATIVE, '
+        'media_provider="video-understanding", mcp=True, '
+        "retry=Retry(max_attempts=2, retry_on=[RetryOn.HARNESS_ERROR])",
+    )
+    request = submission(storage_dir / "graph.py", code, "repair")
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ["{}", "{}"],
+        [],
+        asyncio.Queue(),
+        edit=record,
+        codex_script=isolation_refusal_script(log, refusal),
+        environment={"HOME": str(storage_dir), "KORA_MEDIA_ROOT": str(media)},
+    )
+
+    try:
+        async with (
+            running_app(service.application(preparer)) as url,
+            running_worker(service),
+            KoraClient(url, issued.cli_credential) as client,
+        ):
+            await client.deploy("default", request)
+            run = await start_run(client, "repair", "refused", {}, fails=True)
+            events = (await client.list_run_events("default", run)).response.items
+    finally:
+        await database.close_sqlite_serving()
+
+    assert len(staged) == 1
+    assert log.read_text().splitlines() == [str(staged[0])]
+    assert PRIVATE_CANARY not in str(events)
+    assert PRIVATE_CANARY not in str(api_capture.finish())
+    assert [item.reason for item in events if item.kind == "attempt.failed"] == [
+        "config_error"
+    ]
+    assert not staged[0].exists()
+    assert source.read_bytes() == VIDEO
+
+
+@pytest.mark.asyncio
+async def test_cancel_unacknowledged_native_turn_releases_the_only_slot(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    media = storage_dir.resolve() / "media"
+    media.mkdir()
+    source = media / "clip.mp4"
+    source.write_bytes(VIDEO)
+    marker = storage_dir / "waiting"
+    script = (
+        NATIVE_TURN_START
+        + f"""
+import signal
+if not os.path.exists({str(marker)!r}):
+    with open({str(marker)!r}, "x") as waiting:
+        waiting.write(str(os.getpid()))
+    signal.pause()
+turn, usage = responses["turn"].splitlines()
+respond(14, json.loads(turn)["result"])
+print(usage, flush=True)
+send("answer")
+"""
+    )
+    code = video_source(
+        "codex",
+        'media=["clip.mp4"], media_mode=MediaMode.NATIVE, '
+        'media_provider="video-understanding", mcp=True',
+    )
+    request = submission(storage_dir / "graph.py", code, "repair")
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    staged: list[Path] = []
+
+    def record(workspace: AgentWorkspace) -> None:
+        assert workspace.video
+        assert workspace.video.source
+        staged.append(workspace.video.source.parent)
+
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ["{}", '{"tested":true}'],
+        [],
+        delivered,
+        edit=record,
+        codex_script=script,
+        environment={"HOME": str(storage_dir), "KORA_MEDIA_ROOT": str(media)},
+    )
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            running_worker(service),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as client,
+        ):
+            await client.deploy("default", request)
+            first = (
+                await client.trigger(
+                    "default",
+                    "repair",
+                    TriggerRequest(params=OpaqueObject({})),
+                    "first",
+                )
+            ).response
+            assert isinstance(first, AcceptedRun)
+            async with asyncio.timeout(30):
+                while not marker.exists() or not marker.stat().st_size:
+                    await asyncio.sleep(0.01)
+            pid = int(marker.read_text())
+            os.kill(pid, 0)
+            preview = await client.preview_run_cancellation("default", first.run_id)
+
+            async with asyncio.timeout(10):
+                receipt = await client.cancel_run(
+                    "default",
+                    first.run_id,
+                    CancelRunRequest(revision=preview.response.revision),
+                )
+                cancelled = await delivered.get()
+                after = await client.preview_run_cancellation("default", first.run_id)
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+            async with database.read_transaction() as reader:
+                closed = (
+                    await reader.execute(
+                        select(
+                            attempt_dispatcher.c.closed_at,
+                            attempt_dispatcher.c.evidence,
+                        ).where(attempt_dispatcher.c.attempt_id == cancelled.attempt_id)
+                    )
+                ).one()
+            async with asyncio.timeout(30):
+                second = await start_run(client, "repair", "second", {})
+                finished = await delivered.get()
+    finally:
+        await database.close_sqlite_serving()
+
+    assert receipt.response.status == "cancellation_requested"
+    assert after.response.run_status == "cancelled"
+    assert after.response.outstanding_attempts == 0
+    assert closed.closed_at is not None
+    assert closed.evidence is not None
+    assert first.run_id == "run_" + cancelled.run_id
+    assert second == "run_" + finished.run_id
+    assert len(staged) == 2
+    assert all(not path.exists() for path in staged)
+    assert source.read_bytes() == VIDEO
+
+
+def test_video_ideas_declares_required_channel_directories() -> None:
+    path = GRAPHS / "video_ideas" / "graph.py"
+
+    compiled = compile_graph(path)
+
+    assert isinstance(compiled, CompiledGraph), compiled
+    params = child(compiled.document, "graph", "params")
+    assert params["required"] == ["channels"]
+    channels = child(params, "properties", "channels")
+    assert channels["type"] == "array"
+    assert channels["items"] == {"type": "string"}
+    assert channels["maxItems"] == 32
+    assert '["talks", "demos"]' in str(channels["description"])
+
+
+@pytest.mark.asyncio
+async def test_video_ideas_validates_channels_before_creating_a_run(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
+) -> None:
+    request = definition("video_ideas")
+    root = storage_dir.resolve()
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    media = root / "media"
+    media.mkdir()
+    for name in ("talks", "demos"):
+        (media / name).mkdir()
+    for name in ("unused", "ffprobe", "ffmpeg"):
+        (root / name).symlink_to(sys.executable)
+    turns: list[str] = []
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        [],
+        turns,
+        asyncio.Queue(),
+        projects=PersonalRepositories(search_path=str(root)),
+        environment={"KORA_MEDIA_ROOT": str(media), "HOME": str(root)},
+    )
+    publisher = Simulation(
+        GitHubIssueTarget.model_validate(
+            ISSUE.model_dump() | {"allowed_labels": LABELS}
+        )
+    )
+    service.bindings[publisher.target.name] = publisher.binding()
+    app = service.application(preparer)
+    invalid = (
+        OpaqueObject(),
+        OpaqueObject({"channels": "talks"}),
+        OpaqueObject({"channels": [1]}),
+        OpaqueObject({"channels": [f"channel-{i}" for i in range(33)]}),
+    )
+    failures: list[ApiError] = []
+
+    try:
+        async with (
+            lifespan(app),
+            KoraClient(
+                "http://127.0.0.1", issued.cli_credential, asgi_app=app
+            ) as client,
+        ):
+            await service.recover()
+            await client.deploy("default", request)
+            for index, params in enumerate(invalid):
+                with pytest.raises(ApiError) as refused:
+                    await client.trigger(
+                        "default",
+                        request.graph,
+                        TriggerRequest(params=params),
+                        f"bad-{index}",
+                    )
+                failures.append(refused.value)
+            before = (await client.list_runs("default", graph=request.graph)).response
+            async with running_worker(service):
+                empty = await start_run(
+                    client, request.graph, "empty", {"channels": []}
+                )
+                normal = await start_run(
+                    client, request.graph, "normal", {"channels": ["talks", "demos"]}
+                )
+    finally:
+        await database.close_sqlite_serving()
+
+    assert not before.items
+    assert all((error.status, error.code) == (422, "API003") for error in failures)
+    details = [child(error.body, "error", "details") for error in failures]
+    assert [(issue["field_path"], issue["rule"]) for issue in details] == [
+        ("params.channels", "required"),
+        ("params.channels", "type"),
+        ("params.channels[0]", "type"),
+        ("params.channels", "maxItems"),
+    ]
+    assert empty != normal
+    assert not turns
+    assert not publisher.pages
+
+
+@pytest.mark.asyncio
 async def test_video_ideas(
     storage_dir: Path,
     api_capture: Capture,
@@ -424,9 +868,9 @@ async def test_video_ideas(
     (media / "demo").mkdir()
     (media / "demo" / "clip.mp4").mkdir()
     (media / "demo" / "link.mp4").symlink_to("0.mp4")
-    skill = root / ".codex" / "skills" / "video-understanding" / "SKILL.md"
-    skill.parent.mkdir(parents=True)
-    skill.write_text("Inspect attached videos.")
+    tools = root / "bin"
+    tools.mkdir()
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     data = b"\x00\x00\x00\x14ftypisom" + bytes(8)
     (media / "demo" / "9.mp4").write_bytes(b"invalid")
     for index in range(9):
@@ -435,13 +879,17 @@ async def test_video_ideas(
     staged: list[Path] = []
 
     def inspect(space: AgentWorkspace) -> None:
-        [video] = space.media
-        assert video.stat().st_mode & 0o777 == 0o400
-        assert video.read_bytes().startswith(data)
-        assert space.skills == (skill,)
-        assert space.mcp_servers == ("video-understanding",)
-        assert space.mcp
-        staged.append(video)
+        assert space.video
+        assert space.video.source is None
+        assert not space.media
+        assert not space.skills
+        assert not space.mcp_servers
+        assert not space.mcp
+        (frame,) = space.images
+        assert frame.stat().st_mode & 0o777 == 0o400
+        assert frame.read_bytes() == JPEG_FRAME
+        assert list(frame.parent.iterdir()) == [frame]
+        staged.append(frame)
 
     def answer(prompt: str) -> tuple[str, None]:
         if len(turns) == 1:
@@ -464,7 +912,8 @@ async def test_video_ideas(
         api_capture,
         answer,
         turns,
-        asyncio.Queue(),
+        delivered,
+        projects=PersonalRepositories(search_path=str(tools)),
         edit=inspect,
         environment={"KORA_MEDIA_ROOT": str(media), "HOME": str(root)},
     )
@@ -477,9 +926,16 @@ async def test_video_ideas(
                 KoraClient(url, issued.cli_credential) as client,
             ):
                 missing = await client.preflight("default", request)
-                (root / ".codex" / "config.toml").write_text(
-                    '[mcp_servers.video-understanding]\ncommand="/bin/echo"\n'
-                )
+                for name, script in (
+                    (
+                        "ffprobe",
+                        r'print("[FRAME]\n0.000000\n1280\n720\nyuv420p\n[/FRAME]")',
+                    ),
+                    ("ffmpeg", f"import sys\nsys.stdout.buffer.write({JPEG_FRAME!r})"),
+                ):
+                    program = tools / name
+                    program.write_text(f"#!{sys.executable}\n{script}\n")
+                    program.chmod(0o700)
                 executable = storage_dir / "unused"
                 executable.write_bytes(b"recorded")
                 executable.chmod(0o700)
@@ -509,6 +965,17 @@ async def test_video_ideas(
                         .mappings()
                         .one()
                     )
+                claims = [delivered.get_nowait() for _ in range(delivered.qsize())]
+                attempt = next(
+                    claim
+                    for claim in claims
+                    if claim.resolved_config.get("media_mode") == "frames"
+                )
+                trace = (
+                    await client.attempt_trace(
+                        "default", run, "att_" + attempt.attempt_id, view="turns"
+                    )
+                ).response.model_dump_json()
                 (media / "demo" / "9.mp4").write_bytes(data + b"9")
                 await start_run(client, request.graph, "again", params)
                 await start_run(client, request.graph, "empty", params)
@@ -516,7 +983,12 @@ async def test_video_ideas(
         await database.close_sqlite_serving()
 
     assert not missing.response.installation.valid
-    assert "MCP" in str(missing.response.installation.errors)
+    assert "ffmpeg" in str(missing.response.installation.errors)
+    label = "Image 1 at 0.000000 s SHA-256 " + sha256(JPEG_FRAME).hexdigest()
+    for text in (*turns, trace):
+        assert label in text
+        assert "Video mode frames. Audio was not inspected." in text
+        assert str(media) not in text
     assert seen == {f"demo/{i}.mp4" for i in range(9)}
     assert states.count("succeeded") == 9
     assert states.count("failed") == 1

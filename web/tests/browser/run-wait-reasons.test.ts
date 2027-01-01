@@ -11,7 +11,7 @@ import type * as Steps from '../../src/stepEvidence.ts'
 Object.assign(globalThis, { document: { querySelector: () => null } })
 const { module: { readBrowserRunEvents } } = await runnerImport<typeof Api>('./src/api/runEvents.ts')
 const { module: { attemptOutcome, failureReason, waitTimedOut } } = await runnerImport<typeof States>('./src/runStates.ts')
-const { module: { stepEvidence } } = await runnerImport<typeof Steps>('./src/stepEvidence.ts')
+const { module: { stepEvidence, stepKind } } = await runnerImport<typeof Steps>('./src/stepEvidence.ts')
 const { module: { NodeStatus } } = await runnerImport<{
   NodeStatus: FunctionComponent<{ data?: Steps.Evidence | null }>
 }>('./src/GraphCanvas.tsx')
@@ -181,4 +181,32 @@ await test('attempt outcomes surface each attempt reason without borrowing acros
   assert.equal(stepOnlySummary, '')
   assert.equal(unsettled, '')
   assert.equal(absent, '')
+})
+
+await test('stepKind resolves root and nested topology nodes and returns null when unknown', () => {
+  const definition = {
+    root: {
+      nodes: [
+        { id: 'audit', kind: 'agent' as const, body: null },
+        { id: 'verify', kind: 'command' as const, body: null },
+        { id: 'loop', kind: 'subgraph' as const, body: 'inner' },
+      ],
+      edges: [],
+      layers: new Map<string, number>(),
+    },
+    subgraphs: new Map([
+      ['inner', {
+        nodes: [{ id: 'check', kind: 'command' as const, body: null }],
+        edges: [],
+        layers: new Map<string, number>(),
+      }],
+    ]),
+  }
+
+  assert.equal(stepKind(definition, 'verify'), 'command')
+  assert.equal(stepKind(definition, 'audit'), 'agent')
+  assert.equal(stepKind(definition, 'loop@2.check'), 'command')
+  assert.equal(stepKind(definition, 'missing'), null)
+  assert.equal(stepKind(definition, null), null)
+  assert.equal(stepKind(undefined, 'verify'), null)
 })

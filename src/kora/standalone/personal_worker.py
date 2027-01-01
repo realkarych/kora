@@ -22,6 +22,7 @@ from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.first_agent import (
     FirstAgentInstallation,
     NamedInputs,
+    PersonalDraft,
     PersonalRequest,
     UnavailableDraft,
     prepare_personal_request,
@@ -164,9 +165,16 @@ class PersonalWorker:
         with TemporaryDirectory(prefix=f"kora-{attempt}-") as scratch:
             if claim is not None and LOCAL_FIELDS.intersection(claim.resolved_config):
                 draft = self.channel.draft
-                inputs = (
+                inputs: JsonObject = (
                     draft.values if isinstance(draft, NamedInputs) else claim.params
                 )
+                if "media_mode" in claim.resolved_config and not isinstance(
+                    draft, NamedInputs
+                ):
+                    if isinstance(draft, PersonalDraft):
+                        inputs = {"data": claim.params, "draft": draft.summary}
+                    else:
+                        inputs = {key: claim.params for key in claim.input_bindings}
                 try:
                     workspace = await complete(
                         asyncio.to_thread(
@@ -175,17 +183,30 @@ class PersonalWorker:
                             inputs,
                             workspace,
                             Path(scratch).resolve(),
+                            prompt=request.prompt,
                         )
                     )
+                    if workspace.video is not None and workspace.video.mode == "frames":
+                        workspace = await self.channel.repositories.prepare_frames(
+                            workspace, deadline=deadline, stop=stop
+                        )
                 except asyncio.CancelledError:
                     await complete(asyncio.to_thread(self._unstarted, closure))
                     raise
                 except (ValueError, OSError, WorktreeError, RuntimeError):
                     await complete(asyncio.to_thread(self._unstarted, closure))
+                    if "media_mode" in claim.resolved_config:
+                        raise PersonalTurnError(
+                            "media_unavailable", stage=TurnStage.MEDIA_INPUT
+                        ) from None
                     raise PersonalTurnError("media_unavailable") from None
+            video = workspace.video if workspace is not None else None
+            prompt = request.prompt
+            if video is not None and video.mode == "frames":
+                prompt += "\n\n" + video.description
             turn = await operation(
                 executable=self.executable,
-                prompt=request.prompt,
+                prompt=prompt,
                 options=request.options,
                 output_schema=request.schema,
                 sink=sink,
@@ -195,15 +216,17 @@ class PersonalWorker:
                 worktree=workspace,
                 search_path=self.channel.repositories.search_path,
             )
-        if repo is None or workspace is None:
-            return turn
         if isinstance(turn, SessionResult):
             success = turn.error_class is None and turn.output is not None
         else:
             success = (
                 turn.result.failure_class is None and turn.result.output is not None
             )
-        if not success:
+        if success and video is not None and not video.delivered:
+            raise PersonalTurnError(
+                "media_not_delivered", stage=TurnStage.MEDIA_DELIVERY
+            )
+        if not success or repo is None or workspace is None:
             return turn
         if stop.is_set():
             raise PersonalTurnError("turn_stopped")
@@ -558,6 +581,15 @@ class PersonalWorker:
                 outcome = ErrorClass.HARNESS_ERROR
                 if self.stop.is_set():
                     reason = ExecutionFailureReason.WORKER_SHUTDOWN
+                elif failure.stage in (
+                    TurnStage.MEDIA_INPUT,
+                    TurnStage.MEDIA_PROVIDER,
+                    TurnStage.MEDIA_DELIVERY,
+                ):
+                    stage = failure.stage
+                    if stage == TurnStage.MEDIA_PROVIDER:
+                        codex_refusal = failure.codex_refusal
+                        outcome = ErrorClass.CONFIG_ERROR
                 elif harness == "claude" and failure.args in (
                     ("claude_authentication_failed",),
                     ("claude_login_required",),

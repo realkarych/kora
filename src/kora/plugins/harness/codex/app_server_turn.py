@@ -1,10 +1,10 @@
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, TypeVar, cast
 
 from kora.plugins.harness.codex.app_server_messages import (
     CompletedMessage,
@@ -21,6 +21,7 @@ from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure, ChatGPTRef
 from kora.plugins.harness.media_staging import MEDIA_TYPES
 from kora.plugins.harness.trace_capture import bind_codex
 
+_T = TypeVar("_T")
 TerminalStatus = Literal["completed", "failed", "interrupted"]
 TERMINAL_METHOD = "turn/completed"
 MAX_FINAL_MESSAGE_BYTES = 1_048_576
@@ -43,6 +44,25 @@ class TurnError(Exception):
     def __init__(self, reason: TurnFailure) -> None:
         self.reason = reason
         super().__init__(reason.value)
+
+
+async def wait_for_startup(
+    operation: Coroutine[object, object, _T],
+    stop: asyncio.Event,
+    *,
+    prefer_reply: bool = False,
+) -> _T:
+    reading = asyncio.create_task(operation, name="codex-rpc-read")
+    stopping = asyncio.create_task(stop.wait(), name="codex-rpc-stop")
+    try:
+        await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        if not reading.done() or (stop.is_set() and not prefer_reply):
+            raise TurnError(TurnFailure.STOP_BEFORE_START)
+        return reading.result()
+    finally:
+        reading.cancel()
+        stopping.cancel()
+        await asyncio.gather(reading, stopping, return_exceptions=True)
 
 
 @dataclass(frozen=True, repr=False)
@@ -154,6 +174,7 @@ async def observe_app_server_turn(
     deadline: float,
     observe: Callable[[Notification], bool | None] | None = None,
     observe_before_send: Callable[[Notification], bool | None] | None = None,
+    validate_turn: Callable[[object], None] | None = None,
     on_waiting: Callable[[], None] | None = None,
     on_started: Callable[[str], None] | None = None,
     stop: asyncio.Event | None = None,
@@ -187,6 +208,11 @@ async def observe_app_server_turn(
 
     def observe_pending(notification: Notification) -> bool | None:
         nonlocal completion
+        if validate_turn is not None and notification.method in (
+            "turn/started",
+            TERMINAL_METHOD,
+        ):
+            validate_turn(notification.params)
         if notification.method != TERMINAL_METHOD:
             return observe(notification) if observe is not None else None
         if completion is not None:
@@ -197,22 +223,29 @@ async def observe_app_server_turn(
         completion = terminal
         return None
 
-    turn_id = started_turn_id(
-        await rpc.call(
-            "turn/start",
-            params,
-            deadline=deadline,
-            observe=observe_pending,
-            observe_before_send=observe_buffered,
-            before_write=before_start_write,
-        )
+    start = rpc.call(
+        "turn/start",
+        params,
+        deadline=deadline,
+        observe=observe_pending,
+        observe_before_send=observe_buffered,
+        before_write=before_start_write,
+        check_buffered=validate_turn is not None,
     )
+    if stop is None or (before_start_write is None and stop.is_set()):
+        reply = await start
+    else:
+        reply = await wait_for_startup(start, stop, prefer_reply=True)
+    turn_id = started_turn_id(reply)
+    if validate_turn is not None:
+        validate_turn(reply)
+    del reply
     if completion is not None and completion.turn_id != turn_id:
         raise TurnError(TurnFailure.IDENTITY_MISMATCH)
     rpc.check_deadline(deadline)
-    bind_codex(thread_id, turn_id)
     if on_started is not None:
         on_started(turn_id)
+    bind_codex(thread_id, turn_id)
     if completion is None and on_waiting is not None:
         on_waiting()
     if completion is None and decline_turn is not None:

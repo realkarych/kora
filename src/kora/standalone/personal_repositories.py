@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import stat
 from dataclasses import dataclass, replace
@@ -6,9 +7,11 @@ from pathlib import Path
 
 from kora.client.personal import PersonalStartupRefusal as Refusal
 from kora.ir.agent_workspace import (
+    VIDEO_SUFFIXES,
     RepositoryGrant,
     RepositoryRequest,
     command_profiles,
+    local_options,
     project_name,
     repository_grant,
 )
@@ -19,6 +22,7 @@ from kora.ir.vcs_ref_json import JsonRefusal, decode_strict_json
 from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES, InvalidImage, check_image
 from kora.plugins.harness.coding_media import SKILL_BYTES as SKILL_BYTES
 from kora.plugins.harness.media_staging import MEDIA_TYPES, stage_media
+from kora.plugins.harness.video import VideoInput, extract_frames
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.plugins.vcs.git.personal import (
     PersonalRepository,
@@ -168,6 +172,8 @@ class PersonalRepositories:
         inputs: JsonObject,
         workspace: AgentWorkspace | None,
         root: Path,
+        *,
+        prompt: str = "",
     ) -> AgentWorkspace:
         if workspace is None:
             workspace = AgentWorkspace.scratch(
@@ -201,11 +207,46 @@ class PersonalRepositories:
             )
             for name in _names(config.get("media", []))
         )
+        if "media_mode" in config:
+            if (
+                not local_options(config)
+                or len(sources) != 1
+                or sources[0].suffix.lower() not in VIDEO_SUFFIXES
+                or str(sources[0]) in prompt
+                or json.dumps(str(sources[0]), ensure_ascii=False)[1:-1] in prompt
+            ):
+                raise WorktreeError()
+            mode = config["media_mode"]
+            if mode not in ("frames", "native"):
+                raise WorktreeError()
+            provider = config.get("media_provider")
+            (source,) = stage_media(sources, root)
+            return replace(
+                workspace,
+                video=VideoInput(
+                    mode, provider if isinstance(provider, str) else None, source
+                ),
+            )
         return replace(
             workspace,
             media=stage_media(sources, root),
             mcp_servers=_names(config.get("required_mcp", [])),
         )
+
+    async def prepare_frames(
+        self, workspace: AgentWorkspace, *, deadline: float, stop: asyncio.Event
+    ) -> AgentWorkspace:
+        video = workspace.video
+        if video is None or video.mode != "frames" or video.source is None:
+            raise WorktreeError()
+        source = video.source
+        frames = await extract_frames(
+            source, self.search_path, deadline=deadline, stop=stop
+        )
+        source.unlink()
+        video.source = None
+        images = video.prepare(frames, source.parent)
+        return replace(workspace, images_root=source.parent, images=images)
 
     @property
     def projects(self) -> tuple[RepositoryGrant, ...]:

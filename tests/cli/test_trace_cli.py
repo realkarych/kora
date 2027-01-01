@@ -1,11 +1,14 @@
 import asyncio
 import json
 import shlex
+from dataclasses import dataclass
 
 import pytest
 
 from kora.__main__ import main
+from kora.cli.output import failure_message
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.node import ErrorClass, ExecutionFailureReason
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.client.test_trace_sdk import (
@@ -310,3 +313,213 @@ async def test_trace_explains_a_failed_branch_without_an_attempt(
     assert "choose failed without an attempt" in text
     assert "cel_bound_exceeded" in text
     assert ("Attempt status: succeeded" in text) is has_attempt
+
+
+COMMAND_OUTLINE: JsonObject = {
+    **OUTLINE,
+    "node_path": "verify",
+    "node_kind": "command",
+    "status": "failed",
+    "error_class": "command_failed",
+    "request_state": "unavailable",
+    "harness": None,
+    "model": None,
+    "sections": {
+        name: {
+            "availability": "unavailable",
+            "source_bytes": None,
+            "retained_bytes": None,
+            "digest": None,
+        }
+        for name in ("prompt", "validation", "raw_output", "turns")
+    },
+    "validation_diagnosis": None,
+    "next_recommended_view": None,
+}
+
+
+@dataclass(frozen=True)
+class EventRow:
+    kind: str
+    attempt_id: str | None = None
+    node_path: str | None = None
+    reason: str | None = None
+    node_instance_id: str | None = None
+
+
+def event_page(*specs: EventRow, cursor: str | None = None) -> JsonObject:
+    page = events(*((spec.kind, spec.attempt_id) for spec in specs), cursor=cursor)
+    rows = page["items"]
+    assert isinstance(rows, list)
+    for row, spec in zip(rows, specs, strict=True):
+        assert isinstance(row, dict)
+        if spec.node_instance_id is not None:
+            row["node_instance_id"] = spec.node_instance_id
+        if spec.node_path is not None:
+            row["node_path"] = spec.node_path
+        if spec.reason is not None:
+            row["reason"] = spec.reason
+    return page
+
+
+def test_failure_message_distinguishes_nonzero_exit_from_generic_command_failed() -> (
+    None
+):
+    nonzero = failure_message(ExecutionFailureReason.NONZERO_EXIT)
+    generic = failure_message(ErrorClass.COMMAND_FAILED)
+
+    assert "failure_reason: nonzero_exit" in nonzero
+    assert "The step process exited with a nonzero status." in nonzero
+    assert "Command steps do not record output in attempt trace." in nonzero
+    assert "The command exited" not in nonzero
+    assert "command profile" not in nonzero
+    assert "kora events" not in nonzero
+    assert "kora artifacts" not in nonzero
+    assert generic == "  failure_reason: command_failed"
+
+
+@pytest.mark.asyncio
+async def test_trace_outline_explains_command_nonzero_exit_only_when_confirmed() -> (
+    None
+):
+    agent_outline: JsonObject = {
+        **OUTLINE,
+        "node_path": "review",
+        "node_kind": "agent",
+        "status": "failed",
+        "error_class": "harness_error",
+        "request_state": "unknown",
+        "validation_diagnosis": None,
+        "next_recommended_view": None,
+    }
+    older = "att_" + "5" * 26
+    confirmed = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit"),
+    )
+    agent_nonzero = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "review", "harness_error"),
+        EventRow("attempt.failed", ATTEMPT, "review", "nonzero_exit"),
+    )
+    mismatch = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "worker_shutdown"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit"),
+    )
+    stale = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", older, "verify", "nonzero_exit"),
+    )
+
+    async with trace_peer(
+        confirmed,
+        COMMAND_OUTLINE,
+        agent_nonzero,
+        agent_outline,
+        mismatch,
+        COMMAND_OUTLINE,
+        stale,
+        COMMAND_OUTLINE,
+        COMMAND_OUTLINE,
+    ) as (url, _):
+        env = environment(url)
+        with_reason = await kora(COMMAND, env)
+        with_agent = await kora(COMMAND, env)
+        with_mismatch = await kora(COMMAND, env)
+        with_stale = await kora(COMMAND, env)
+        direct = await kora([*COMMAND, "--attempt", ATTEMPT], env)
+
+    confirmed_text = with_reason.stdout.decode()
+    agent_text = with_agent.stdout.decode()
+    mismatch_text = with_mismatch.stdout.decode()
+    stale_text = with_stale.stdout.decode()
+    direct_text = direct.stdout.decode()
+    assert (
+        with_reason.code
+        == with_agent.code
+        == with_mismatch.code
+        == with_stale.code
+        == direct.code
+        == 0
+    )
+    assert "verify (command)" in confirmed_text
+    assert "error_class: command_failed" in confirmed_text
+    assert "Command exited with nonzero_exit; output is not recorded" in confirmed_text
+    assert "Check the command profile, review the code" in confirmed_text
+    assert (
+        "reproduce manually in isolation using the recorded revision" in confirmed_text
+    )
+    assert "review (agent)" in agent_text
+    assert "error_class: harness_error" in agent_text
+    assert "command profile" not in agent_text
+    assert "Command output is not recorded" not in agent_text
+    for neutral in (mismatch_text, stale_text, direct_text):
+        assert "verify (command)" in neutral
+        assert "error_class: command_failed" in neutral
+        assert "Command output is not recorded in attempt trace." in neutral
+        assert "nonzero_exit" not in neutral
+        assert "command profile" not in neutral
+
+
+@pytest.mark.asyncio
+async def test_trace_outline_neutral_on_cross_page_conflict_and_retry() -> None:
+    first_node = "node_" + "1" * 26
+    second_node = "node_" + "2" * 26
+    older = "att_" + "5" * 26
+    conflict_page_1 = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", None, "other", "harness_error", first_node),
+        EventRow("node.failed", None, "verify", "worker_shutdown", second_node),
+        cursor="page-2",
+    )
+    conflict_page_2 = event_page(
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed", second_node),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit", second_node),
+    )
+    attempt_only_page_2 = event_page(
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit", second_node),
+    )
+    retry_incomplete = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed", second_node),
+        EventRow("attempt.failed", older, "verify", "nonzero_exit", second_node),
+        cursor="unused-page",
+    )
+
+    async with trace_peer(
+        conflict_page_1,
+        conflict_page_2,
+        COMMAND_OUTLINE,
+        conflict_page_1,
+        attempt_only_page_2,
+        COMMAND_OUTLINE,
+        retry_incomplete,
+        COMMAND_OUTLINE,
+    ) as (url, paths):
+        env = environment(url)
+        cross_page_conflict = await kora(COMMAND, env)
+        cross_page_attempt_only = await kora(COMMAND, env)
+        incomplete_retry = await kora(COMMAND, env)
+
+    for result in (cross_page_conflict, cross_page_attempt_only, incomplete_retry):
+        text = result.stdout.decode()
+        assert result.code == 0
+        assert "verify (command)" in text
+        assert "error_class: command_failed" in text
+        assert "Command output is not recorded in attempt trace." in text
+        assert "nonzero_exit" not in text
+        assert "command profile" not in text
+    assert paths == [
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {EVENTS}?cursor=page-2 HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {EVENTS}?cursor=page-2 HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+    ]

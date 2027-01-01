@@ -53,6 +53,11 @@ def failure_message(reason: EventReason) -> str:
             "\n  The agent client could not start, failed, or refused the turn. "
             "Inspect kora trace, kora events, and the service log."
         )
+    elif reason is ExecutionFailureReason.NONZERO_EXIT:
+        text += (
+            "\n  The step process exited with a nonzero status. "
+            "Command steps do not record output in attempt trace."
+        )
     return text
 
 

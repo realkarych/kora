@@ -1,5 +1,5 @@
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +20,7 @@ from kora.client.settings import (
     read_namespace,
 )
 from kora.client.transport import SavedAttemptTrace
+from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
 from kora.models.attempt_trace import TracePage, ValidationDiagnosis
 from kora.models.run_events import AttemptIdentity, RunEvent
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
@@ -43,6 +44,7 @@ class TraceSelection(TraceOptions):
 class RunContext:
     status: str | None = None
     failure: RunEvent | None = None
+    attempt_reason: EventReason | None = None
 
     def lines(self) -> list[str]:
         lines = [f"Run status: {self.status}"] if self.status else []
@@ -55,12 +57,59 @@ class RunContext:
         return lines
 
 
+_COMMAND_STEP_REASONS = (
+    None,
+    ErrorClass.COMMAND_FAILED,
+    ExecutionFailureReason.NONZERO_EXIT,
+)
+_MAX_CONFLICT_NODES = 64
+
+
+def _command_attempt_reason(
+    events: Sequence[RunEvent],
+    event: RunEvent,
+    conflicting_nodes: set[str],
+    conflict_overflow: bool,
+) -> EventReason | None:
+    if conflict_overflow:
+        return None
+    if conflicting_nodes and (
+        event.node_instance_id is None or event.node_instance_id in conflicting_nodes
+    ):
+        return None
+    attempt_fail = next(
+        (
+            item
+            for item in events
+            if item.kind == "attempt.failed" and item.attempt_id == event.attempt_id
+        ),
+        None,
+    )
+    step_fail = next(
+        (
+            item
+            for item in events
+            if item.kind == "node.failed" and item.attempt_id == event.attempt_id
+        ),
+        None,
+    )
+    if (
+        attempt_fail is None
+        or step_fail is None
+        or step_fail.failure_reason not in _COMMAND_STEP_REASONS
+    ):
+        return None
+    return attempt_fail.failure_reason
+
+
 async def _discover(
     client: KoraClient, target: RunTarget, as_json: bool, context: RunContext
 ) -> str:
     latest = None
     cursor = None
     seen: set[str] = set()
+    conflicting_nodes: set[str] = set()
+    conflict_overflow = False
     while True:
         page = (
             await client.list_run_events(target.namespace, target.run_id, cursor=cursor)
@@ -74,6 +123,17 @@ async def _discover(
                 and context.failure is None
             ):
                 context.failure = event
+            if (
+                event.kind == "node.failed"
+                and event.failure_reason not in _COMMAND_STEP_REASONS
+            ):
+                if event.node_instance_id is None:
+                    conflict_overflow = True
+                elif event.node_instance_id not in conflicting_nodes:
+                    if len(conflicting_nodes) >= _MAX_CONFLICT_NODES:
+                        conflict_overflow = True
+                    else:
+                        conflicting_nodes.add(event.node_instance_id)
         for event in page.items:
             if event.attempt_id is None:
                 continue
@@ -81,6 +141,10 @@ async def _discover(
                 "attempt.failed",
                 "node.failed",
             ):
+                if event.kind in ("attempt.failed", "node.failed"):
+                    context.attempt_reason = _command_attempt_reason(
+                        page.items, event, conflicting_nodes, conflict_overflow
+                    )
                 return event.attempt_id
             if latest is None:
                 latest = event.attempt_id
@@ -181,6 +245,23 @@ def _summary(
                 "Check the private service.log for standalone.personal_harness_failed "
                 f"and verify {client} sign-in and local configuration."
             )
+        elif (
+            trace.node_kind == "command"
+            and trace.status == "failed"
+            and trace.error_class == "command_failed"
+        ):
+            if context.attempt_reason is ExecutionFailureReason.NONZERO_EXIT:
+                lines.append(
+                    "Command exited with nonzero_exit; output is not recorded in "
+                    "attempt trace. Check the command profile, review the code, "
+                    "and reproduce manually in isolation using the recorded "
+                    "revision if present."
+                )
+            else:
+                lines.append(
+                    "Command output is not recorded in attempt trace. "
+                    "Check kora events for the recorded failure reason."
+                )
         for name, status in trace.sections.items():
             lines.append(f"{name}: {status.availability}")
         if trace.validation_diagnosis is not None:

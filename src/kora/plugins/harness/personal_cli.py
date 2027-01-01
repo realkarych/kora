@@ -35,6 +35,7 @@ async def run_gated_cli(
     stop: asyncio.Event,
     closure: CodexClosure | None,
     authorize: Callable[[], Awaitable[None]] | None = None,
+    sent: Callable[[], None] | None = None,
 ) -> SessionResult:
     async def exchange() -> SessionResult:
         if stop.is_set():
@@ -50,6 +51,8 @@ async def run_gated_cli(
                 if stop.is_set():
                     raise PersonalTurnError("turn_stop_before_start")
             await asyncio.get_running_loop().sock_sendall(stdin, data)
+        if sent is not None:
+            sent()
         return await read(reader)
 
     registered = None

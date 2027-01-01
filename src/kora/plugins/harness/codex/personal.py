@@ -25,9 +25,9 @@ from kora.plugins.harness.codex.app_server_messages import (
     MessageFailure,
     MessageRefused,
 )
-from kora.plugins.harness.codex.app_server_output import OutputRefused
+from kora.plugins.harness.codex.app_server_output import OutputFailure, OutputRefused
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, RpcError, RpcFailure
-from kora.plugins.harness.codex.app_server_session import SessionRefused
+from kora.plugins.harness.codex.app_server_session import SessionFailure, SessionRefused
 from kora.plugins.harness.codex.app_server_startup import StartupError
 from kora.plugins.harness.codex.app_server_tools import ToolFailure, ToolRefused
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
@@ -37,6 +37,7 @@ from kora.plugins.harness.codex.chatgpt import (
     TEAM_DISABLED,
     ChatGPTRefused,
     ChatGPTTurn,
+    FrameDeliveryRefused,
     NativeItemRefused,
     run_chatgpt_turn,
     shell_environment,
@@ -46,8 +47,13 @@ from kora.plugins.harness.codex.launch_configuration import (
     MODEL_PROVIDER,
     CodexLaunchProfile,
 )
+from kora.plugins.harness.codex.native_video import VideoRefused
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
-from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
+from kora.plugins.harness.codex.usage_events import (
+    UsageEventFailure,
+    UsageEventRefused,
+    UsageStamp,
+)
 from kora.plugins.harness.media_staging import InvalidMedia, stage_media
 from kora.plugins.harness.workspace import AgentWorkspace, checked_features
 from kora.protocols.harness import EventSink
@@ -87,6 +93,9 @@ class TurnStage(Enum):
     STREAM_INCOMPLETE = "stream_incomplete"
     ITEM_INVALID = "protocol_item_invalid"
     RESPONSE_INVALID = "protocol_response_invalid"
+    MEDIA_INPUT = "media_input_unavailable"
+    MEDIA_DELIVERY = "media_delivery_unconfirmed"
+    MEDIA_PROVIDER = "media_provider_unavailable"
     TURN_FAILED = "turn_failed"
 
 
@@ -103,8 +112,35 @@ class PersonalTurnError(Exception):
         super().__init__(reason)
 
 
-def _codex_stage(error: Exception) -> TurnStage:
+def _codex_stage(error: Exception, *, isolated: bool) -> TurnStage:
     match error:
+        case VideoRefused():
+            return TurnStage.MEDIA_PROVIDER
+        case FrameDeliveryRefused():
+            return TurnStage.MEDIA_DELIVERY
+        case TurnError(reason=TurnFailure.STOP_BEFORE_START):
+            return TurnStage.TURN_FAILED
+        case (
+            ChatGPTRefused()
+            | NativeErrorRefused()
+            | MessageRefused()
+            | OutputRefused(reason=OutputFailure.IDENTITY_MISMATCH)
+            | SessionRefused(reason=SessionFailure.PENDING_MESSAGE_LIMIT)
+            | ToolRefused()
+            | TurnError()
+            | UsageError()
+            | UsageEventRefused(reason=UsageEventFailure.INVALID_OBSERVATION)
+            | RpcError(
+                reason=RpcFailure.FRAME_LIMIT
+                | RpcFailure.MESSAGE_LIMIT
+                | RpcFailure.INVALID_FRAME
+                | RpcFailure.UNEXPECTED_REPLY
+                | RpcFailure.OBSERVER_REFUSED
+                | RpcFailure.SERVER_REQUEST
+                | RpcFailure.REMOTE_ERROR
+            )
+        ) if isolated:
+            return TurnStage.MEDIA_PROVIDER
         case (
             NativeItemRefused()
             | ToolRefused(reason=ToolFailure.INVALID_OBSERVATION)
@@ -191,6 +227,7 @@ def personal_launch(
         settings.model_fields_set
         or workspace.disabled_features
         or workspace.media
+        or workspace.video
         or workspace.mcp_servers
     ):
         raise PersonalTurnError("invalid_team_settings")
@@ -319,6 +356,7 @@ async def finish_gate(
     closure: CodexClosure | None,
     *,
     interrupted: bool = False,
+    provider_refused: bool = False,
 ) -> None:
     retirement_id = new_operation_id() if interrupted else None
     try:
@@ -351,7 +389,7 @@ async def finish_gate(
         return
     if retirement_id is not None:
         raise PersonalTurnError("shutdown_timeout")
-    if code:
+    if code and not provider_refused:
         raise PersonalTurnError("server_failed")
 
 
@@ -392,6 +430,9 @@ async def run_gated_chatgpt_turn(
     loop = asyncio.get_running_loop()
     clock = SystemClock()
     registered = None
+    rpc = None
+    cancelled = False
+    provider_refused = False
     try:
         registration = await gate.prepare()
         if closure is not None:
@@ -439,21 +480,39 @@ async def run_gated_chatgpt_turn(
             try:
                 return await turn
             except TURN_FAILURES as error:
+                video = workspace.video
+                stage = _codex_stage(
+                    error,
+                    isolated=video is not None
+                    and video.mode == "native"
+                    and bool(video.hashes),
+                )
+                provider_refused = stage is TurnStage.MEDIA_PROVIDER
                 raise PersonalTurnError(
                     error.reason.value,
-                    stage=_codex_stage(error),
+                    stage=stage,
                     codex_refusal=error.reason
                     if type(error) is ChatGPTRefused
                     else None,
                 ) from None
         return await _team_turn(turn, stop, deadline)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
+        video = workspace.video
+        interrupted_start = (stop.is_set() or cancelled) and (
+            (rpc is not None and rpc.turn_start_pending)
+            or (video is not None and video.mode == "native" and not video.delivered)
+        )
         await joined(
             finish_gate(
                 gate,
                 clock,
                 registered,
-                interrupted=profile is not None and stop.is_set(),
+                interrupted=interrupted_start
+                or (profile is not None and stop.is_set()),
+                provider_refused=provider_refused,
             )
         )
 

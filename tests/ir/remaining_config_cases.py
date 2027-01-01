@@ -41,6 +41,8 @@ POPULATED: dict[type[IrRecord], dict[str, object]] = {
         "temperature": 0.5,
         "disabled_features": ["plugins", "hooks"],
         "media": ["a.mp4", "b.ogg"],
+        "media_mode": "native",
+        "media_provider": "example",
         "required_mcp": ["first", "second"],
         "system_prompt_append": "{{raw}}",
         "skills": ["second", "first"],

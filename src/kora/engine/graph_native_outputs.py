@@ -35,12 +35,23 @@ def native_output_type(raw: JsonObject, path: list[str]) -> str:
     return name
 
 
-def derive_native_output(inputs: DecodedOutputInputs, saved_size: int = 0) -> str:
+def derive_native_output(
+    inputs: DecodedOutputInputs,
+    saved_size: int = 0,
+    *,
+    inventory_texts: dict[str, str] | None = None,
+) -> str:
     name = native_output_type(inputs.raw, inputs.path)
     by_name = {cast(str, record["name"]): record for record in inputs.records}
     if name not in by_name or by_name[name]["builtin_revision"] != "1":
         raise GraphValueRejected(GraphValueFailure.VERSION)
     budget = TextBudget(inputs.remaining)
+    if inventory_texts is not None and name in inventory_texts:
+        text = inventory_texts[name]
+        if name == "AgentSession":
+            budget.reserve(VIEW_BYTES)
+        budget.reserve(len(text))
+        return text
     checker: JsonObject
     binding: str | None
     if name == "AgentSession":
@@ -50,7 +61,7 @@ def derive_native_output(inputs: DecodedOutputInputs, saved_size: int = 0) -> st
     else:
         checker = {"kind": "declared_type", "name": name}
         binding = None
-    return render_object(
+    text = render_object(
         {
             "execution_semantics": "kora.execution.v1",
             "declared_type": name,
@@ -62,6 +73,9 @@ def derive_native_output(inputs: DecodedOutputInputs, saved_size: int = 0) -> st
         },
         budget,
     )
+    if inventory_texts is not None:
+        inventory_texts[name] = text
+    return text
 
 
 def build_graph_native_output_contract(

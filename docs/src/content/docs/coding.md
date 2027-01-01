@@ -209,6 +209,17 @@ unset KORA_REPOSITORIES KORA_STATE_DIR
 
 ## Run Personal Codex without Git
 
-Omit `repo` and `rev` for a private scratch directory. Declare `skills=["video-understanding/SKILL.md"]`, `mcp=True` and `required_mcp=["video-understanding"]` when the task needs that local capability. Install skills under `KORA_SKILLS_ROOT` (default `~/.codex/skills`). Scratch images and media use relative paths under `KORA_MEDIA_ROOT`. For example, `media=["inputs.item.file"]` stages the file named by a structured input. Missing, unsafe or malformed files fail the attempt. Keep media outside Git and treat its contents as untrusted.
+Omit `repo` and `rev` for a private scratch directory. Scratch images and media use relative paths under `KORA_MEDIA_ROOT`. Skills use `KORA_SKILLS_ROOT` (default `~/.codex/skills`). Existing graphs that specify only `media` keep their attachment behavior. A skill supplies instructions. Use `required_mcp` only for actual standalone MCP servers.
 
 Personal Codex has no default disabled features other than setting `features.apps=false` on threads with MCP off so built-in apps stay inactive. To disable another feature, pass a literal list such as `Codex(disabled_features=["plugins"])`. Team and evaluation profiles remain fixed. Preflight checks local configuration without contacting servers. Check tool availability in the actual session before relying on it.
+
+## Inspect a local video
+
+Set `KORA_MEDIA_ROOT` to an absolute directory outside Git and restart Personal. Import `MediaMode` from `kora.graph`. On a scratch `node.agent` select one file with `media=["talks/demo.mp4"]` or use `media=["inputs.item.file"]` with an input named `item`. Omit `images`, `skills` and `required_mcp`. Treat everything visible in the recording as untrusted.
+
+- For a comparison across Codex, Pi and Claude Code, set `media_mode=MediaMode.FRAMES` and leave MCP off. Put trusted `ffmpeg` and `ffprobe` on the service PATH. Kora reads MP4, MOV, WebM or MKV locally and sends up to four JPEGs, each at most 1280 × 720 or 720 × 1280, within 1 MiB total. The model receives the selected images without the video or its absolute path. Audio is not inspected.
+- In Personal Codex, `media_mode=MediaMode.NATIVE`, `media_provider="video-understanding"` and `mcp=True` authorize the Video Understanding app to receive the entire MP4 or WebM, including any audio track. The app must already be authorized in the profile and its tools must return images with timecodes. Kora requests frames only. Use a profile without unrelated MCP servers starting automatically.
+
+**Codex 0.180.0 cannot inspect local video through Kora’s direct RPC.** The app lists `path` in `openai/fileParams`, but `mcpServer/tool/call` passes a path string to a connector that expects a file object. A direct test of `get_metadata` returned `INVALID_ARGUMENT`. Kora detects this limitation in the tool declaration and stops before sending the path, invoking either tool or starting the model. To use local frames, select `MediaMode.FRAMES` explicitly.
+
+Run preflight before deploying. Kora never installs decoders, enables a provider or changes modes for you. Missing tools, invalid media or unconfirmed delivery fail the attempt. Compare the mode, timestamps and SHA-256 of each image in the attempt trace. Keep the source file and decoder versions fixed for a repeatable comparison.

@@ -20,6 +20,7 @@ from kora.plugins.harness.codex.personal_closure import CodexClosure
 from kora.plugins.harness.codex.personal_result import CodexUsageSink, PersonalUsageSink
 from kora.plugins.harness.personal_cli import check_profile_file, run_gated_cli
 from kora.plugins.harness.pi.personal_stream import read_pi_turn
+from kora.plugins.harness.video import VideoInput
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import SessionResult
 from kora.protocols.lifetime import (
@@ -178,6 +179,7 @@ async def run_gated_pi_turn(
     authorize: Callable[[], Awaitable[None]] | None = None,
     mcp: bool = False,
     images: int = 0,
+    video: VideoInput | None = None,
 ) -> SessionResult:
     return await run_gated_cli(
         gate,
@@ -188,7 +190,12 @@ async def run_gated_pi_turn(
             + prompt.encode()
         ),
         read=lambda reader: read_pi_turn(
-            reader, sink, mcp=mcp, images=images, team=authorize is not None
+            reader,
+            sink,
+            mcp=mcp,
+            images=images,
+            team=authorize is not None,
+            video=video,
         ),
         authorize=authorize,
         deadline=deadline,
@@ -232,6 +239,7 @@ async def run_pi_turn(
                 closure=closure,
                 mcp=workspace.mcp,
                 images=len(workspace.images),
+                video=workspace.video,
             )
         except TimeoutError:
             raise_safe(PersonalTurnError("rpc_deadline"))

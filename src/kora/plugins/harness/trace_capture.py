@@ -1,9 +1,14 @@
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from kora.protocols.attempt_trace import AttemptTrace
+
+
+@runtime_checkable
+class _MediaObserver(Protocol):
+    def media_input(self, description: str) -> None: ...
 
 
 class TraceObserver(Protocol):
@@ -21,6 +26,8 @@ class TurnCapture:
         self.attached = attached
         self._factory = factory
         self._pending: list[bytes] = []
+        self._pending_media: str | None = None
+        self._unconfirmed_media: str | None = None
         self._remaining = 2**21
         self._observer: TraceObserver | None = None
         self._active = True
@@ -35,11 +42,17 @@ class TurnCapture:
         self.begin()
         try:
             self._observer = self._factory(thread, turn)
+            if self._pending_media is not None:
+                if not isinstance(self._observer, _MediaObserver):
+                    self._active = False
+                    return
+                self._observer.media_input(self._pending_media)
             for data in self._pending:
                 self._observer.feed(1, data)
         except _FAILURES:
             self._active = False
         finally:
+            self._pending_media = None
             self._pending.clear()
 
     def feed(self, data: bytes, *, attached: bool) -> None:
@@ -58,8 +71,30 @@ class TurnCapture:
         except _FAILURES:
             self._active = False
 
+    def media_input(self, description: str, *, provisional: bool = False) -> None:
+        if not self._active or not self._started:
+            return
+        if self._unconfirmed_media is not None:
+            if provisional or description != self._unconfirmed_media:
+                self._active = False
+            self._unconfirmed_media = None
+            return
+        if provisional:
+            self._unconfirmed_media = description
+        if self._observer is None:
+            self._pending_media = description
+        elif isinstance(self._observer, _MediaObserver):
+            try:
+                self._observer.media_input(description)
+            except _FAILURES:
+                self._active = False
+
     def finish(self) -> AttemptTrace | None:
-        if not self._active or self._observer is None:
+        if (
+            not self._active
+            or self._observer is None
+            or self._unconfirmed_media is not None
+        ):
             return None
         self._active = False
         try:
@@ -85,6 +120,12 @@ def observe_stdout(data: bytes, *, attached: bool = False) -> None:
     capture = _current.get()
     if capture is not None:
         capture.feed(data, attached=attached)
+
+
+def observe_media(description: str, *, provisional: bool = False) -> None:
+    capture = _current.get()
+    if capture is not None:
+        capture.media_input(description, provisional=provisional)
 
 
 def begin_codex() -> None:

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from kora.protocols.harness import NativeLaunchReader, NativeLaunchWriter
 
 BeforeWrite = Callable[[], Awaitable[None] | None]
+MODERATION_METADATA_METHOD = "turn/moderationMetadata"
 READ_SIZE = 8192
 MAX_ENCODING_DEPTH = 64
 MAX_DECODING_DEPTH = 64
@@ -284,6 +285,11 @@ class AppServerRpc:
         self._used_request_ids: set[int] = set()
         self._busy = False
         self._unusable = False
+        self._turn_start_pending = False
+
+    @property
+    def turn_start_pending(self) -> bool:
+        return self._turn_start_pending
 
     def check_deadline(self, deadline: float) -> None:
         if self._clock() >= deadline:
@@ -367,6 +373,21 @@ class AppServerRpc:
         if not self._remaining_messages:
             raise RpcError(RpcFailure.MESSAGE_LIMIT)
 
+    async def _read_ready(self, deadline: float) -> bool:
+        self.check_deadline(deadline)
+        self._require_observation_capacity()
+        try:
+            async with asyncio.timeout(0):
+                chunk = await self._read_chunk(
+                    min(self._read_size, self._max_frame_bytes + 1), None
+                )
+        except TimeoutError:
+            return False
+        if not chunk:
+            raise RpcError(RpcFailure.DISCONNECTED)
+        self._lookahead = chunk
+        return True
+
     async def _receive_message(
         self,
         deadline: float,
@@ -379,7 +400,10 @@ class AppServerRpc:
         self.check_deadline(deadline)
         message = decode_message(frame, allow_server_request=allow_server_request)
         self.check_deadline(deadline)
-        if isinstance(message, Notification):
+        if (
+            isinstance(message, Notification)
+            and message.method != MODERATION_METADATA_METHOD
+        ):
             observe_stdout(frame)
         self._remaining_messages -= 1
         return message
@@ -404,6 +428,7 @@ class AppServerRpc:
                 await pending
                 self.check_deadline(deadline)
         if message.get("method") == "turn/start":
+            self._turn_start_pending = True
             begin_codex()
         try:
             self._writer.write(frame)
@@ -452,12 +477,15 @@ class AppServerRpc:
         observe: Callable[[Notification], bool | None],
         observe_before_send: Callable[[Notification], bool | None] | None = None,
         before_write: BeforeWrite | None = None,
+        check_buffered: bool = False,
     ) -> object:
         async with self._operation(deadline):
             observe_buffered = (
                 observe if observe_before_send is None else observe_before_send
             )
-            while self._lookahead:
+            while self._lookahead or (
+                check_buffered and await self._read_ready(deadline)
+            ):
                 message_before_request = self._notification(
                     await self._receive(deadline)
                 )
@@ -467,6 +495,8 @@ class AppServerRpc:
                 self._dispatch(message, observe)
             if message.request_id != request_id:
                 raise RpcError(RpcFailure.UNEXPECTED_REPLY)
+        if method == "turn/start":
+            self._turn_start_pending = False
         if message.refused:
             raise RpcError(RpcFailure.REMOTE_ERROR)
         return message.result

@@ -354,6 +354,7 @@ def _requests_codex_mcp(ir: JsonObject) -> bool:
         isinstance(node, AgentNode)
         and node.config.harness == "codex"
         and node.config.mcp is True
+        and node.config.media_mode != "native"
         for _, node, _ in execution_nodes(document)
     )
 

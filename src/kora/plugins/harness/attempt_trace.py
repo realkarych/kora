@@ -90,6 +90,11 @@ class HarnessTrace:
         self._calls: dict[str, str] = {}
         self._done = False
         self._events = 0
+        self._media = False
+
+    def media_input(self, description: str) -> None:
+        self.writer.append("user", "message", (description.encode(),))
+        self._media = True
 
     def feed(self, stream: int, data: bytes) -> None:
         if stream == 1:
@@ -256,6 +261,8 @@ class HarnessTrace:
                 self._result(key, failed, at, name=item.get("tool"))
         elif not started:
             if kind == "userMessage":
+                if self._media:
+                    return
                 self.writer.append(
                     "user", "message", _text(item.get("content")), timestamp=at
                 )
@@ -339,6 +346,8 @@ class HarnessTrace:
             for call in calls:
                 self._call(call.get("id"), call.get("name"), at)
         elif role == "user":
+            if self._media:
+                return
             self.writer.append("user", "message", _text(content), timestamp=at)
         elif role == "toolResult":
             self._result(

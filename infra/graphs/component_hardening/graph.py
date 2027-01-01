@@ -20,7 +20,6 @@ from kora.policy import Retry
 
 class Finding(BaseModel):
     evidence: str
-    key: str
     proven: bool
 
 
@@ -65,9 +64,8 @@ def component_hardening() -> None:
         prompt=(
             "Audit only scope._rotation.params.path. Compare its actual behavior "
             "with README.md and the design index. Propose one testable reliability "
-            "fix within this component. Include the component ID in the key. Give "
-            "file-level proof and a stable short ASCII key for this defect. If "
-            "uncertain set proven to false. Do not edit or publish."
+            "fix within this component. Give file-level proof. If uncertain set "
+            "proven to false. Do not edit or publish."
         ),
         output_schema=Finding,
         retry=Retry(max_attempts=2),
@@ -151,12 +149,12 @@ def component_hardening() -> None:
         mode="live",
         inputs=[
             Input("change", edit.change),
-            Input("verification", check.result),
+            Input("verification", check.report),
             Input("finding", audit.summary),
             Input("review", review.summary),
         ],
         output_schema=Receipt,
-        dedup_key="inputs.finding.key",
+        dedup_key="inputs.change.patch_sha256",
         notify_inbox=True,
     )
     withheld = node.transform(

@@ -14,6 +14,7 @@ from typing import Literal
 
 from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc
+from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
 from kora.plugins.harness.codex.chatgpt import DISABLED_FEATURES
 from kora.plugins.harness.codex.launch_configuration import (
     BUILTIN_EXECUTOR,
@@ -310,6 +311,9 @@ class IsolatedTeam(ABC):
                 raise TeamTurnRefused()
             await gate.acknowledge()
             return await exchange(gate)
+        except TurnError as error:
+            cancelled = error.reason is TurnFailure.STOP_BEFORE_START
+            raise
         except asyncio.CancelledError:
             cancelled = True
             raise

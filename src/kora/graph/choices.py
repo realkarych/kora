@@ -17,6 +17,13 @@ class Vcs(Enum):
     GIT = "git"
 
 
+class MediaMode(Enum):
+    """Choose sampled local frames or explicitly authorize a native video provider."""
+
+    FRAMES = "frames"
+    NATIVE = "native"
+
+
 class MergeMode(Enum):
     """How to combine arrays in the declared order of their input ports.
 
@@ -91,6 +98,7 @@ CHOICE_NAMES = frozenset(
         Harness,
         RetryOn,
         TriggerRule,
+        MediaMode,
         MergeMode,
         ApprovalChannel,
         ApprovalTarget,

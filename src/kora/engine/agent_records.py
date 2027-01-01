@@ -1,11 +1,12 @@
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from functools import partial
 from hashlib import sha256
 from typing import cast
 
 from pydantic import MISSING, ValidationError
-from sqlalchemy import and_, insert, select
+from sqlalchemy import Select, and_, bindparam, insert, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -49,7 +50,7 @@ from kora.db.tables import (
     run_account,
 )
 from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES
-from kora.db.worker_usage import StoredUsage, read_attempt_usage
+from kora.db.worker_usage import StoredUsage, prepare_attempt_usage, read_attempt_usage
 from kora.engine.attempt_inputs import (
     AttemptInputsRejected,
     read_attempt_inputs,
@@ -782,25 +783,10 @@ async def branch_output(
     )
 
 
-async def _pair(
-    connection: AsyncConnection,
-    namespace_id: str,
-    run_id: str,
-    target: RowMapping,
-    rules: AgentRecordRules,
-    plan: "DagPlan | None" = None,
-    *,
-    reviewing: bool = False,
-) -> (
-    tuple[
-        tuple[AgentArtifact, AgentArtifact],
-        ReportTarget | AgentChain | None,
-        SessionProfile,
-    ]
-    | None
-):
+def _pair_statement(connection: AsyncConnection) -> Select[*tuple[object, ...]]:
     saved = artifact_version.c
-    statement = (
+    node_id = bindparam("node_id", type_=saved.node_instance_id.type)
+    return (
         select(
             saved.id,
             saved.run_id,
@@ -818,10 +804,33 @@ async def _pair(
             *payload_projection(connection, saved.validation_result, _CHECK_BYTES),
             *payload_projection(connection, saved.digest_selection, _CHECK_BYTES),
         )
-        .where(saved.node_instance_id == target["node_id"])
+        .where(saved.node_instance_id == node_id)
         .limit(4)
     )
-    rows = (await connection.execute(statement)).mappings().all()
+
+
+async def _pair(
+    connection: AsyncConnection,
+    namespace_id: str,
+    run_id: str,
+    target: RowMapping,
+    rules: AgentRecordRules,
+    plan: "DagPlan | None" = None,
+    *,
+    reviewing: bool = False,
+    statement: Select[*tuple[object, ...]] | None = None,
+) -> (
+    tuple[
+        tuple[AgentArtifact, AgentArtifact],
+        ReportTarget | AgentChain | None,
+        SessionProfile,
+    ]
+    | None
+):
+    if statement is None:
+        statement = _pair_statement(connection)
+    parameters = {"node_id": target["node_id"]}
+    rows = (await connection.execute(statement, parameters)).mappings().all()
     if not rows:
         return None
     if len(rows) not in (2, 3) or any(
@@ -1957,6 +1966,12 @@ async def _dag_records(
             if path in targets or path not in nodes:
                 raise AgentRecordsRefused()
             targets[path] = target
+    if len(targets) > 1:
+        pairs = _pair_statement(connection)
+        usage = prepare_attempt_usage(connection)
+    else:
+        pairs = None
+        usage = partial(read_attempt_usage, connection)
     active = None
     if current is not None:
         active = required_text(current["node_path"])
@@ -2131,7 +2146,9 @@ async def _dag_records(
                     local_team=rules.local_team,
                 )
             continue
-        pair = await _pair(connection, namespace_id, run_id, target, rules, plan)
+        pair = await _pair(
+            connection, namespace_id, run_id, target, rules, plan, statement=pairs
+        )
         if pair is None:
             raise AgentRecordsRefused()
         if item.kind == "command":
@@ -2155,9 +2172,7 @@ async def _dag_records(
         records[name] = SavedAgentRecords(
             target,
             pair[0],
-            await read_attempt_usage(
-                connection, namespace_id, required_text(target["attempt_id"])
-            ),
+            await usage(namespace_id, required_text(target["attempt_id"])),
             UsageCoverage.model_validate(
                 payload(target, "usage_coverage", COVERAGE_BYTE_LIMIT)
             )

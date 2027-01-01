@@ -490,6 +490,7 @@ async def _start(
             "TMPDIR",
             "LANG",
             "KORA_WORKTREES_DIR",
+            "KORA_MEDIA_ROOT",
             "KORA_PERSONAL_JUDGE",
             "KORA_PERSONAL_PUBLISHERS",
             "KORA_JUDGE_CONFIG",

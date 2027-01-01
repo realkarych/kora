@@ -282,9 +282,18 @@ Every personal `node.agent` can use tools, a shell and the web. By default it st
 
 The shared `node.agent` signature covers several graph forms. Omit `trust_repo_config` for personal agents, including those with `repo` and `rev`. Only agents that declare a `VcsRef` output require `trust_repo_config=False`. The compiler explains this distinction on `DSL011` for that keyword. A source read failure keeps the path private and suggests checking that the file exists and is readable.
 
-The [compiler](../src/kora/graph/syntax.py) maps `repo` and `rev` to the existing `config.workspace`, with optional `config.images`, `config.skills` and `config.mcp` alongside it. The [same checks](../src/kora/ir/agent_workspace.py) apply to direct IR submissions. A scratch workspace uses `{"repo": "local"}`. Attached files and native MCP require a registered project and commit. Project names are 1–64 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. `local` is reserved. Use a lowercase commit object ID of 40 or 64 hex digits.
+The [compiler](../src/kora/graph/syntax.py) maps `repo` and `rev` to the existing `config.workspace`, with optional `config.images`, `config.skills` and `config.mcp` alongside it. The [same checks](../src/kora/ir/agent_workspace.py) apply to direct IR submissions. A scratch workspace uses `{"repo": "local"}`. A pinned workspace requires a registered project and commit. Project names are 1–64 ASCII letters, digits, periods, underscores or hyphens, starting with a letter or digit. `local` is reserved. Use a lowercase commit object ID of 40 or 64 hex digits.
 
 Each path is a distinct, printable, repository-relative name of at most 512 UTF-8 bytes. No absolute paths, backslashes, empty components, dot components or `.git` components. Supply up to four PNG, JPEG or WebP images and up to 16 files named `SKILL.md`. The boolean `mcp` defaults to false. Its presence never selects a server or passes credentials. For a pinned workspace the service checks the [project registration](interfaces.md#trusted-project-registration) at deployment and launch. This applies to the whole release, including conditional nodes and subgraphs.
+
+### Personal video inputs
+
+For a local Personal scratch agent, import `MediaMode` from `kora.graph`. Choose one relative video path in `media` or a reference such as `["inputs.item.file"]` to a declared port. Omit `repo`, `rev`, `images`, `skills` and `required_mcp`. These constraints also apply to direct IR. The optional IR fields are `media_mode` and `media_provider`. Omitting both preserves the existing attachment behavior and serialized configuration.
+
+- `media_mode=MediaMode.FRAMES` encodes `"frames"`. Omit `media_provider` and leave MCP off. Personal Codex, Pi and Claude Code receive the same [sampled images](execution.md#attempts) for the same source and decoder build.
+- `media_mode=MediaMode.NATIVE` encodes `"native"`. Name a provider with a literal `media_provider` and set `mcp=True` to authorize the provider to receive the original video. Provider IDs start with a lowercase ASCII letter and contain up to 64 lowercase letters, digits, hyphens, underscores or periods. Personal Codex recognizes `"video-understanding"`, subject to the [Codex 0.180.0 transport limitation](trust.md#personal-video-authorization).
+
+The choice is final for the attempt. A missing capability, invalid input or unverified delivery fails the step. The [video ideas graph](../infra/graphs/video_ideas/graph.py) uses shared frames.
 
 ### Compose personal graphs
 

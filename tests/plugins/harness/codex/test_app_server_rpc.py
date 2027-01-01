@@ -492,6 +492,69 @@ async def test_app_server_rpc_deadline_applies_to_buffered_notifications() -> No
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [RpcFailure.MESSAGE_LIMIT, RpcFailure.FRAME_LIMIT, RpcFailure.DEADLINE]
+)
+async def test_ready_input_obeys_rpc_budgets_before_writing(
+    failure: RpcFailure,
+) -> None:
+    deadline = future_deadline()
+    now = deadline - TEST_SECONDS
+    seen: list[Notification] = []
+
+    def observe(notification: Notification) -> None:
+        nonlocal now
+        seen.append(notification)
+        if failure is RpcFailure.DEADLINE:
+            now = deadline
+
+    async with wire(
+        clock=lambda: now, frame_budget=128, message_budget=2
+    ) as connection:
+        second = b" " * 129 if failure is RpcFailure.FRAME_LIMIT else b'{"method":"b"}'
+        connection.reader.feed_data(b'{"method":"a"}\n' + second + b"\n")
+
+        with pytest.raises(RpcError) as refused:
+            await connection.rpc.call(
+                "test", {}, deadline=deadline, observe=observe, check_buffered=True
+            )
+        connection.writer.write_eof()
+        sent = await connection.peer_reader.read()
+
+        assert refused.value.reason is failure
+        assert len(seen) == (2 if failure is RpcFailure.MESSAGE_LIMIT else 1)
+        assert sent == b""
+
+
+@pytest.mark.asyncio
+async def test_cancelled_ready_check_releases_reader_without_writing() -> None:
+    async with wire() as connection:
+        observed = asyncio.Event()
+        connection.reader.feed_data(b'{"method":"first"}\n')
+        operation = connection.start(
+            connection.rpc.call(
+                "test",
+                {},
+                deadline=future_deadline(),
+                observe=lambda _: observed.set(),
+                check_buffered=True,
+            )
+        )
+        await observed.wait()
+
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+        connection.reader.feed_data(b"next\n")
+        available = await connection.reader.readline()
+        connection.writer.write_eof()
+        sent = await connection.peer_reader.read()
+
+        assert available == b"next\n"
+        assert sent == b""
+
+
+@pytest.mark.asyncio
 async def test_app_server_rpc_expired_deadline_writes_zero_bytes() -> None:
     async with wire() as connection:
         deadline = asyncio.get_running_loop().time()

@@ -61,7 +61,7 @@ from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.protocols.runtime_documents import ATTEMPT, grant, grant_snapshot
 from tests.support.local_peers import identity_of
 
-SERVER = """
+SERVER_STARTUP = """
 import json, os, sys
 assert not os.listdir()
 def request(method):
@@ -81,6 +81,10 @@ request("config/read")
 send("config")
 assert request("plugin/installed") == {"cwds":[]}
 send("plugins")
+"""
+WORKSPACE_STARTUP = (
+    SERVER_STARTUP
+    + """
 start = request("thread/start")
 assert start["config"] == {"features.apps":False}
 assert start["environments"] == [{
@@ -92,9 +96,23 @@ assert "baseInstructions" not in start
 send("thread")
 request("mcpServerStatus/list")
 send("tools")
+if sys.argv[-1] == "refuse_delivery":
+    assert not sys.stdin.read()
+    sys.exit(0)
 params = request("turn/start")
-assert params["input"] == [{"type":"text", "text":responses["prompt"]}]
+assert params["input"] == [
+    {"type":"text", "text":responses["prompt"]},
+    *({"type":"localImage", "path":path} for path in responses["images"]),
+]
+for path in responses["images"]:
+    with open(path, "rb") as stream:
+        assert stream.read(2) == bytes.fromhex("ffd8")
 assert params["outputSchema"] == responses["schema"]
+"""
+)
+SERVER = (
+    WORKSPACE_STARTUP
+    + """
 send("turn")
 if responses["barrier"]:
     import time
@@ -117,6 +135,7 @@ elif sys.argv[-1] in ("complete", "stuck"):
         signal.pause()
 assert not sys.stdin.read()
 """
+)
 
 
 class Sink(ConformanceSink):
@@ -139,8 +158,11 @@ def server(
     schema: JsonObject | None = None,
     answer: str = '{"id":1}',
     answer_frames: bytes | None = None,
+    turn_reply: dict[str, object] | None = None,
     barrier: tuple[str, int] | None = None,
     error_code: str | None = None,
+    images: tuple[Path, ...] = (),
+    script: str = SERVER,
 ) -> GatedProcess:
     launch = personal_launch(
         Path(sys.executable),
@@ -155,6 +177,7 @@ def server(
 
     responses = {
         "barrier": barrier,
+        "images": list(map(str, images)),
         "prompt": prompt,
         "schema": schema if schema is not None else {"type": "object"},
         "interrupted": completed(thread=THREAD_ID, status="interrupted").decode(),
@@ -174,7 +197,7 @@ def server(
         "plugins": reply(4, {"marketplaces": []}),
         "thread": reply(5, thread(workspace)),
         "tools": reply(6, {"data": [], "nextCursor": None}),
-        "turn": reply(7, STARTED)
+        "turn": reply(7, STARTED if turn_reply is None else turn_reply)
         + frame({"method": usage.method, "params": usage.params}).decode(),
         "answer": completed(
             thread=THREAD_ID, status="failed", error=detail(error_code)
@@ -190,7 +213,7 @@ def server(
         responses["answer"] = answer_frames.decode()
     encoded = json.dumps(responses)
     chunks = (encoded[index : index + 65536] for index in range(0, len(encoded), 65536))
-    argv = (sys.executable, "-I", "-c", SERVER, *chunks, mode)
+    argv = (sys.executable, "-I", "-c", script, *chunks, mode)
     clock = SystemClock()
     descriptor = os.open(workspace, os.O_RDONLY | os.O_DIRECTORY)
     try:

@@ -283,6 +283,10 @@ DisabledFeatures = Annotated[
 class AgentConfig(IrRecord):
     disabled_features: DisabledFeatures | MISSING = MISSING
     media: Annotated[Strings, Field(max_length=16)] | MISSING = MISSING
+    media_mode: Literal["frames", "native"] | MISSING = MISSING
+    media_provider: (
+        Annotated[StrictStr, Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")] | MISSING
+    ) = MISSING
     required_mcp: Annotated[Strings, Field(max_length=16)] | MISSING = MISSING
     harness: HarnessName
     images: Annotated[Strings, Field(max_length=4)] | MISSING = MISSING

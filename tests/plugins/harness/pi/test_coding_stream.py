@@ -33,6 +33,7 @@ def _events(
     mcp: bool = False,
     codemode: bool = False,
     image: bool = True,
+    prompt: str = "private",
 ) -> list[JsonObject]:
     events: list[JsonObject] = []
     messages: list[JsonValue] = []
@@ -76,7 +77,7 @@ def _events(
                 }
             )
         if i == 0:
-            content: list[JsonValue] = [{"type": "text", "text": "private"}]
+            content: list[JsonValue] = [{"type": "text", "text": prompt}]
             if image:
                 content.append(
                     {"type": "image", "mimeType": "image/png", "data": "YQ=="}
@@ -201,8 +202,10 @@ def _wire(events: list[JsonObject]) -> bytes:
     return b"".join(json.dumps(event).encode() + b"\n" for event in events)
 
 
-def coding_wire(*, image: bool = True, answer: str = '{"ok":true}') -> bytes:
-    return _wire(_events(image=image, answer=answer))
+def coding_wire(
+    *, image: bool = True, answer: str = '{"ok":true}', prompt: str = "private"
+) -> bytes:
+    return _wire(_events(image=image, answer=answer, prompt=prompt))
 
 
 def _reader(data: bytes) -> asyncio.StreamReader:

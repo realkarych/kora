@@ -117,7 +117,11 @@ kora personal-inbox --status unread --limit 50 --json
 kora personal-inbox ack "$item_id" --json
 ```
 
-A live `github` target requires a nonempty `change` from a VcsRef. If you supply a command check, it must pass on that exact patch. Kora opens a draft PR and never merges it. A live `telegram` target sends the input's `text` within the configured UTF-8 byte limit. Unconfigured destinations fail. GitLab and Confluence support preview only. Reading results and actions never repeats a publication.
+A live `github` target requires a nonempty `change` from a VcsRef. If you supply a command check, it must pass on that exact patch. Kora opens a draft PR and never merges it.
+
+The `dead_code` and `component_hardening` examples set `dedup_key="inputs.change.patch_sha256"`. Within the same namespace, graph and destination, Kora verifies and reuses an open draft for a byte-identical checked patch even if the agent describes the problem differently. A different Git diff gets a new key. Changing the base commit only affects the key when it changes the diff bytes. Older drafts with different manual keys stay separate.
+
+A live `telegram` target sends the input's `text` within the configured UTF-8 byte limit. Unconfigured destinations fail. GitLab and Confluence support preview only. Reading results and actions never repeats a publication.
 
 ## Process a bounded list in Personal
 
@@ -126,3 +130,5 @@ Use `node.discover("files", items=select(PARAMS, "channels"), extensions=[".mp4"
 Use `node.fan_out("read", items=select(new_files.output, "items"), body=inspect_file, max_items=10, max_parallel=2, skip_failures=True, state_key="seen")`. Define `inspect_file` as a single-step `@subgraph` that reads one item through `PARAMS` and returns an `Export` of its structured output. Limit the input with `node.rank` before mapping if overflow is expected. Kora rejects excess items and nested fan-out.
 
 Collection preserves input order. An empty list succeeds. Skipping failures requires at least one success for a nonempty list. Each success records its key, even for an empty answer. Failed items remain eligible. Inspect recent keys with `kora state show video_ideas --json`. Rank the result with `node.rank("top", items=select(read.output, "items"), flatten="ideas", score="score", dedup_by="key", limit=3)`. Use a separate publishing step with a stable deduplication key.
+
+The `video_ideas` graph uses [local video frames](./coding.md) for each discovered file. Bind `Input("item", PARAMS)`, then set `media=["inputs.item.file"]` and `media_mode=MediaMode.FRAMES` on the reader. Set `KORA_MEDIA_ROOT` and make `ffprobe` and `ffmpeg` available on the service PATH before starting Personal. Ask for evidence at the supplied timestamps. This mode samples images and omits audio. Give each complete video a unique, stable relative name so a successful read can be recognized on the next run.

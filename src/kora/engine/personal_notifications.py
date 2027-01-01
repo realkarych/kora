@@ -22,6 +22,10 @@ async def enqueue(
 ) -> None:
     intent = saved.intent
     if saved.notify_inbox:
+        title, summary = saved.title, saved.summary
+        if intent.target.kind == "github":
+            title = f"GitHub draft #{action['number']}"
+            summary = f"Head commit {action['observed_head_sha']}"
         await writer.execute(
             insert(inbox).values(
                 id=ids.new(),
@@ -30,8 +34,8 @@ async def enqueue(
                 node_instance_id=intent.node_id,
                 step=intent.grant.step,
                 kind=intent.target.kind,
-                title=saved.title,
-                summary=saved.summary,
+                title=title,
+                summary=summary,
                 destination=intent.target.name,
                 external_url=action.get("url"),
                 external_id=str(action.get("number")),

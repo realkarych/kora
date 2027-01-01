@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from kora.plugins.harness.video import VideoInput
+
 
 def checked_features(names: object) -> tuple[str, ...]:
     if not isinstance(names, tuple | list):
@@ -34,6 +36,7 @@ class AgentWorkspace:
     disabled_features: tuple[str, ...] = ()
     skills_root: Path | None = None
     images_root: Path | None = None
+    video: VideoInput | None = None
 
     def __post_init__(self) -> None:
         checked_features(self.disabled_features)
