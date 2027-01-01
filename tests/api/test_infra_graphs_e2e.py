@@ -108,7 +108,7 @@ async def start_run(
                     (item.kind, item.node_path, item.reason) for item in events
                 ]
                 return start.run_id
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.5)
 
 
 async def _assess(client: KoraClient, run_id: str, expected: str) -> Assessment:
@@ -1113,6 +1113,8 @@ async def test_video_ideas(
 
     def answer(prompt: str) -> tuple[str, None]:
         if "Curate only product improvements" in prompt:
+            if not references:
+                return '{"ideas":[]}', None
             return (
                 '{"ideas":[{"title":"Add shortcuts","key":"shortcuts",'
                 '"problem":"The menu needs two clicks.",'
@@ -1280,6 +1282,12 @@ async def test_video_ideas(
                 repaired_trace = await _verified_turns_trace(
                     client, again, repaired_claim
                 )
+                references = []
+                (media / "demo" / "later.mp4").write_bytes(data + b"L")
+
+                omitted = await start_run(client, request.graph, "omitted", params)
+                skipped = await _assess(client, omitted, "pass")
+                omissions = (await client.list_run_actions("default", omitted)).response
                 empty = await start_run(client, request.graph, "empty", params)
                 empty_ideas = await _assess(client, empty, "pass")
     finally:
@@ -1309,7 +1317,8 @@ async def test_video_ideas(
     assert selection.node_path == "curate"
     assert checked_ideas.step == "checked"
     assert checked_ideas.check == "pass"
-    assert empty_ideas.check == "incomplete"
+    assert skipped.check == empty_ideas.check == "incomplete"
+    assert not omissions.items
     assert all(
         claim.resolved_config["tools"] is False
         for claim in (curator, repaired_claim, *first_frames.values())
@@ -1321,7 +1330,8 @@ async def test_video_ideas(
     assert str(media) not in selection.model_dump_json()
     for text in (
         *turns[:9],
-        turns[-1],
+        turns[10],
+        turns[11],
         *(page.model_dump_json() for page in valid_traces.values()),
         repaired_trace.model_dump_json(),
     ):
@@ -1336,8 +1346,10 @@ async def test_video_ideas(
             for i in range(1, 10)
         },
     }
-    assert len(turns) == 11
-    assert '"id":"demo/0.mp4"' in turns[-1]
+    assert len(turns) == 13
+    assert '"id":"demo/0.mp4"' in turns[10]
+    assert '"id":"demo/later.mp4"' in turns[11]
+    assert "Curate only product improvements" in turns[12]
     assert not any(path.exists() for path in staged)
     assert host.issue is not None
     body = str(host.issue["body"])

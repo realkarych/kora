@@ -129,20 +129,7 @@ def video_ideas() -> None:
     unseen = node.state_filter(
         "unseen", items=select(sources.output, "items"), state_key="seen_videos"
     )
-    first_video = node.rank(
-        "first_video", items=select(unseen.output, "items"), limit=1
-    )
-    no_videos = node.rank(
-        "no_videos", items=select(first_video.output, "items"), limit=1
-    )
     batch = node.rank("batch", items=select(unseen.output, "items"), limit=10)
-    branch(
-        "has_videos",
-        inputs=[Input("videos", first_video.output)],
-        when="size(inputs.videos.items) > 0",
-        then=batch,
-        otherwise=no_videos,
-    )
     analysis = node.fan_out(
         "analysis",
         items=select(batch.output, "items"),
@@ -153,6 +140,14 @@ def video_ideas() -> None:
         state_key="seen_videos",
         include_indices=True,
         commit_on="run_success",
+    )
+    no_videos = node.rank("no_videos", items=select(batch.output, "items"), limit=1)
+    branch(
+        "has_videos",
+        inputs=[Input("videos", batch.output)],
+        when="size(inputs.videos.items) > 0",
+        then=analysis,
+        otherwise=no_videos,
     )
     first_candidate = node.rank(
         "first_candidate",
@@ -207,6 +202,16 @@ Never invent sources, timestamps, project facts or history.""",
         ],
         sha256="a4e0fa77b6f3dec834f156f180d977e50832f072ebd6fbf910b773f05085901b",
         output_schema=Checked,
+    )
+    no_proposals = node.rank(
+        "no_proposals", items=select(curate.summary, "ideas"), limit=1
+    )
+    branch(
+        "has_proposals",
+        inputs=[Input("selection", curate.summary)],
+        when="size(inputs.selection.ideas) > 0",
+        then=ideas,
+        otherwise=no_proposals,
     )
     _issues = node.fan_out(
         "issues",
