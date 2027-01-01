@@ -1158,7 +1158,9 @@ def test_invalid_list_options_are_reported_before_client_setup(
         (["runs", "--since", instant, "--until", instant], "interval"),
         (["runs", "--limit", "101"], "limit"),
         (["runs", "--limit", "private-value"], "limit"),
+        (["runs", "--limit", "privateé"], "limit"),
         (["runs", "--cursor", "private/value"], "cursor"),
+        (["runs", "--cursor", "privateé"], "cursor"),
         (["bound-inbox", "--cursor", "private"], "cursor"),
         (
             ["launchable-graphs", "report", "--graph-version", "private"],

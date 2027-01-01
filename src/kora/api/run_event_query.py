@@ -76,10 +76,19 @@ def page_parameters(raw: bytes, max_bytes: int, *, events: bool) -> dict[str, st
         keep_blank_values=True,
         strict_parsing=True,
         encoding="ascii" if events else "utf-8",
-        errors="strict",
+        errors="surrogateescape",
         max_num_fields=len(fields),
     )
     values = dict(pairs)
+    undecodable = {
+        key for key, value in pairs if re.search(r"[\udc80-\udcff]", key + value)
+    }
+    if undecodable and (
+        len(values) != len(pairs)
+        or values.keys() - fields.keys() - {"follow"}
+        or undecodable - {"cursor", "limit", "follow"}
+    ):
+        raise ValueError("invalid run page selector")
     if "follow" in values and (not events or values["follow"] != "false"):
         raise InvalidPageParameter(UNSUPPORTED_FOLLOW)
     if len(values) != len(pairs):
