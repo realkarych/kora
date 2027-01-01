@@ -205,7 +205,7 @@ Never invent sources, timestamps, project facts or history.""",
             Input("observations", analysis.output),
             Input("proposals", curate.summary),
         ],
-        sha256="7318f76a6a43722eb539e2dcd53dc23fda1d54ad0a702308ef9983a68718bccf",
+        sha256="a4e0fa77b6f3dec834f156f180d977e50832f072ebd6fbf910b773f05085901b",
         output_schema=Checked,
     )
     _issues = node.fan_out(

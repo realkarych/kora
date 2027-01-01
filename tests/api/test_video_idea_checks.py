@@ -127,7 +127,7 @@ def test_maps_after_first_and_middle_failures_preserving_cited_order_and_unicode
     proposal = _proposal(
         key="unicode_key.v1/a-b:c",
         title="Упростить фильтр — 検索 shortcut",
-        problem="Filter hides state when duration < 1 s on café panel.",
+        problem="Filter hides [status] when duration < 1 s on café panel.",
         example="Keep `filter` pill visible for latency <= 50 ms.",
         verify="Check filter stays visible when duration < 1 s.",
         sources=["2.1", "1.2", "1.1"],
@@ -329,7 +329,6 @@ def test_rejects_cited_observations_with_invalid_timestamps_or_controls(
     assert stderr.strip() == "Invalid issue key or observation reference"
 
 
-@pytest.mark.parametrize("field", ["title", "problem", "example", "verify"])
 @pytest.mark.parametrize(
     "bad_text",
     [
@@ -346,6 +345,12 @@ def test_rejects_cited_observations_with_invalid_timestamps_or_controls(
         f"See http://example.com/{CANARY}",
         f"See www.example.com/{CANARY}",
         f"Click [link](https://example.com/{CANARY})",
+        f"Click [link][{CANARY}]",
+        f"Collapsed [ref][] {CANARY}",
+        f"[ref]: /hidden/{CANARY}",
+        f'[ref]: example.com "{CANARY}"',
+        f"> [ref]: /hidden/{CANARY}",
+        f"[^1]: {CANARY}",
         f"Email mailto:user@example.com {CANARY}",
         f"Hidden <!-- {CANARY} --> comment",
         f"Close --> {CANARY}",
@@ -357,7 +362,31 @@ def test_rejects_cited_observations_with_invalid_timestamps_or_controls(
         f"At 1.200000 s {CANARY}",
     ],
 )
-def test_rejects_unsafe_or_disallowed_proposal_text(field: str, bad_text: str) -> None:
+def test_rejects_unsafe_or_disallowed_proposal_text(bad_text: str) -> None:
+    inputs = _inputs(proposals=[_proposal(problem=bad_text)])
+
+    completed = _run_module(inputs)
+
+    assert completed.returncode != 0
+    assert completed.stdout == b""
+    stderr = completed.stderr.decode()
+    assert CANARY not in stderr
+    assert stderr.strip() == "Expected plain issue text"
+
+
+@pytest.mark.parametrize("field", ["title", "problem", "example", "verify"])
+@pytest.mark.parametrize(
+    "bad_text",
+    [
+        f"Line one\n{CANARY}",
+        f"Ping @alice {CANARY}",
+        f"[ref]: /hidden/{CANARY}",
+        f"Hidden <!-- {CANARY} -->",
+    ],
+)
+def test_rejects_disallowed_text_in_every_proposal_field(
+    field: str, bad_text: str
+) -> None:
     proposal = _proposal()
     proposal[field] = bad_text
     inputs = _inputs(proposals=[proposal])
@@ -371,55 +400,70 @@ def test_rejects_unsafe_or_disallowed_proposal_text(field: str, bad_text: str) -
     assert stderr.strip() == "Expected plain issue text"
 
 
-def test_bad_later_proposal_fails_whole_run_with_no_output_or_leak() -> None:
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _proposal(
+            key="good-idea",
+            title=f"Bad duplicate @alice {CANARY}",
+            sources=["2.1"],
+        ),
+        _proposal(
+            key="second-idea",
+            problem=f"[ref]: /hidden/{CANARY}",
+            sources=["2.1"],
+        ),
+    ],
+)
+def test_bad_later_proposal_fails_whole_run_with_no_output_or_leak(
+    bad: JsonObject,
+) -> None:
     good = _proposal(key="good-idea", title="Valid first idea", sources=["1.1"])
-    bad_duplicate = _proposal(
-        key="good-idea",
-        title=f"Bad duplicate @alice {CANARY}",
-        sources=["2.1"],
+    inputs = _inputs(proposals=[good, deepcopy(bad)])
+
+    completed = _run_module(inputs)
+
+    assert completed.returncode != 0
+    assert completed.stdout == b""
+    stderr = completed.stderr.decode()
+    assert CANARY not in stderr
+    assert stderr.strip() == "Expected plain issue text"
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    ["", f"/abs/{CANARY}.mp4", f"../{CANARY}.mp4", f"a\n{CANARY}.mp4"],
+)
+def test_rejects_invalid_video_paths_without_leaks(bad_path: str) -> None:
+    inputs = _inputs(
+        files=[{"file": bad_path}],
+        readings=[{"ideas": [{"observation": "0.000000 s: Valid."}]}],
+        indices=[0],
+        proposals=[_proposal(sources=["1.1"])],
     )
-    bad_distinct = _proposal(
-        key="second-idea",
-        title=f"Bad second <!-- {CANARY} -->",
-        sources=["2.1"],
-    )
 
-    for bad in (bad_duplicate, bad_distinct):
-        completed = _run_module(_inputs(proposals=[deepcopy(good), bad]))
+    completed = _run_module(inputs)
 
-        assert completed.returncode != 0
-        assert completed.stdout == b""
-        stderr = completed.stderr.decode()
-        assert CANARY not in stderr
-        assert stderr.strip() == "Expected plain issue text"
+    assert completed.returncode != 0
+    assert completed.stdout == b""
+    stderr = completed.stderr.decode()
+    assert CANARY not in stderr
+    assert stderr.strip() == "Invalid video path"
 
 
-def test_rejects_invalid_video_paths_and_malformed_json_without_leaks() -> None:
-    for bad_path in ("", f"/abs/{CANARY}.mp4", f"../{CANARY}.mp4", f"a\n{CANARY}.mp4"):
-        completed = _run_module(
-            _inputs(
-                files=[{"file": bad_path}],
-                readings=[{"ideas": [{"observation": "0.000000 s: Valid."}]}],
-                indices=[0],
-                proposals=[_proposal(sources=["1.1"])],
-            )
-        )
+def test_rejects_malformed_json_without_leaks() -> None:
+    payload = f'{{"input": "{CANARY}'.encode()
 
-        assert completed.returncode != 0
-        assert completed.stdout == b""
-        stderr = completed.stderr.decode()
-        assert CANARY not in stderr
-        assert stderr.strip() == "Invalid video path"
-
-    malformed = subprocess.run(
+    completed = subprocess.run(
         [sys.executable, str(SCRIPT)],
-        input=f'{{"input": "{CANARY}'.encode(),
+        input=payload,
         capture_output=True,
         check=False,
         timeout=10,
     )
 
-    assert malformed.returncode != 0
-    assert malformed.stdout == b""
-    assert CANARY not in malformed.stderr.decode()
-    assert malformed.stderr.decode().strip() == "Invalid JSON input"
+    assert completed.returncode != 0
+    assert completed.stdout == b""
+    stderr = completed.stderr.decode()
+    assert CANARY not in stderr
+    assert stderr.strip() == "Invalid JSON input"
