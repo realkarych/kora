@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import Icon from './Icon'
+import EventId from './EventId'
 import { HistoryTime } from './HistoryTime'
 import RunState from './RunState'
 import { topologyEnabled } from './useTopology'
@@ -194,7 +195,9 @@ function Rounds({ events, path }: { events: RunEvent[]; path?: string | null }) 
   </section>
 }
 
-function RelatedEvents({ related, selected, showAttempts }: { related: RunEvent[]; selected?: string; showAttempts?: boolean }) {
+function RelatedEvents({ related, selected, showAttempts, peers }: {
+  related: RunEvent[]; selected?: string; showAttempts?: boolean; peers: string[]
+}) {
   return <ol aria-label="Related events" role="list">
     {related.map(event => <li key={event.id}>
       <strong><EventKind event={event} /></strong>
@@ -202,7 +205,7 @@ function RelatedEvents({ related, selected, showAttempts }: { related: RunEvent[
       <HistoryTime timestamp={event.at} />
       <EventDetails event={event} />
       {showAttempts && event.attempt_id && <AttemptReference id={event.attempt_id} />}
-      <code>{event.id}</code>
+      <EventId id={event.id} peers={peers} />
       <Actor event={event} />
     </li>)}
   </ol>
@@ -275,7 +278,7 @@ export function AttemptHistory({
     </div>
     {attemptTools}
     <Rounds events={events} path={matches.find(item => item.node_path)?.node_path} />
-    {matches.length > 0 && <RelatedEvents related={matches} />}
+    {matches.length > 0 && <RelatedEvents related={matches} peers={events.map(event => event.id)} />}
     {children}
   </InspectorPanel>
 }
@@ -299,6 +302,7 @@ type InspectorProps = {
 
 export default function EventInspector({ source, stepId, events, attempt, finished, busy, choose, follow, close, cost, attemptTools, stepActions, freshness, children }: InspectorProps) {
   const node = source.node_instance_id
+  const peers = events.map(event => event.id)
   const related = events.filter(event => attempt !== null
     ? event.attempt_id === attempt
     : node !== null && event.node_instance_id === node)
@@ -334,14 +338,14 @@ export default function EventInspector({ source, stepId, events, attempt, finish
       </button>)}
     </>}
     <h3>{attempt === null ? 'Events on this page' : 'Attempt events on this page'}</h3>
-    <RelatedEvents related={related} selected={source.id} showAttempts={attempts.size > 1} />
+    <RelatedEvents related={related} selected={source.id} showAttempts={attempts.size > 1} peers={peers} />
     {attempt !== null && source.attempt_id !== attempt && <>
       <h3 className="original-event">{source.attempt_id ? 'Original event from another attempt' : 'Original event without an attempt ID'}</h3>
       <strong><EventKind event={source} /></strong>
       <HistoryTime timestamp={source.at} />
       <EventDetails event={source} />
       {source.attempt_id && <AttemptReference id={source.attempt_id} />}
-      <code>{source.id}</code>
+      <EventId key={source.id} id={source.id} peers={peers} />
       <Actor event={source} />
     </>}
     {children}

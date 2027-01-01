@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { RunEvent } from './api/generated/run-events'
 import { subgraphStop } from './api/runEvents'
+import EventId from './EventId'
 import { Actor, EventDetails, EventKind, HistoryTime } from './EventInspector'
 import Icon from './Icon'
 import type { Selection } from './runNavigation'
@@ -8,6 +9,7 @@ import { eventReason } from './runStates'
 
 type RowProps = {
   event: RunEvent
+  peers: string[]
   selected: boolean
   compact: boolean
   busy: boolean
@@ -24,14 +26,14 @@ function eventSymbol(kind: string) {
   return 'run'
 }
 
-export default function EventRow({ event, selected, compact, busy, inspect }: RowProps) {
+export default function EventRow({ event, peers, selected, compact, busy, inspect }: RowProps) {
   const [expanded, toggle] = useState(false)
   const hasNode = event.node_instance_id !== null
   const inspectable = hasNode || event.attempt_id !== null
   const stopped = subgraphStop(event)
   const symbol = stopped ? 'error' : eventSymbol(event.kind)
   const ids = <>
-    <code>{event.id}</code>
+    <EventId id={event.id} peers={peers} />
     {hasNode && <code>{event.node_instance_id}</code>}
     {event.attempt_id !== null && <code>{event.attempt_id}</code>}
   </>

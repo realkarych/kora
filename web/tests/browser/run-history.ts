@@ -689,6 +689,7 @@ async function exercisePageRead(
 }
 
 const rows = (page: Page) => page.locator('.history-list ol > li')
+const inspectStep = (row: Locator, id: string) => row.getByRole('button', { name: 'Inspect step for ' + id, exact: true })
 const refresh = (page: Page) => page.getByRole('button', { name: 'Reload latest' })
 const earlier = (page: Page) => page.getByRole('button', { name: 'Earlier events' })
 const signOut = (page: Page) => page.getByRole('button', { name: 'Sign out' })
@@ -1012,7 +1013,9 @@ async function paginate(page: Page, readPage: ReadPage): Promise<void> {
 
   await page.setViewportSize({ width: 1280, height: 900 })
   const unsafe = string(bootstrap.inert_event)
-  await rows(page).filter({ hasText: unsafe }).getByRole('button').click()
+  const inert = canonicalRows.find(event => event.kind === unsafe)
+  assert(inert)
+  await inspectStep(rows(page).filter({ hasText: unsafe }), string(inert.id)).click()
   const inspector = page.getByRole('dialog')
   assert.equal(await inspector.getByText(unsafe, { exact: true }).count(), 1)
   assert.equal(await inspector.locator('img').count(), 0)
@@ -1027,7 +1030,9 @@ async function paginate(page: Page, readPage: ReadPage): Promise<void> {
   await tabTo(refresh(page))
   paginationStep('tab-earlier')
   for (const event of canonicalRows) {
-    await tabTo(rows(page).getByRole('button', { name: `Inspect step for ${string(event.id)}` }))
+    const id = string(event.id)
+    await tabTo(rows(page).getByRole('button', { name: 'Show full event ID ' + id, exact: true }))
+    await tabTo(inspectStep(rows(page), id))
   }
   await tabTo(earlier(page))
   assert(await inspector.isVisible())
@@ -1262,7 +1267,8 @@ async function historyContext(browser: Browser, timezoneId: HistoryTimeZone): Pr
 }
 
 async function inspectFirstRow(page: Page): Promise<void> {
-  const button = rows(page).first().getByRole('button')
+  const row = rows(page).first()
+  const button = inspectStep(row, string(await row.locator('.event-id').textContent()))
   await button.click()
   await page.getByRole('dialog', { name: 'Node instance' }).waitFor()
   assert.equal(await button.getAttribute('aria-expanded'), 'true')
@@ -1843,7 +1849,9 @@ async function scheduledJourney(): Promise<void> {
       assert.equal(ready.node_instance_id, node)
       assert.equal(ready.attempt_id, null)
       assert.equal(canonicalRows.length, 4)
-      assert.equal(await rows(page).getByRole('button').count(), 2)
+      assert.equal(await rows(page).getByRole('button', { name: /^Inspect step for event_/u }).count(), 2)
+      assert.equal(await rows(page).getByRole('button', { name: /^Show full event ID event_/u }).count(), 4)
+      assert.equal(await rows(page).getByRole('button').count(), 6)
       await retryScheduled(page)
       const opener = page.getByRole('button', { name: `Inspect step for ${string(queued.id)}` })
       let requests = 0
@@ -2344,7 +2352,7 @@ async function traceAttempts(page: Page): Promise<void> {
     stage('attempt-origin')
     await attemptPage(page, read, returnEvent(page), latest, null)
     assert.equal(await page.locator('.inspected-id').textContent(), first)
-    assert.equal(await page.locator('.selected button').getAttribute('id'), source.id)
+    assert.equal(await inspectStep(page.locator('.selected'), string(source.id)).getAttribute('id'), source.id)
     assert.deepEqual(await page.locator('#event-inspector > div > code').allTextContents(), [first, ...eventCodes(source)])
     assert(await page.locator('#inspector-heading').evaluate(el => el === document.activeElement))
     assert.equal(await page.evaluate(() => scrollY), 112)
@@ -2373,7 +2381,7 @@ async function traceAttempts(page: Page): Promise<void> {
     await account.waitFor({ state: 'detached' })
     assert.equal(await page.locator('.inspected-id').textContent(), second)
     evidence.checks.push('attempt-return-account-focus')
-    assert.equal(await page.locator('.selected button').getAttribute('id'), previous.id)
+    assert.equal(await inspectStep(page.locator('.selected'), string(previous.id)).getAttribute('id'), previous.id)
     assert.deepEqual(await page.locator('#event-inspector li:has(.source-marker) > code').allTextContents(),
       eventCodes(previous))
     assert.equal(await page.evaluate(() => scrollY), 147)

@@ -467,6 +467,7 @@ export default function RunTimeline({
     ? nodeFilter : null
   if (nodeFilter && !filtered) filter(null)
   const visibleEvents = filtered ? page?.items.filter(event => event.node_instance_id === filtered) : page?.items
+  const eventIds = visibleEvents?.map(event => event.id) ?? []
   const missingGraph = topology.failure?.status === 404 && topology.failure.code === 'API001'
   const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
   const completion = artifacts && page && !historical && (live || finished)
@@ -714,7 +715,7 @@ export default function RunTimeline({
               <span>Time</span><span>Event</span><span>Step</span><span>Details</span>
             </div>}
             <ol aria-busy={busy} role="list" aria-label="Run events">
-              {visibleEvents?.map(event => <EventRow key={event.id} event={event}
+              {visibleEvents?.map(event => <EventRow key={event.id} event={event} peers={eventIds}
                 compact={!!topology.definition}
                 selected={event.id === source?.id} busy={busy} inspect={next => {
                   follow(null)
