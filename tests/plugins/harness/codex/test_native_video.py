@@ -33,11 +33,11 @@ from kora.plugins.harness.codex.chatgpt import (
     StartupCall,
     check_servers,
     start_chatgpt_thread,
+    video_startup,
 )
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.native_video import (
     VideoRefused,
-    VideoStartup,
     inspect_video,
     require_profile,
 )
@@ -146,6 +146,10 @@ INSPECTION_FAILURES = {
         {"method": "account/updated", "params": {"authMode": "apikey"}}
     ),
 }
+INSPECTION_SNAPSHOTS: dict[str, dict[str, object]] = {
+    "inspection-persistent": {"ephemeral": False, "path": "/private/thread.jsonl"},
+    "inspection-model": {"model": "different"},
+}
 ISOLATED_FAILURES: dict[str, tuple[bytes, str]] = {
     "missing-turn-id": (reply(14, MISSING_ID), TurnFailure.INVALID_START),
     "wrong-turn": (ACK + WRONG_TURN, TurnFailure.IDENTITY_MISMATCH),
@@ -174,6 +178,18 @@ ISOLATED_FAILURES: dict[str, tuple[bytes, str]] = {
         TurnFailure.IDENTITY_MISMATCH,
     ),
 }
+
+
+def inspection_thread() -> dict[str, object]:
+    started = thread("")
+    fields(started["thread"]).update(
+        id=INSPECTION,
+        sessionId=INSPECTION,
+        attachedToThreadId=None,
+        cliVersion="0.180.0",
+        status=IDLE,
+    )
+    return started
 
 
 def inventory(status: str = "connected", *, wrong: bool = False) -> dict[str, object]:
@@ -268,12 +284,17 @@ with open({str(log)!r}, "a") as calls:
     print(get["arguments"]["path"], file=calls)
 """
     )
-    if refusal in INSPECTION_FAILURES:
-        response = reply(10, metadata()) + INSPECTION_FAILURES[refusal]
+    if refusal in INSPECTION_FAILURES or refusal in INSPECTION_SNAPSHOTS:
         return (
             startup
             + f"""
-sys.stdout.buffer.write({response!r})
+changes = {INSPECTION_SNAPSHOTS.get(refusal)!r}
+conflict = {INSPECTION_FAILURES.get(refusal)!r}
+if changes:
+    snapshot = inspection["thread"] | changes
+    notice = dict(method="thread/started", params=dict(thread=snapshot))
+    conflict = json.dumps(notice).encode() + b"\\n"
+sys.stdout.buffer.write({reply(10, metadata())!r} + conflict)
 sys.stdout.flush()
 if extra := sys.stdin.readline():
     with open({str(log)!r}, "a") as calls:
@@ -366,6 +387,7 @@ if refusal == "unsupported-exit":
         ("disconnected", 0),
         ("truncated", 0),
         *((name, 0) for name in INSPECTION_FAILURES),
+        *((name, 0) for name in INSPECTION_SNAPSHOTS),
         *((name, 0) for name in ISOLATED_FAILURES),
     ],
 )
@@ -406,7 +428,7 @@ async def test_isolation_refusal_requires_confirmed_shutdown(
     assert closure.evidence is not None
     assert not video.delivered
     assert (root / "inspections").read_text().splitlines() == [str(source)]
-    if refusal in INSPECTION_FAILURES:
+    if refusal in INSPECTION_FAILURES or refusal in INSPECTION_SNAPSHOTS:
         assert source.exists()
         assert not video.hashes
     if stalled:
@@ -538,8 +560,10 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
         "runtimeStatus": "disabled",
         "tools": {},
     }
-    inspection = thread("")
-    fields(inspection["thread"])["id"] = INSPECTION
+    inspection = inspection_thread()
+    started_notice = frame(
+        {"method": "thread/started", "params": {"thread": inspection["thread"]}}
+    )
     target = {"threadId": INSPECTION, "server": "codex_apps", "environmentId": "local"}
     capture = capture_for(TRACE_VERSION, "codex", team=False)
     assert capture is not None
@@ -584,12 +608,7 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
                         "params": {"status": "disabled"},
                     }
                 ),
-                frame(
-                    {
-                        "method": "thread/started",
-                        "params": {"thread": inspection["thread"]},
-                    }
-                ),
+                started_notice,
                 mcp_update("codex_apps", "starting", thread_id=INSPECTION),
                 reply(7, inspection),
                 thread_status(IDLE, INSPECTION),
@@ -622,7 +641,7 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
                 reply(11, {"data": [inventory()], "nextCursor": None})
             )
             get = await request(connection, "mcpServer/tool/call")
-            await connection.send(reply(12, metadata()))
+            await connection.send(reply(12, metadata()), started_notice)
             view = await request(connection, "mcpServer/tool/call")
             await connection.send(reply(13, result(LABEL, IMAGE)))
             second = await isolated_request(connection, "local")
@@ -724,6 +743,63 @@ async def test_native_video_refuses_unrelated_inputs_before_inspection(
         assert await remaining_bytes(connection) == b""
         assert source.exists()
         assert not video.delivered
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["before-reply", "after-reply"])
+@pytest.mark.parametrize(
+    "changes",
+    [
+        *(pytest.param(data, id=name) for name, data in INSPECTION_SNAPSHOTS.items()),
+        pytest.param({"ephemeral": False}, id="persistent"),
+        pytest.param({"path": "/private/thread.jsonl"}, id="path"),
+        pytest.param({"cwd": "/different"}, id="cwd"),
+        pytest.param({"id": THREAD_ID, "sessionId": THREAD_ID}, id="thread"),
+        pytest.param({"modelProvider": "other"}, id="provider"),
+        pytest.param({"parentThreadId": THREAD_ID}, id="parent"),
+        pytest.param({"forkedFromId": THREAD_ID}, id="fork"),
+        pytest.param({"attachedToThreadId": THREAD_ID}, id="attached"),
+        pytest.param({"sessionId": THREAD_ID}, id="session"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_contradictory_inspection_snapshot_blocks_disclosure(
+    tmp_path: Path, early: bool, changes: dict[str, object]
+) -> None:
+    source = tmp_path.resolve() / "0.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    workspace = replace(CODING, mcp=True, video=video)
+    started = inspection_thread()
+    snapshot = fields(started["thread"])
+    conflict = frame(
+        {"method": "thread/started", "params": {"thread": snapshot | changes}}
+    )
+    ack = reply(4, started)
+    ready = mcp_update("codex_apps", "ready", thread_id=INSPECTION)
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(
+            start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+        )
+        await request(connection, "config/read")
+        await connection.send(reply(1, configuration("inactive_extensions")))
+        await request(connection, "plugin/installed")
+        await connection.send(reply(2, {"marketplaces": []}))
+        await request(connection, "app/installed")
+        await connection.send(reply(3, {"apps": [APP]}))
+        await request(connection, "thread/start")
+
+        connection.reader.feed_data(
+            (conflict + ack if early else ack + conflict) + ready
+        )
+        connection.reader.feed_eof()
+        with pytest.raises(VideoRefused):
+            await task
+
+        assert await remaining_bytes(connection) == b""
+        assert video.source == source
+        assert source.read_bytes() == b"private-video"
+        assert not video.hashes
 
 
 @pytest.mark.parametrize("phase", ["initialize", "config", "thread"])
@@ -868,7 +944,10 @@ async def pending_tool(
     connection: Wire, call: StartupCall, video: VideoInput, tool: str
 ) -> tuple[asyncio.Task[tuple[Path, ...]], bytes]:
     listing = {"data": [inventory()], "nextCursor": None}
-    call.observe = VideoStartup(INSPECTION, ready=True).observe
+    startup = video_startup(str(CODING.root))
+    startup.bind_snapshot(inspection_thread())
+    startup.ready = True
+    call.observe = startup.observe
     task = connection.start(
         inspect_video(
             call, INSPECTION, video, lambda rows: check_servers(rows, frozenset())
@@ -898,6 +977,10 @@ async def pending_tool(
             mcp_update("codex_apps", "failed", thread_id=INSPECTION), id="mcp"
         ),
         *(pytest.param(data, id=name) for name, data in INSPECTION_FAILURES.items()),
+        *(
+            pytest.param(thread_started(id=INSPECTION, **changes), id=name)
+            for name, changes in INSPECTION_SNAPSHOTS.items()
+        ),
         pytest.param(completed(thread=INSPECTION), id="completion"),
         pytest.param(thread_status(ACTIVE, INSPECTION), id="active"),
         pytest.param(thread_started(id=INSPECTION, turns=HISTORY), id="history"),
@@ -1399,7 +1482,7 @@ def test_disabled_app_or_tool_cannot_be_activated(setting: dict[str, object]) ->
 def test_native_startup_only_accepts_the_bound_app_server(
     name: str, plugin_id: str | None, thread: str, status: str
 ) -> None:
-    startup = VideoStartup()
+    startup = video_startup(str(CODING.root))
     startup.observe(
         Notification(
             "mcpServer/startupStatus/updated",

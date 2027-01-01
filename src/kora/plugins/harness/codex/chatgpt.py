@@ -295,6 +295,12 @@ def ephemeral_thread(
     return _ephemeral_identity(thread, cwd, provider)
 
 
+def video_startup(cwd: str) -> native_video.VideoStartup:
+    return native_video.VideoStartup(
+        lambda thread: _ephemeral_identity(thread, cwd, "openai")
+    )
+
+
 def _require_tool_free_settings(response: dict[str, object]) -> None:
     sandbox = fields(response.get("sandbox"))
     if (
@@ -1056,7 +1062,7 @@ async def start_chatgpt_thread(
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     del config, response, origins
     if native is not None:
-        startup = native_video.VideoStartup()
+        startup = video_startup(cwd)
         with native_video.inspection_errors():
             overrides.update(await native_video.inspection_settings(call))
             call.observe = startup.observe

@@ -162,7 +162,9 @@ def before_inspection(notice: Notification) -> None:
 
 @dataclass(slots=True)
 class VideoStartup:
+    identity: Callable[[dict[str, object]], tuple[str, str]]
     thread: str | None = None
+    model: str | None = None
     ready: bool = False
 
     def _bind(self, thread: object) -> None:
@@ -172,17 +174,23 @@ class VideoStartup:
 
     def bind_snapshot(self, response: dict[str, object]) -> None:
         thread = fields(response.get("thread"))
+        thread_id, model = self.identity(thread)
         if (
-            thread.get("turns") != []
+            self.model not in (None, model)
+            or thread.get("attachedToThreadId") is not None
+            or thread.get("sessionId", thread_id) != thread_id
             or thread.get("status", _IDLE) != _IDLE
             or _has_turn(response)
         ):
             raise VideoRefused()
-        self._bind(thread.get("id"))
+        self._bind(thread_id)
+        self.model = model
 
     def observe(self, notice: Notification) -> None:
         params = fields(notice.params)
         if notice.method == "thread/started":
+            if params.keys() != {"thread"}:
+                raise VideoRefused()
             self.bind_snapshot(params)
             return
         _reject_turn(notice)
