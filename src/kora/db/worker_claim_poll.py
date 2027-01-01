@@ -9,7 +9,7 @@ from kora.db.identifiers import is_identifier
 from kora.db.tables import attempt, worker
 from kora.db.transactions import writer_transaction
 from kora.db.types import SQLITE
-from kora.db.worker_claim_poll_v1 import CANDIDATE_INDEX, CANDIDATE_PREDICATE
+from kora.db.worker_claim_poll_v1 import CANDIDATE_PREDICATE
 
 MAX_CANDIDATES: int = 32
 _RUNTIME = column("runtime", Text())
@@ -20,7 +20,7 @@ def _candidate_query(
     connection: AsyncConnection, runtime: str, after: str | None, ceiling: str | None
 ) -> Select[str]:
     source = (
-        text(f"main.attempt INDEXED BY {CANDIDATE_INDEX}")
+        text("main.attempt INDEXED BY ix_attempt_claim_candidate")
         if connection.dialect.name == SQLITE
         else attempt
     )
