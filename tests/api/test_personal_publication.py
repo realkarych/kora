@@ -3,10 +3,12 @@ import json
 import re
 import ssl
 import sys
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from collections.abc import Generator
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -16,31 +18,44 @@ from sqlalchemy.exc import SQLAlchemyError
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_routes import REDEMPTION
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.cel_eval.thread import Evaluator
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
 from kora.db.identifiers import IdentifierGenerator
-from kora.db.tables import personal_notification_delivery, personal_publication_action
+from kora.db.tables import (
+    attempt,
+    personal_inbox_item,
+    personal_notification_delivery,
+    personal_publication_action,
+)
+from kora.engine.publication_store import Reservation, reserve
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.vcs_ref import parse_vcs_ref
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.action_status import PublicationAction
 from kora.models.console import SessionSelection
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.plugins.harness.workspace import AgentWorkspace
-from kora.plugins.publisher.github_pr import git_id
+from kora.plugins.publisher.github_pr import GitHubPR, git_id
 from kora.plugins.publisher.live import live_binding
 from kora.plugins.vcs.git.github_http import ISSUE_HISTORY
-from kora.protocols.publisher import Binding, Destination
+from kora.protocols.publisher import Binding, Destination, Grant, PublisherReply
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_database, prepare_directory
 from kora.standalone.console import InstalledConsole
 from kora.standalone.personal_outbox import PersonalOutbox
-from kora.standalone.personal_publication import VerificationFailed, verify_command
+from kora.standalone.personal_publication import (
+    PersonalPublications,
+    VerificationFailed,
+    verify_command,
+)
 from kora.standalone.personal_repositories import PersonalRepositories
 from kora.standalone.personal_service import personal_console
+from tests.api.deployment_cases import evaluator
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.personal_mcp import running_worker, tool, tools
 from tests.api.test_console_sessions import CURRENT_SESSION, SAME_ORIGIN
@@ -49,8 +64,12 @@ from tests.api.test_report_scenario import recorded_service
 from tests.api.test_runtime_foundations import source
 from tests.cli.process import kora
 from tests.client.support import running_app
+from tests.engine.claim_support import claim_case
+from tests.engine.test_attempt_heartbeats import sealed_request
 from tests.ir.vcs_ref_cases import example
+from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.publisher.issue_history import single_history
+from tests.plugins.publisher.test_github_pr import COMMIT, draft
 from tests.plugins.publisher.test_live import (
     BOT,
     CHAT,
@@ -62,13 +81,15 @@ from tests.plugins.publisher.test_live import (
     TOOLS,
     USER,
     Host,
+    intent_for,
+    running,
 )
 from tests.plugins.vcs.git_support import git
 from tests.plugins.vcs.test_personal_worktree import checkout
 from tests.support.github_host import Reply, github_host, response
 from tests.support.https_fixture import create_authority
 
-__all__ = ["api_capture", "preparer", "storage_dir"]
+__all__ = ["api_capture", "evaluator", "preparer", "storage_dir"]
 
 RECEIPT = """
 class Receipt(BaseModel):
@@ -142,9 +163,9 @@ class Tracker(Host):
         self.hide_issue = False
         self.lose_comment = False
         self.root = root
-        self.draft: JsonObject | None = None
+        self.drafts: dict[str, JsonObject] = {}
+        self.refs: dict[str, str] = {}
         self.head = ""
-        self.branch = ""
 
     def local(self, *args: str) -> str:
         return git(self.root, *args, cwd=self.root / "demo")
@@ -164,10 +185,12 @@ class Tracker(Host):
         if path.startswith(ROOT + "/issues/3/comments?"):
             return response(200, self.comments)
         if path.startswith(ROOT + "/pulls?"):
-            return response(200, [] if self.draft is None else [self.draft])
+            [head] = parse_qs(urlsplit(path).query)["head"]
+            draft = self.drafts.get(head)
+            return response(200, [] if draft is None else [draft])
         if path.startswith(ROOT + "/git/ref/heads/"):
             branch = path.split("/heads/")[1]
-            if branch == "main" or branch == self.branch:
+            if branch == "main" or branch in self.refs:
                 return response(
                     200,
                     {
@@ -176,7 +199,7 @@ class Tracker(Host):
                             "type": "commit",
                             "sha": self.local("rev-parse", "HEAD")
                             if branch == "main"
-                            else self.head,
+                            else self.refs[branch],
                         },
                     },
                 )
@@ -233,11 +256,16 @@ class Tracker(Host):
                 201, {"sha": git_id("blob", b64decode(str(payload["content"])))}
             )
         if path == ROOT + "/git/trees":
+            entries = payload["tree"]
+            assert isinstance(entries, list)
+            [data] = [e for e in entries if isinstance(e, dict) and e["path"] == "data"]
             refs = self.local(
                 "for-each-ref", "--format=%(objectname)", "refs/heads/kora/change"
             ).splitlines()
             commits = [
-                ref for ref in refs if self.local("show", ref + ":data") == "good"
+                ref
+                for ref in refs
+                if self.local("rev-parse", ref + ":data") == data["sha"]
             ]
             assert len(commits) == 1
             self.head = commits[0]
@@ -254,23 +282,30 @@ class Tracker(Host):
                 },
             )
         if path == ROOT + "/git/refs":
-            self.branch = str(payload["ref"]).removeprefix("refs/heads/")
+            branch = str(payload["ref"]).removeprefix("refs/heads/")
+            assert branch not in self.refs
+            assert payload["sha"] == self.head
+            self.refs[branch] = self.head
             return response(
                 201,
                 {"ref": payload["ref"], "object": {"type": "commit", "sha": self.head}},
             )
         if path == ROOT + "/pulls":
             assert payload["draft"] is True
-            self.draft = {
+            branch = str(payload["head"])
+            number = 7 + len(self.drafts)
+            draft: JsonObject = {
                 **payload,
                 "user": {"id": 45},
                 "state": "open",
-                "number": 7,
-                "html_url": "https://github.com/team/widgets/pull/7",
-                "head": {"ref": self.branch, "repo": {"id": 32}, "sha": self.head},
+                "number": number,
+                "html_url": f"https://github.com/team/widgets/pull/{number}",
+                "head": {"ref": branch, "repo": {"id": 32}, "sha": self.refs[branch]},
                 "base": {"ref": "main", "repo": {"id": 32}},
             }
-            return response(201, self.draft)
+            assert "team:" + branch not in self.drafts
+            self.drafts["team:" + branch] = draft
+            return response(201, draft)
         raise AssertionError(path)
 
 
@@ -683,6 +718,85 @@ async def test_lost_issue_and_comment_reconcile_without_duplicate(
 
 
 @pytest.mark.asyncio
+async def test_reserved_draft_retries_and_reconciles_legacy_body_without_writes(
+    database: Database, evaluator: Evaluator, tmp_path: Path
+) -> None:
+    case = await claim_case(database, evaluator)
+    decision = await case.claim(database)
+    assert decision.delivery is not None
+    claim = decision.delivery.system
+    run = case.binding.run
+    grant = Grant(
+        namespace_id=run.namespace_id,
+        graph_id=run.graph_id,
+        graph_version_id=run.version_id,
+        step=claim.node_path,
+        destination=PR.name,
+    )
+    payload = canonical_bytes(COMMIT.model_dump(mode="json", exclude_unset=True))
+    intent = intent_for(PR, payload, commit=COMMIT.commit, key="bug-42").model_copy(
+        update={"grant": grant, "run_id": claim.run_id, "node_id": case.binding.node_id}
+    )
+    saved = Reservation(
+        intent=intent,
+        key="bug-42",
+        on_existing="reuse",
+        notify_inbox=True,
+        mentions=(),
+        issue=None,
+        title="Review checked changes",
+        summary=f"Draft for {intent.commit}",
+    )
+    now = case.clock.now()
+    rid = case.identifiers.new()
+    digest = sha256(canonical_bytes(intent.model_dump(mode="json"))).hexdigest()
+    unknown = PublisherReply(status="unknown", intent_digest=digest)
+    pending = PublicationAction.from_reply(intent, unknown, now).model_dump(mode="json")
+    pending.update(publication_status="reserved", notification_status="none")
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(attempt)
+            .where(attempt.c.id == claim.attempt_id)
+            .values(execution_request=sealed_request())
+        )
+        await reserve(writer, claim, saved, rid, now, pending)
+    history = response(200, [draft(intent)])
+    with running(tmp_path, PR, [USER, REPO, history]) as (host, binding):
+        outbox = PersonalOutbox(
+            database,
+            AuthorityClock(now),
+            case.identifiers,
+            {PR.name: binding},
+            asyncio.Event(),
+        )
+        publications = PersonalPublications(outbox, PersonalRepositories())
+
+        publisher = binding.prepare(intent, payload)
+        assert isinstance(publisher, GitHubPR)
+        retry = saved.model_copy(update={"intent": publisher.api.intent})
+        async with database.transaction() as writer:
+            reservation = await reserve(
+                writer, claim, retry, case.identifiers.new(), now, pending
+            )
+        await publications.recover()
+        async with database.read_snapshot() as reader:
+            document = await reader.scalar(
+                select(personal_publication_action.c.action_document)
+            )
+            summary = await reader.scalar(select(personal_inbox_item.c.summary))
+
+    assert reservation == (rid, saved, False)
+    assert document is not None
+    recovered = PublicationAction.model_validate(document["action"])
+    assert recovered.publication_status == "reconciled"
+    assert recovered.artifact_digest == sha256(payload).hexdigest()
+    assert recovered.intent_digest == digest
+    assert recovered.observed_head_sha == intent.commit
+    assert summary == f"Head commit {intent.commit}"
+    assert not host.writes
+
+
+@pytest.mark.asyncio
 async def test_checked_draft_and_cross_run_replay(
     storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer
 ) -> None:
@@ -718,7 +832,7 @@ async def test_checked_draft_and_cross_run_replay(
         + """
     _publish = node.publish("publish", destination="github:reviews", mode="live",
         inputs=[Input("change", change.change), Input("verification", check.result)],
-        output_schema=Receipt, dedup_key="ticket-2")
+        output_schema=Receipt, dedup_key="ticket-2", notify_inbox=True)
 """
     )
     request = submission(storage_dir / "graph.py", code, "repair")
@@ -763,6 +877,7 @@ async def test_checked_draft_and_cross_run_replay(
                 reads = len(host.reads)
                 second = await trigger(client, request, "second")
                 reused = await action(client, second)
+                items = (await client.list_personal_inbox("default")).response.items
                 checked = len(host.reads)
                 result = await kora(
                     ["result", good, "--json"],
@@ -787,16 +902,57 @@ async def test_checked_draft_and_cross_run_replay(
         for event in failed
     )
     assert published.confirmed_draft is True
+    assert published.bound_commit_sha
+    assert host.local("show", published.bound_commit_sha + ":data") == "good"
     assert reused.publication_status == "reused"
     assert reused.number == published.number == 7
     assert reused.observed_head_sha == published.bound_commit_sha
     assert reused.bound_commit_sha != reused.observed_head_sha
+    assert {(item.run_id, item.publication_status) for item in items} == {
+        (good, "published"),
+        (second, "reused"),
+    }
+    for item in items:
+        assert item.title == "GitHub draft #7"
+        assert item.summary == f"Head commit {published.bound_commit_sha}"
     assert result.code == 0
     assert replay.response.output["status"] == "reused"
     assert lookup.items == (published,)
     assert len(host.reads) == checked > reads
     assert len(host.writes) == writes
     assert [path for path, _ in host.writes].count(ROOT + "/pulls") == 1
+    [(branch, head)] = host.refs.items()
+    [(draft_head, draft)] = host.drafts.items()
+    assert head == host.head == published.bound_commit_sha
+    assert draft_head == f"team:{branch}"
+    assert draft["title"] == "Review changes to broken.png (+1 file)"
+    base = git(root, "rev-parse", "HEAD", cwd=repo)
+    body = draft["body"]
+    assert isinstance(body, str)
+    assert body.startswith(
+        f"Base {base[:8]} → head {head[:8]}\n\n"
+        "1 file written, 1 file deleted.\n\n- broken.png (deleted)\n- data (written)"
+        f"\n\n<!-- kora:intent:{published.intent_digest} -->\n<!-- kora:dedup:"
+    )
+    [commit] = [body for path, body in host.writes if path == ROOT + "/git/commits"]
+    original_payload = canonical_bytes(
+        {
+            "base_commit": base,
+            "tree": commit["tree"],
+            "message": commit["message"],
+            "author": commit["author"],
+            "committer": commit["committer"],
+            "changes": [
+                {"path": "broken.png", "mode": "100644", "content": None},
+                {
+                    "path": "data",
+                    "mode": "100644",
+                    "content": b64encode(b"good").decode(),
+                },
+            ],
+        }
+    )
+    assert published.artifact_digest == sha256(original_payload).hexdigest()
     [tree] = [body for path, body in host.writes if path == ROOT + "/git/trees"]
     assert isinstance(tree["tree"], list)
     assert {

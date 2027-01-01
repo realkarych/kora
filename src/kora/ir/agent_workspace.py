@@ -114,7 +114,32 @@ def _files(value: JsonValue, maximum: int) -> tuple[str, ...] | None:
     return tuple(result)
 
 
-LOCAL_FIELDS = frozenset({"images", "skills", "mcp", "required_mcp", "media"})
+MEDIA_OPTIONS = frozenset({"media_mode", "media_provider"})
+LOCAL_FIELDS = MEDIA_OPTIONS | {"images", "skills", "mcp", "required_mcp", "media"}
+VIDEO_SUFFIXES = (".mp4", ".mov", ".webm", ".mkv")
+
+
+def _video_options(config: JsonObject, media: tuple[str, ...]) -> bool:
+    if MEDIA_OPTIONS.isdisjoint(config):
+        return True
+    if (
+        len(media) != 1
+        or not (
+            media[0].startswith("inputs.") or media[0].lower().endswith(VIDEO_SUFFIXES)
+        )
+        or bool(config.keys() & {"required_mcp", "skills", "images"})
+        or config.get("workspace", {"repo": "local"}) != {"repo": "local"}
+    ):
+        return False
+    if config.get("media_mode") == "frames":
+        return "media_provider" not in config and config.get("mcp", False) is False
+    provider = config.get("media_provider")
+    return (
+        config.get("media_mode") == "native"
+        and config.get("mcp") is True
+        and isinstance(provider, str)
+        and re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", provider) is not None
+    )
 
 
 def local_options(config: JsonObject) -> bool:
@@ -128,6 +153,7 @@ def local_options(config: JsonObject) -> bool:
         and skills is not None
         and all(name.endswith("/SKILL.md") for name in skills)
         and media is not None
+        and _video_options(config, media)
         and all(
             not name.startswith("inputs.")
             or re.fullmatch(
@@ -172,6 +198,8 @@ def repository_request(config: JsonObject) -> RepositoryRequest | None:
 
 
 def pinned_workspace(config: JsonObject) -> RepositoryRequest | None:
+    if not MEDIA_OPTIONS.isdisjoint(config):
+        return None
     workspace = config.get("workspace")
     if not isinstance(workspace, dict) or (
         workspace.keys() != {"repo", "rev"}

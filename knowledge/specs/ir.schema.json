@@ -26,6 +26,19 @@
           "title": "Media",
           "type": "array"
         },
+        "media_mode": {
+          "enum": [
+            "frames",
+            "native"
+          ],
+          "title": "Media Mode",
+          "type": "string"
+        },
+        "media_provider": {
+          "pattern": "^[a-z][a-z0-9_.-]{0,63}$",
+          "title": "Media Provider",
+          "type": "string"
+        },
         "required_mcp": {
           "items": {
             "type": "string"

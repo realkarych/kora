@@ -18,7 +18,6 @@ from kora.policy import Retry
 
 class Finding(BaseModel):
     evidence: str
-    key: str
     proven: bool
 
 
@@ -53,8 +52,8 @@ def dead_code() -> None:
         prompt=(
             "Audit unreachable code, dead branches and redundant tests. Check "
             "dynamic callers, public contracts and coverage before proposing one "
-            "removal. Give file-level proof and a stable short ASCII key for this "
-            "defect. If uncertain set proven to false. Do not edit or publish."
+            "removal. Give file-level proof. If uncertain set proven to false. "
+            "Do not edit or publish."
         ),
         output_schema=Finding,
         retry=Retry(max_attempts=2),
@@ -138,12 +137,12 @@ def dead_code() -> None:
         mode="live",
         inputs=[
             Input("change", edit.change),
-            Input("verification", check.result),
+            Input("verification", check.report),
             Input("finding", audit.summary),
             Input("review", review.summary),
         ],
         output_schema=Receipt,
-        dedup_key="inputs.finding.key",
+        dedup_key="inputs.change.patch_sha256",
         notify_inbox=True,
     )
     withheld = node.transform(

@@ -87,9 +87,11 @@ from kora.observability import (
 )
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.plugins.harness.claude.personal import claude_mcp_config
+from kora.plugins.harness.codex.native_video import supports_video, supports_video_file
 from kora.plugins.harness.codex.personal import PersonalTurnError
 from kora.plugins.harness.codex.probes import probe_capabilities
 from kora.plugins.harness.pi.personal import mcp_config
+from kora.plugins.harness.video import video_executables
 from kora.plugins.publisher.live import GitHubTools, live_bindings
 from kora.plugins.runtime.local.configuration import LocalRuntimeConfiguration
 from kora.plugins.vcs.git.github_app import assertion
@@ -310,7 +312,19 @@ class PersonalService:
                     required = (
                         () if config.required_mcp is MISSING else config.required_mcp
                     )
-                    if (
+                    if config.media_mode == "native":
+                        disabled = (
+                            ()
+                            if config.disabled_features is MISSING
+                            else config.disabled_features
+                        )
+                        if harness != "codex" or not supports_video(
+                            config.media_provider, disabled
+                        ):
+                            failures.append(
+                                "Native video provider unavailable or disabled."
+                            )
+                    elif (
                         config.mcp is True
                         and probe_capabilities(
                             harness,
@@ -324,6 +338,20 @@ class PersonalService:
                     break
                 else:
                     failures.append("Configure the requested Personal harness.")
+                if config.media_mode is not MISSING:
+                    root = self.repositories.media_root
+                    if (
+                        root is None
+                        or not root.is_absolute()
+                        or not root.is_dir()
+                        or not os.access(root, os.R_OK | os.X_OK)
+                    ):
+                        failures.append("Set KORA_MEDIA_ROOT to a readable directory.")
+                if config.media_mode == "frames":
+                    try:
+                        video_executables(self.repositories.search_path)
+                    except (OSError, ValueError):
+                        failures.append("Add ffmpeg and ffprobe to the service PATH.")
                 try:
                     if config.workspace.repo == "local":
                         if config.skills is not MISSING:
@@ -334,6 +362,13 @@ class PersonalService:
                     if config.media is not MISSING:
                         for attachment in config.media:
                             if not attachment.startswith("inputs."):
+                                if (
+                                    config.media_mode == "native"
+                                    and not supports_video_file(Path(attachment))
+                                ):
+                                    failures.append(
+                                        "Native video requires MP4 or WebM."
+                                    )
                                 local_file(self.repositories.media_root, attachment)
                 except (OSError, ValueError, RuntimeError, WorktreeError):
                     failures.append(
@@ -343,7 +378,10 @@ class PersonalService:
                 findings.add(
                     Diagnostic(
                         code="IR028",
-                        message="A required Personal capability is unavailable.",
+                        message=hint
+                        if isinstance(node, AgentNode)
+                        and node.config.media_mode is not MISSING
+                        else "A required Personal capability is unavailable.",
                         path=(*path, "config"),
                         node=name,
                         hint=hint,

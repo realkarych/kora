@@ -25,6 +25,26 @@ from kora.protocols.publisher import PublisherRefused, PublisherReply, Repositor
 
 ObjectId = Annotated[StrictStr, Field(pattern=r"^[0-9a-f]{40}$")]
 MAX_BYTES = 8 * 1024 * 1024
+_DISPLAY_PATH = re.compile(
+    r"(?:\.?[a-z0-9]+(?:[-_][a-z0-9]+)*/)*\.?[a-z0-9]+(?:[-_.][a-z0-9]+)*",
+    re.ASCII | re.IGNORECASE,
+)
+_UNSAFE_REFERENCE = re.compile(
+    r"www\.|gh-[0-9]|[0-7][0-9a-hjkmnp-tv-z]{25}",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def _displayable(path: str) -> bool:
+    return (
+        len(path) <= 96
+        and _DISPLAY_PATH.fullmatch(path) is not None
+        and _UNSAFE_REFERENCE.search(path) is None
+    )
+
+
+def _files(count: int) -> str:
+    return f"{count} file" if count == 1 else f"{count} files"
 
 
 def git_id(kind: str, data: bytes) -> str:
@@ -324,6 +344,33 @@ class GitHubPR(DraftLookup):
     async def publish_ref(self) -> PublisherReply:
         return await self.api.run({"contents": "write"}, self._publish)
 
+    def draft_text(self) -> tuple[str, str]:
+        if self.payload.model_fields_set & {"title", "body"}:
+            return self.payload.title, self.payload.body
+        changes = sorted(self.payload.changes, key=lambda change: change.path)
+        deleted = sum(change.content is None for change in changes)
+        written = len(changes) - deleted
+        counts = ", ".join(
+            f"{_files(count)} {status}"
+            for count, status in ((written, "written"), (deleted, "deleted"))
+            if count
+        )
+        head = self.payload.commit[:8]
+        body = f"Base {self.payload.base_commit[:8]} → head {head}\n\n{counts}."
+        if not all(_displayable(change.path) for change in changes):
+            return f"Review changes to {_files(len(changes))} ({head})", body
+        first = changes[0].path
+        title = f"Review changes to {first}"
+        if len(changes) > 1:
+            title += f" (+{_files(len(changes) - 1)})"
+        elif deleted:
+            title = f"Review deletion of {first}"
+        lines = [
+            f"- {change.path} ({'deleted' if change.content is None else 'written'})"
+            for change in changes
+        ]
+        return title, body + "\n\n" + "\n".join(lines)
+
     async def _create(self, host: Exchange) -> PublisherReply:
         await self.branches(host, exists=True)
         history = await self.history(host, all_bases=True)
@@ -334,12 +381,13 @@ class GitHubPR(DraftLookup):
         if self.attempted.is_set():
             raise Unproven
         self.attempted.set()
+        title, body = self.draft_text()
         created = result(
             await host.post(
                 self.api.root + "/pulls",
                 {
-                    "title": self.payload.title,
-                    "body": self.payload.body + "\n\n" + self.api.markers,
+                    "title": title,
+                    "body": body + "\n\n" + self.api.markers,
                     "head": self.api.intent.branch,
                     "base": self.target.base_branch,
                     "draft": True,

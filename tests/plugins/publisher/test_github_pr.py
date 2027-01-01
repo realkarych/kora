@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from kora.ir.json import JsonObject
+from kora.ir.vcs_ref_json import canonical_bytes
 from kora.models.action_status import PublicationAction
 from kora.plugins.publisher.github_pr import Change, GitHubPR, Signature, VerifiedCommit
 from kora.protocols.publisher import PublicationIntent, PublisherRefused
@@ -63,6 +64,181 @@ def draft(intent: PublicationIntent) -> JsonObject:
         "base": {"ref": "main", "repo": {"id": 32}, "sha": intent.base_commit},
         "body": f"\n\n<!-- kora:intent:{intent.digest()} -->\n{MARKER}",
     }
+
+
+async def posted_draft(tmp_path: Path, verified: VerifiedCommit) -> JsonObject:
+    payload = canonical_bytes(verified.model_dump(mode="json", exclude_unset=True))
+    intent = intent_for(PR, payload, commit=verified.commit, key="bug-42")
+    digest = sha256(canonical_bytes(intent.model_dump(mode="json"))).hexdigest()
+    replies = [
+        USER,
+        REPO,
+        ref("main", BASE),
+        ref(intent.branch, verified.commit),
+        response(200, []),
+        response(201, draft(intent)),
+    ]
+    with running(tmp_path, PR, replies) as (host, binding):
+        publisher = binding.prepare(intent, payload)
+        assert isinstance(publisher, GitHubPR)
+
+        result = await publisher.create_request()
+
+    assert result.status == "created"
+    result.verify(intent, "created")
+    assert result.intent_digest == digest
+    assert publisher.api.intent.artifact_digest == sha256(payload).hexdigest()
+    assert (
+        canonical_bytes(publisher.payload.model_dump(mode="json", exclude_unset=True))
+        == payload
+    )
+    [(path, request)] = host.writes
+    assert path == ROOT + "/pulls"
+    body = request["body"]
+    markers = f"\n\n<!-- kora:intent:{digest} -->\n{MARKER}"
+    assert isinstance(body, str)
+    assert body.endswith(markers)
+    return {"title": request["title"], "body": body.removesuffix(markers)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "title", "body"),
+    [
+        (
+            (Change(path="src/empty_file.py", mode="100644", content=""),),
+            "Review changes to src/empty_file.py",
+            "1 file written.\n\n- src/empty_file.py (written)",
+        ),
+        (
+            (CHANGES[2],),
+            "Review deletion of old",
+            "1 file deleted.\n\n- old (deleted)",
+        ),
+        (
+            (
+                Change(path="ui/v2/card.test.vue", mode="100644", content=""),
+                Change(path=".github/workflows/ci-2.yml", mode="100644", content=""),
+            ),
+            "Review changes to .github/workflows/ci-2.yml (+1 file)",
+            "2 files written.\n\n"
+            "- .github/workflows/ci-2.yml (written)\n- ui/v2/card.test.vue (written)",
+        ),
+        (
+            CHANGES,
+            "Review changes to old (+2 files)",
+            "2 files written, 1 file deleted.\n\n"
+            "- old (deleted)\n- src/one (written)\n- two (written)",
+        ),
+        (
+            (Change(path="@team", mode="100644", content=None),),
+            "Review changes to 1 file ({head})",
+            "1 file deleted.",
+        ),
+        (
+            tuple(
+                Change(path=f"file{i:02d}.txt", mode="100644", content="")
+                for i in range(13)
+            ),
+            "Review changes to file00.txt (+12 files)",
+            "13 files written.\n\n"
+            + "\n".join(f"- file{i:02d}.txt (written)" for i in range(13)),
+        ),
+    ],
+)
+async def test_draft_describes_only_verified_changes(
+    tmp_path: Path, changes: tuple[Change, ...], title: str, body: str
+) -> None:
+    verified = COMMIT.model_copy(
+        update={
+            "changes": changes,
+            "message": "Private output @someone #37 /home/user https://example.org",
+        }
+    )
+
+    request = await posted_draft(tmp_path, verified)
+
+    head = verified.commit[:8]
+    assert request == {
+        "title": title.format(head=head),
+        "body": f"Base {BASE[:8]} → head {head}\n\n{body}",
+    }
+
+
+def test_largest_safe_change_list_fits_draft_limits(tmp_path: Path) -> None:
+    paths = [f"src/{i:03d}/{'a' * 88}" for i in range(256)]
+    changes = tuple(Change(path=p, mode="100644", content="") for p in reversed(paths))
+    verified = COMMIT.model_copy(update={"changes": changes})
+    payload = canonical_bytes(verified.model_dump(mode="json", exclude_unset=True))
+    intent = intent_for(PR, payload, commit=verified.commit, key="bug-42")
+    with running(tmp_path, PR, []) as (host, binding):
+        publisher = binding.prepare(intent, payload)
+        assert isinstance(publisher, GitHubPR)
+
+        title, body = publisher.draft_text()
+
+    assert title == f"Review changes to {paths[0]} (+255 files)"
+    assert len(title) <= 256
+    assert len((body + "\n\n" + publisher.api.markers).encode()) <= 65000
+    assert body.splitlines()[4:] == [f"- {path} (written)" for path in paths]
+    assert host.reads == host.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path",
+    [
+        "@someone",
+        "src/#123",
+        "GH-123",
+        "a`b",
+        "```",
+        "<!-- kora:intent:fake -->",
+        "www.example.org",
+        "docs/WWW.example.org",
+        "https:example.org",
+        "example.com/link",
+        "[label](target)",
+        "<b>html",
+        "__bold__",
+        "run_" + "0" * 26,
+        "a/" * 100 + "b",
+    ],
+)
+async def test_one_unsafe_path_hides_every_path(tmp_path: Path, path: str) -> None:
+    unsafe = Change(path=path, mode="100644", content=None)
+    verified = COMMIT.model_copy(update={"changes": (CHANGES[0], unsafe)})
+
+    request = await posted_draft(tmp_path, verified)
+
+    assert request == {
+        "title": f"Review changes to 2 files ({verified.commit[:8]})",
+        "body": (
+            f"Base {BASE[:8]} → head {verified.commit[:8]}\n\n"
+            "1 file written, 1 file deleted."
+        ),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"title": "A supplied title", "body": "  First line\n\nSecond line\n"},
+        {"title": "A supplied title"},
+        {"body": "An explicit body"},
+        {"body": ""},
+        {"title": "Review checked changes"},
+    ],
+)
+async def test_explicit_draft_text_is_preserved(
+    tmp_path: Path, fields: dict[str, str]
+) -> None:
+    verified = COMMIT.model_copy(update=fields)
+
+    request = await posted_draft(tmp_path, verified)
+
+    assert request == {"title": verified.title, "body": verified.body}
 
 
 @pytest.mark.asyncio

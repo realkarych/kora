@@ -94,7 +94,15 @@ Only a fresh reservation with two complete, agreeing reads and no match may crea
 
 ### GitHub drafts
 
+When the checked payload omits both title and body, the adapter generates them only for draft creation. The title names the first sorted path and counts any remaining files. The body shows the short base and head commits, nonzero counts and sorted paths. A null `content` field means deletion. An empty string counts as a write.
+
+The path allowlist permits ASCII letters and digits with internal hyphens and underscores, leading dots and file extensions. It excludes domain-like directories, web and issue references, markup and strings resembling run or graph IDs. If any path fails this check or exceeds 96 characters, the title uses the file count and short head commit and the body omits all paths. Explicit text, payload bytes, digests and recovery markers stay unchanged.
+
 The [draft adapter](../src/kora/plugins/publisher/github_pr.py) checks the reserved branch, repositories, base branch, opener and key marker on a single open draft. Only an explicit cross-run lookup can report a different commit. A deduplicated receipt keeps the current candidate in `bound_commit_sha` and the existing draft's head in `observed_head_sha`. Creation and ordinary readback still require the checked head.
+
+The [Personal coding graphs](../infra/graphs/README.md) use `inputs.change.patch_sha256` as the key. The [Git worker](../src/kora/plugins/vcs/git/personal.py) produces a binary Git diff and the [patch receipt](../src/kora/models/team_http_worker.py) hashes its bytes. The base commit is checked separately. Advancing the base preserves the key if the diff stays byte-identical. A changed diff or a different legacy finding key identifies a separate draft.
+
+Personal Inbox entries show the confirmed draft number and observed head commit, including when a later run reuses an earlier draft.
 
 ## Offline verification
 

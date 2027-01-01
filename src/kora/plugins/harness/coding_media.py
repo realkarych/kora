@@ -1,5 +1,7 @@
+import re
 from typing import Literal
 
+_JPEG_MARKER = re.compile(rb"\xff(?!\x00)\xff*[^\xff]")
 MAX_IMAGE_BYTES = 1_048_576
 SKILL_BYTES = 262144
 ImageType = Literal["image/png", "image/jpeg", "image/webp"]
@@ -9,23 +11,47 @@ class InvalidImage(ValueError):
     pass
 
 
+def _jpeg_scan_end(data: bytes, start: int) -> int:
+    for marker in _JPEG_MARKER.finditer(data, start):
+        if marker.start() == start:
+            break
+        if not 0xD0 <= data[marker.end() - 1] <= 0xD7:
+            return marker.end() - 2
+        start = marker.end()
+    raise InvalidImage()
+
+
 def _jpeg_size(data: bytes) -> tuple[int, int]:
+    size = None
+    scanned = False
     offset = 2
-    while offset + 9 < len(data) and data[offset] == 255:
+    while offset < len(data) - 2 and data[offset] == 0xFF:
         marker = data[offset + 1]
-        if marker == 255:
+        if marker == 0xFF:
             offset += 1
             continue
+        if marker == 0 or 0xD0 <= marker <= 0xD9:
+            raise InvalidImage()
         length = int.from_bytes(data[offset + 2 : offset + 4])
-        if length < 2 or offset + length + 2 > len(data) or marker == 218:
-            break
-        if marker in (192, 193, 194) and length >= 11:
-            return (
+        end = offset + length + 2
+        if length < 2 or end > len(data) - 2:
+            raise InvalidImage()
+        if marker in (0xC0, 0xC1, 0xC2):
+            if size is not None or length < 11 or length != 8 + 3 * data[offset + 9]:
+                raise InvalidImage()
+            size = (
                 int.from_bytes(data[offset + 7 : offset + 9]),
                 int.from_bytes(data[offset + 5 : offset + 7]),
             )
-        offset += length + 2
-    raise InvalidImage()
+        elif marker == 0xDA:
+            if size is None or length < 8 or length != 6 + 2 * data[offset + 4]:
+                raise InvalidImage()
+            end = _jpeg_scan_end(data, end)
+            scanned = True
+        offset = end
+    if size is None or not scanned or offset != len(data) - 2:
+        raise InvalidImage()
+    return size
 
 
 def _webp_size(data: bytes) -> tuple[int, int]:
@@ -82,3 +108,30 @@ def check_image(name: str, data: bytes) -> ImageType:
     if media != "image/" + extension:
         raise InvalidImage()
     return media
+
+
+def check_video_frame(name: str, data: bytes) -> None:
+    media = check_image(name, data)
+    if media == "image/jpeg":
+        return
+    if media == "image/png":
+        offset = 33
+        while offset + 12 <= len(data) - 12:
+            length = int.from_bytes(data[offset : offset + 4])
+            end = offset + 12 + length
+            if end > len(data) - 12:
+                break
+            if data[offset + 4 : offset + 8] == b"IDAT" and length:
+                return
+            offset = end
+    else:
+        offset = 12
+        while offset + 8 <= len(data):
+            kind = data[offset : offset + 4]
+            length = int.from_bytes(data[offset + 4 : offset + 8], "little")
+            offset += 8 + length + length % 2
+            if offset > len(data):
+                break
+            if (kind == b"VP8 " and length > 10) or (kind == b"VP8L" and length > 5):
+                return
+    raise InvalidImage()

@@ -13,7 +13,7 @@ from kora.graph.authoring import (
     StructuredOutput,
     VcsRef,
 )
-from kora.graph.choices import CheckRule
+from kora.graph.choices import CheckRule, MediaMode
 from kora.graph.references import (
     AgentStep,
     CandidateStep,
@@ -159,6 +159,8 @@ class Nodes:
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
         media: list[str] | MISSING = MISSING,
+        media_mode: MediaMode | MISSING = MISSING,
+        media_provider: str | MISSING = MISSING,
         required_mcp: list[str] | MISSING = MISSING,
         skills: list[str] | MISSING = MISSING,
         mcp: bool | MISSING = MISSING,
@@ -184,6 +186,8 @@ class Nodes:
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
         media: list[str] | MISSING = MISSING,
+        media_mode: MediaMode | MISSING = MISSING,
+        media_provider: str | MISSING = MISSING,
         required_mcp: list[str] | MISSING = MISSING,
         skills: list[str] | MISSING = MISSING,
         mcp: bool | MISSING = MISSING,
@@ -249,6 +253,8 @@ class Nodes:
         rev: str | MISSING = MISSING,
         images: list[str] | MISSING = MISSING,
         media: list[str] | MISSING = MISSING,
+        media_mode: MediaMode | MISSING = MISSING,
+        media_provider: str | MISSING = MISSING,
         required_mcp: list[str] | MISSING = MISSING,
         skills: list[str] | MISSING = MISSING,
         mcp: bool | MISSING = MISSING,
@@ -266,6 +272,10 @@ class Nodes:
         output require trust_repo_config=False.
         Images and SKILL.md paths are relative to that commit. Set mcp=True
         only if the operator authorized native MCP for the repository.
+
+        For one scratch video choose MediaMode.FRAMES to supply sampled
+        images or MediaMode.NATIVE with media_provider and mcp=True to
+        authorize the named provider to receive the original video.
 
         Bind run data with inputs=[Input("data", PARAMS)]. Pass a BaseModel
         class or Schema as output_schema. The default output is .summary.

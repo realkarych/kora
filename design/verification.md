@@ -64,6 +64,12 @@ The guide reserves `/apt/` for signed Debian packages. The [Pages build](../scri
 
 Run `uv run --no-sync pytest tests/db/test_shared_migration.py tests/db/test_postgres_migration_settings.py tests/db/test_transactions.py` against both local databases. Check cancellation and reopen, an incomplete upgrade, and simultaneous PostgreSQL readers and writers. Queue an exclusive request behind both, observe it in the server lock table and verify immediate refusal of new work both before and after the exclusive grant.
 
+### Personal video inputs
+
+Run `uv run --no-sync pytest tests/cli/test_video_modes.py tests/plugins/harness/test_video.py tests/plugins/harness/codex/test_native_video.py tests/api/test_infra_graphs_e2e.py`. The recorded clients check image bytes, timestamp labels, native registration, tool responses and cancellation during inspection. They exercise the direct string path contract offline. For the [Codex 0.180.0 file parameter declaration](trust.md#personal-video-authorization), require refusal before the first tool call. These tests need no account or model.
+
+For a local decoder check, put trusted `ffprobe` and `ffmpeg` on the service PATH. Use synthetic landscape and portrait clips outside Git. Compare measured labels and digests from two extractions with identical source bytes and tool builds. Check refusal for an incorrect header, an audio-only file and a midstream resolution change. A live profile or model check needs separate authorization.
+
 ### Personal Claude Code
 
 On Apple silicon, run `kora install-agent claude`. The [installer](../src/kora/cli/install_agent.py) downloads the native [Claude Code 2.1.302 executable](https://downloads.claude.ai/claude-code-releases/2.1.302/darwin-arm64/claude) directly. Compare the size (267956720 bytes) and SHA-256 (`5262ce9de86243fed0d21edc39b271555d56780d0112e2b194439fe1c6662d37`) with the `darwin-arm64` entry in [Anthropic’s manifest](https://downloads.claude.ai/claude-code-releases/2.1.302/manifest.json). The [offline installer tests](../tests/cli/test_distribution.py) exercise repeated installation, corrupted downloads and unexpected redirects.

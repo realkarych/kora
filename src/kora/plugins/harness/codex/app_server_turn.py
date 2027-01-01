@@ -210,9 +210,9 @@ async def observe_app_server_turn(
     if completion is not None and completion.turn_id != turn_id:
         raise TurnError(TurnFailure.IDENTITY_MISMATCH)
     rpc.check_deadline(deadline)
-    bind_codex(thread_id, turn_id)
     if on_started is not None:
         on_started(turn_id)
+    bind_codex(thread_id, turn_id)
     if completion is None and on_waiting is not None:
         on_waiting()
     if completion is None and decline_turn is not None:

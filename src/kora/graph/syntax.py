@@ -27,6 +27,7 @@ from kora.graph.choices import (
     ApprovalChannel,
     ApprovalTarget,
     CheckRule,
+    MediaMode,
     OnExpiry,
     Runtime,
     Vcs,
@@ -726,12 +727,33 @@ def branch_statement(
     )
 
 
-_WORKSPACE_FIELDS = ("repo", "rev", "images", "skills", "mcp", "media", "required_mcp")
+_WORKSPACE_FIELDS = (
+    "repo",
+    "rev",
+    "images",
+    "skills",
+    "mcp",
+    "media",
+    "media_mode",
+    "media_provider",
+    "required_mcp",
+)
 
 
 def _workspace_config(config: dict[str, ast.expr]) -> JsonObject:
     fields = {key: config[key] for key in _WORKSPACE_FIELDS if key in config}
+    mode = fields.pop("media_mode", None)
     options = workspace_options(fields) if fields else {}
+    if mode is not None:
+        options["media_mode"] = choice(mode, MediaMode, "DSL003")
+    if mode is not None or "media_provider" in fields:
+        if "repo" in options or "rev" in options or not local_options(options):
+            raise SourceRefusal(
+                "Choose one scratch video without other attachments. Frames require "
+                "no MCP or provider. Native requires media_provider and mcp=True.",
+                (mode or fields["media_provider"]).lineno,
+                "DSL003",
+            )
     if "repo" not in options and "rev" not in options:
         if not local_options(options):
             raise SourceRefusal(

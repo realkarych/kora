@@ -37,6 +37,7 @@ from kora.plugins.harness.codex.chatgpt import (
     TEAM_DISABLED,
     ChatGPTRefused,
     ChatGPTTurn,
+    FrameDeliveryRefused,
     NativeItemRefused,
     run_chatgpt_turn,
     shell_environment,
@@ -46,6 +47,7 @@ from kora.plugins.harness.codex.launch_configuration import (
     MODEL_PROVIDER,
     CodexLaunchProfile,
 )
+from kora.plugins.harness.codex.native_video import VideoRefused
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
 from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
 from kora.plugins.harness.media_staging import InvalidMedia, stage_media
@@ -87,6 +89,9 @@ class TurnStage(Enum):
     STREAM_INCOMPLETE = "stream_incomplete"
     ITEM_INVALID = "protocol_item_invalid"
     RESPONSE_INVALID = "protocol_response_invalid"
+    MEDIA_INPUT = "media_input_unavailable"
+    MEDIA_DELIVERY = "media_delivery_unconfirmed"
+    MEDIA_PROVIDER = "media_provider_unavailable"
     TURN_FAILED = "turn_failed"
 
 
@@ -105,6 +110,10 @@ class PersonalTurnError(Exception):
 
 def _codex_stage(error: Exception) -> TurnStage:
     match error:
+        case VideoRefused():
+            return TurnStage.MEDIA_PROVIDER
+        case FrameDeliveryRefused():
+            return TurnStage.MEDIA_DELIVERY
         case (
             NativeItemRefused()
             | ToolRefused(reason=ToolFailure.INVALID_OBSERVATION)
@@ -191,6 +200,7 @@ def personal_launch(
         settings.model_fields_set
         or workspace.disabled_features
         or workspace.media
+        or workspace.video
         or workspace.mcp_servers
     ):
         raise PersonalTurnError("invalid_team_settings")
@@ -392,6 +402,7 @@ async def run_gated_chatgpt_turn(
     loop = asyncio.get_running_loop()
     clock = SystemClock()
     registered = None
+    cancelled = False
     try:
         registration = await gate.prepare()
         if closure is not None:
@@ -447,13 +458,24 @@ async def run_gated_chatgpt_turn(
                     else None,
                 ) from None
         return await _team_turn(turn, stop, deadline)
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     finally:
+        video = workspace.video
+        interrupted_inspection = (
+            video is not None
+            and video.mode == "native"
+            and not video.delivered
+            and (stop.is_set() or cancelled)
+        )
         await joined(
             finish_gate(
                 gate,
                 clock,
                 registered,
-                interrupted=profile is not None and stop.is_set(),
+                interrupted=interrupted_inspection
+                or (profile is not None and stop.is_set()),
             )
         )
 

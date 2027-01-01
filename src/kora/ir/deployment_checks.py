@@ -312,7 +312,8 @@ class InstallationChecks:
             ) or (
                 (
                     config.disabled_features is not MISSING
-                    or options & {"media", "required_mcp"}
+                    or "required_mcp" in options
+                    or ("media" in options and config.media_mode != "frames")
                 )
                 and (
                     not self.selection.personal

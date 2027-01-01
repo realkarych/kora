@@ -2,6 +2,7 @@ import asyncio
 import base64
 import re
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Literal
 
 from pydantic import ValidationError
@@ -29,6 +30,7 @@ from kora.plugins.harness.codex.personal_result import (
 )
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
 from kora.plugins.harness.trace_capture import observe_stdout
+from kora.plugins.harness.video import VideoInput
 from kora.protocols.harness import (
     DenialSample,
     OutputCandidate,
@@ -192,7 +194,7 @@ class PiStream:
         self.remaining = _MAX_BYTES
         self.events = _MAX_EVENTS
 
-    async def expect(self, *kinds: str) -> JsonObject:
+    async def _event(self, *kinds: str) -> tuple[JsonObject, bytes]:
         line = await self.reader.readline()
         self.remaining -= len(line)
         self.events -= 1
@@ -205,8 +207,26 @@ class PiStream:
             raise_safe(PersonalTurnError(_INVALID, stage=TurnStage.RESPONSE_INVALID))
         if not isinstance(event, dict) or event.get("type") not in kinds:
             raise PersonalTurnError(_INVALID, stage=TurnStage.RESPONSE_INVALID)
+        return event, line
+
+    async def expect(self, *kinds: str) -> JsonObject:
+        event, line = await self._event(*kinds)
         observe_stdout(line)
         return event
+
+    async def confirm_video(
+        self, start: JsonObject, images: int, video: VideoInput
+    ) -> None:
+        try:
+            _require(_content(start.get("content"), video) == images)
+            end, line = await self._event("message_end")
+            _match(end.get("message"), start)
+            video.confirm()
+        except (PersonalTurnError, ValueError):
+            raise_safe(
+                PersonalTurnError("media_not_delivered", stage=TurnStage.MEDIA_DELIVERY)
+            )
+        observe_stdout(line)
 
     async def start(self) -> None:
         version = (await self.expect("session")).get("version")
@@ -338,11 +358,16 @@ def _match(actual: JsonValue, expected: JsonValue) -> None:
     _require(encode_snapshot(actual) == encode_snapshot(expected))
 
 
-def _content(value: JsonValue) -> int:
+def _content(value: JsonValue, video: VideoInput | None = None) -> int:
     images = 0
+    described = False
     for block in _blocks(value):
         if block.get("type") == "text":
-            _require(isinstance(block.get("text"), str))
+            text = block.get("text")
+            if not isinstance(text, str):
+                raise PersonalTurnError(_INVALID)
+            if video is not None and video.description and video.description in text:
+                described = True
         else:
             data = block.get("data")
             if not isinstance(data, str) or not data:
@@ -352,8 +377,17 @@ def _content(value: JsonValue) -> int:
                 and block.get("mimeType")
                 in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp")
             )
-            base64.b64decode(data, validate=True)
+            decoded = base64.b64decode(data, validate=True)
+            if video is not None:
+                _require(
+                    video.mode == "frames"
+                    and images < len(video.hashes)
+                    and block.get("mimeType") == "image/jpeg"
+                    and sha256(decoded).digest() == video.hashes[images]
+                )
             images += 1
+    if video is not None:
+        _require(described and images == len(video.hashes) and images > 0)
     return images
 
 
@@ -642,7 +676,7 @@ async def _results(
 
 
 async def _read(
-    stream: PiStream, usage: _Usage, *, mcp: bool, images: int
+    stream: PiStream, usage: _Usage, *, mcp: bool, images: int, video: VideoInput | None
 ) -> tuple[str, int]:
     await stream.start()
     messages: list[JsonValue] = []
@@ -659,8 +693,11 @@ async def _read(
             start = _object((await stream.expect("message_start")).get("message"))
         if turn == 1:
             _require(bool(tools) and start.get("role") == "user")
-            _require(_content(start.get("content")) == images)
-            await _paired(stream, start)
+            if video is None:
+                _require(_content(start.get("content")) == images)
+                await _paired(stream, start)
+            else:
+                await stream.confirm_video(start, images, video)
             messages.append(start)
             start = _object((await stream.expect("message_start")).get("message"))
         message, text, calls = await _assistant_response(
@@ -689,10 +726,15 @@ async def read_pi_turn(
     team: bool = False,
     mcp: bool = False,
     images: int = 0,
+    video: VideoInput | None = None,
 ) -> SessionResult:
     try:
         text, turns = await _read(
-            PiStream(reader), _Usage(sink, team=team), mcp=mcp, images=images
+            PiStream(reader),
+            _Usage(sink, team=team),
+            mcp=mcp,
+            images=images,
+            video=video,
         )
     except (OSError, ValueError, StructuredOutputValidationError):
         raise_safe(PersonalTurnError(_INVALID))

@@ -1,11 +1,13 @@
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
-from typing import cast
+from typing import TypeVar, cast
 
+from kora.plugins.harness.codex import native_video
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, Notification
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
 from kora.plugins.harness.codex.app_server_startup import (
@@ -38,6 +40,7 @@ from kora.plugins.harness.codex.terminal_result import (
     project_terminal_result,
 )
 from kora.plugins.harness.codex.usage_events import CodexUsageEvents, UsageStamp
+from kora.plugins.harness.coding_media import MAX_IMAGE_BYTES
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import EventSink
 
@@ -79,9 +82,15 @@ _NATIVE_ITEMS = (
 
 
 _APPS_SERVER = "codex_apps"
+_T = TypeVar("_T")
 
 
 class NativeItemRefused(ChatGPTRefused):
+    def __init__(self) -> None:
+        super().__init__(ChatGPTFailure.TOOLS)
+
+
+class FrameDeliveryRefused(ChatGPTRefused):
     def __init__(self) -> None:
         super().__init__(ChatGPTFailure.TOOLS)
 
@@ -148,13 +157,15 @@ class StartupCall:
                     deadline=self.deadline, observe=self.observe_startup
                 )
 
-        reading = asyncio.create_task(receive(), name="codex-rpc-read")
+        await self.while_running(receive())
+
+    async def while_running(self, operation: Coroutine[object, object, _T]) -> _T:
+        reading = asyncio.create_task(operation, name="codex-rpc-read")
         stopping = asyncio.create_task(self.stop.wait(), name="codex-rpc-stop")
         try:
             await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
-            if stopping.done():
-                raise TurnError(TurnFailure.STOP_BEFORE_START)
-            reading.result()
+            self.running()
+            return reading.result()
         finally:
             reading.cancel()
             stopping.cancel()
@@ -641,6 +652,22 @@ async def start_chatgpt_thread(
     names = server_names(config, provider)
     if profile is not None and not matches_team_provider(config, profile):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+    native = (
+        workspace.video
+        if workspace.video and workspace.video.mode == "native"
+        else None
+    )
+    if native is not None:
+        if (
+            call.team
+            or not workspace.mcp
+            or workspace.mcp_servers
+            or workspace.skills
+            or workspace.images
+            or workspace.media
+        ):
+            raise native_video.VideoRefused()
+        native_video.require_profile(native, config, origins, disabled, names)
     servers = (
         _owner_servers(
             names,
@@ -649,7 +676,7 @@ async def start_chatgpt_thread(
             plugins=plugins,
             requested=frozenset(workspace.mcp_servers),
         )
-        if workspace.mcp is True
+        if workspace.mcp is True and native is None
         else {}
     )
     mcp = _McpStartup(servers, plugins=plugins)
@@ -660,6 +687,8 @@ async def start_chatgpt_thread(
         overrides["features.apps"] = False
     if plugins:
         registrations = await plugin_servers(call, config.get("plugins", {}), home)
+        if native is not None and _APPS_SERVER in registrations.servers:
+            raise native_video.VideoRefused()
         if len(names | registrations.servers.keys()) > SERVER_LIMIT:
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         for identity in sorted(registrations.unavailable):
@@ -675,46 +704,78 @@ async def start_chatgpt_thread(
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
     del config, response, origins
     skills = await _skills(call, cwd, workspace.skills, plugins=plugins)
-    call.observe = mcp.observe
     environment = {"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}
-    started = await call(
-        "thread/start",
-        {
-            "config": overrides,
-            "cwd": cwd,
-            "ephemeral": True,
-            "modelProvider": provider,
-            "approvalPolicy": "never",
-            "approvalsReviewer": "user",
-            "sandbox": "workspace-write",
-            "runtimeWorkspaceRoots": [cwd],
-            "environments": [environment],
-            "dynamicTools": [],
-            "selectedCapabilityRoots": [],
-            "useSearchMcp": False,
-        },
-    )
-    thread_id, model = ephemeral_thread(
-        started, cwd, provider, personal=profile is None
-    )
-    if profile is not None and profile.model != model:
-        raise ChatGPTRefused(ChatGPTFailure.THREAD)
-    thread = fields(started.get("thread"))
-    sandbox = fields(started.get("sandbox"))
-    if (
-        started.get("approvalPolicy") != "never"
-        or started.get("activePermissionProfile") is not None
-        or started.get("runtimeWorkspaceRoots") != [cwd]
-        or thread.get("environments") != [environment]
-        or thread.get("attachedToThreadId") is not None
-        or sandbox.get("type") != "workspaceWrite"
-        or sandbox.get("networkAccess") is not True
-        or sandbox.get("writableRoots") != []
-        or sandbox.get("excludeSlashTmp") is not True
-        or sandbox.get("excludeTmpdirEnvVar") is not False
-    ):
-        raise ChatGPTRefused(ChatGPTFailure.THREAD)
+    params: dict[str, object] = {
+        "config": overrides,
+        "cwd": cwd,
+        "ephemeral": True,
+        "modelProvider": provider,
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
+        "sandbox": "workspace-write",
+        "runtimeWorkspaceRoots": [cwd],
+        "environments": [environment],
+        "dynamicTools": [],
+        "selectedCapabilityRoots": [],
+        "useSearchMcp": False,
+    }
+
+    async def start(isolated: bool) -> tuple[str, str]:
+        if isolated:
+            params["isolatedDynamicTools"] = True
+            params["config"] = {
+                **overrides,
+                "features.plugins": False,
+                "features.apps": False,
+            }
+        started = await call("thread/start", params)
+        if isolated and started.get("isolatedDynamicTools") is not True:
+            raise native_video.VideoRefused()
+        thread_id, model = ephemeral_thread(
+            started, cwd, provider, personal=profile is None
+        )
+        if profile is not None and profile.model != model:
+            raise ChatGPTRefused(ChatGPTFailure.THREAD)
+        thread = fields(started.get("thread"))
+        sandbox = fields(started.get("sandbox"))
+        if (
+            started.get("approvalPolicy") != "never"
+            or started.get("activePermissionProfile") is not None
+            or started.get("runtimeWorkspaceRoots") != [cwd]
+            or thread.get("environments") != [environment]
+            or thread.get("attachedToThreadId") is not None
+            or sandbox.get("type") != "workspaceWrite"
+            or sandbox.get("networkAccess") is not True
+            or sandbox.get("writableRoots") != []
+            or sandbox.get("excludeSlashTmp") is not True
+            or sandbox.get("excludeTmpdirEnvVar") is not False
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.THREAD)
+        return thread_id, model
+
+    images = workspace.images
+    inspection = None
+    if native is not None:
+        startup = native_video.VideoStartup()
+        call.observe = startup.observe
+        params["config"] = {
+            **overrides,
+            **await native_video.inspection_settings(call),
+        }
+        inspection, _ = await start(False)
+        await call.wait_until(lambda: startup.ready)
+        if startup.thread != inspection:
+            raise native_video.VideoRefused()
+        images = await native_video.inspect_video(
+            call, inspection, native, lambda rows: check_servers(rows, names)
+        )
+    call.observe = mcp.observe
+    thread_id, model = await start(native is not None)
+    if native is not None and thread_id == inspection:
+        raise native_video.VideoRefused()
     inventory = await mcp.inventory(call, thread_id, names)
+    if workspace.video is not None:
+        plugins = False
 
     def observe_item(item: dict[str, object]) -> None:
         kind = item.get("type")
@@ -759,7 +820,7 @@ async def start_chatgpt_thread(
         observe_item,
         max_messages=512,
         max_tools=1024,
-        images=workspace.images,
+        images=images,
         skills=skills,
     )
 
@@ -781,7 +842,10 @@ async def run_chatgpt_turn(
     authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> ChatGPTTurn:
     if profile is not None and (
-        workspace.disabled_features or workspace.media or workspace.mcp_servers
+        workspace.disabled_features
+        or workspace.media
+        or workspace.mcp_servers
+        or workspace.video
     ):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
     call = StartupCall(rpc, deadline, stop, team=profile is not None)
@@ -815,7 +879,13 @@ async def run_chatgpt_turn(
     ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     del account
-    thread = await start_chatgpt_thread(call, workspace, scratch, profile, home=home)
+    video = workspace.video
+    startup = start_chatgpt_thread(call, workspace, scratch, profile, home=home)
+    if video is not None and video.mode == "native":
+        thread = await call.while_running(startup)
+        prompt += "\n\n" + video.description
+    else:
+        thread = await startup
     thread_id, model = thread.thread_id, thread.model
 
     def observe(notice: Notification) -> None:
@@ -858,6 +928,16 @@ async def run_chatgpt_turn(
 
     async def dispatch() -> None:
         call.running()
+        if video is not None:
+            if not video.hashes or len(video.hashes) != len(thread.images):
+                raise FrameDeliveryRefused()
+            try:
+                for path, digest in zip(thread.images, video.hashes, strict=True):
+                    with path.open("rb") as stream:
+                        if sha256(stream.read(MAX_IMAGE_BYTES + 1)).digest() != digest:
+                            raise FrameDeliveryRefused()
+            except OSError:
+                raise FrameDeliveryRefused() from None
         if authorize is not None:
             await authorize()
         call.running()
@@ -870,6 +950,7 @@ async def run_chatgpt_turn(
         stop=stop,
         observe=observe,
         images=thread.images,
+        on_started=(lambda _: video.confirm()) if video is not None else None,
         skills=thread.skills,
         before_start_write=dispatch,
         usage_observer=UsageObserver(source_time, usage.observe),

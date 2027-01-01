@@ -154,6 +154,8 @@ def recorded_service(
         root, answer, barrier = next_turn(prompt)
         home, workspace = root / "home", root / "workspace"
         home.mkdir()
+        video = worktree.video if worktree else None
+        images = worktree.images if worktree and video else ()
         gate = server(
             root,
             home,
@@ -163,12 +165,15 @@ def recorded_service(
             schema=output_schema,
             answer=answer,
             answer_frames=codex_frames,
+            images=images,
             barrier=barrier,
         )
         return await run_gated_chatgpt_turn(
             gate,
             home=home,
-            workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+            workspace=AgentWorkspace(
+                workspace, images, (), "/usr/bin:/bin", False, video=video
+            ),
             scratch=root / "scratch",
             prompt=prompt,
             output_schema=output_schema,

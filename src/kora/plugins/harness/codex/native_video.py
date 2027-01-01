@@ -1,0 +1,343 @@
+import asyncio
+import base64
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+from kora.plugins.harness.codex.app_server_rpc import (
+    Notification,
+    RpcError,
+    decode_object,
+)
+from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure, ChatGPTRefused
+from kora.plugins.harness.codex.plugin_servers import SERVER_LIMIT
+from kora.plugins.harness.codex.selected_startup import fields, single_entry
+from kora.plugins.harness.video import MAX_FRAMES, Frame, VideoInput
+
+PROVIDER = "video-understanding"
+_SERVER = "codex_apps"
+_CONNECTOR = "connector_openai_video_tool"
+_METADATA = "video_understanding.get_metadata"
+_VIEW = "video_understanding.video_view"
+_SUFFIX = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+Call = Callable[[str, dict[str, object]], Awaitable[dict[str, object]]]
+
+
+class VideoRefused(ChatGPTRefused):
+    def __init__(self) -> None:
+        super().__init__(ChatGPTFailure.TOOLS)
+
+
+def supports_video(provider: object, disabled: tuple[str, ...]) -> bool:
+    return provider == PROVIDER and not {
+        "plugins",
+        "apps",
+        "enable_mcp_apps",
+    }.intersection(disabled)
+
+
+def supports_video_file(path: Path) -> bool:
+    return path.suffix.lower() in (".mp4", ".webm")
+
+
+def require_profile(
+    video: VideoInput,
+    config: dict[str, object],
+    origins: dict[str, object],
+    disabled: tuple[str, ...],
+    names: frozenset[str],
+) -> None:
+    apps = fields(config.get("apps"))
+    features = fields(config.get("features"))
+    defaults = fields(apps.get("_default"))
+    connector = fields(apps.get(_CONNECTOR))
+    tools = fields(connector.get("tools"))
+    if (
+        not supports_video(video.provider, disabled)
+        or video.source is None
+        or not supports_video_file(video.source)
+        or _SERVER in names
+        or any(features.get(key) is False for key in ("apps", "plugins"))
+        or defaults.get("enabled") is False
+        or connector.get("enabled") is False
+        or connector.get("default_tools_enabled") is False
+        or any(
+            fields(tools.get(name)).get("enabled") is False
+            or fields(tools.get(name)).get("approval_mode")
+            not in (None, "auto", "writes")
+            for name in (_METADATA, _VIEW)
+        )
+        or any(
+            fields(setting).get("default_tools_approval_mode")
+            not in (None, "auto", "writes")
+            for setting in (
+                defaults,
+                connector,
+                *fields(connector.get("links")).values(),
+            )
+        )
+        or any(
+            key.partition(".")[0] in ("apps", "plugins")
+            and fields(fields(origin).get("name")).get("type")
+            in ("project", "sessionFlags")
+            for key, origin in origins.items()
+        )
+    ):
+        raise VideoRefused()
+
+
+@dataclass(slots=True)
+class VideoStartup:
+    thread: str | None = None
+    ready: bool = False
+
+    def observe(self, notice: Notification) -> None:
+        if notice.method != "mcpServer/startupStatus/updated":
+            return
+        params = fields(notice.params)
+        thread = params.get("threadId")
+        if (
+            not isinstance(thread, str)
+            or self.thread not in (None, thread)
+            or self.ready
+            or params.get("name") != _SERVER
+            or params.get("pluginId") is not None
+            or params.get("environmentId") not in (None, "local")
+            or params.get("status") not in ("starting", "ready")
+        ):
+            raise VideoRefused()
+        self.thread = thread
+        self.ready = params.get("status") == "ready"
+
+
+def _entries(value: object) -> list[dict[str, object]]:
+    if not isinstance(value, list):
+        raise VideoRefused()
+    return [fields(item) for item in cast(list[object], value)]
+
+
+async def _connectors(call: Call, thread: str | None = None) -> set[str]:
+    params: dict[str, object] = {"forceRefresh": False}
+    if thread is not None:
+        params["threadId"] = thread
+    apps = await call("app/installed", params)
+    seen: set[str] = set()
+    enabled: set[str] = set()
+    for app in _entries(apps.get("apps")):
+        key = app.get("id")
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", key)
+            or key in seen
+            or not isinstance(app.get("enabled"), bool)
+        ):
+            raise VideoRefused()
+        seen.add(key)
+        if app["enabled"] is True:
+            enabled.add(key)
+            if key == _CONNECTOR and app.get("callable") is not True:
+                raise VideoRefused()
+    if _CONNECTOR not in enabled:
+        raise VideoRefused()
+    return enabled - {_CONNECTOR}
+
+
+async def inspection_settings(call: Call) -> dict[str, object]:
+    try:
+        others = await _connectors(call)
+        return {f"apps.{key}.enabled": False for key in sorted(others)}
+    except RpcError:
+        raise VideoRefused() from None
+
+
+async def _registration(
+    call: Call, thread: str, check_others: Callable[[dict[str, object]], object]
+) -> dict[str, object]:
+    if await _connectors(call, thread):
+        raise VideoRefused()
+    registration: dict[str, object] = {"threadId": thread, "server": _SERVER}
+    listing: dict[str, object] = {
+        "threadId": thread,
+        "limit": SERVER_LIMIT,
+        "detail": "toolsAndAuthOnly",
+    }
+    for _ in range(50):
+        inventory = await call("mcpServerStatus/list", listing)
+        rows = _entries(inventory.get("data"))
+        apps = [row for row in rows if row.get("name") == _SERVER]
+        if (
+            len(rows) > SERVER_LIMIT
+            or len(apps) != 1
+            or inventory.get("nextCursor", False) is not None
+        ):
+            raise VideoRefused()
+        server = apps[0]
+        check_others(
+            {"data": [row for row in rows if row is not server], "nextCursor": None}
+        )
+        if server.get("runtimeStatus") != "starting":
+            break
+        await asyncio.sleep(0.1)
+    else:
+        raise VideoRefused()
+    if (
+        server.get("runtimeStatus") != "connected"
+        or server.get("environmentId") not in (None, "local")
+        or server.get("pluginId") is not None
+        or server.get("toolsError") is not None
+        or server.get("authStatus") == "notLoggedIn"
+    ):
+        raise VideoRefused()
+    if server.get("environmentId") is not None:
+        registration["environmentId"] = server["environmentId"]
+        listing["environmentId"] = server["environmentId"]
+    tools = fields(server.get("tools"))
+    if any(fields(entry).get("name") != name for name, entry in tools.items()):
+        raise VideoRefused()
+    selected = await call(
+        "mcpServerStatus/list",
+        {**listing, "serverName": _SERVER, "connectorId": _CONNECTOR},
+    )
+    row = single_entry(selected.get("data"))
+    filtered = fields(row.get("tools"))
+    if (
+        selected.get("nextCursor", False) is not None
+        or any(
+            row.get(key) != server.get(key)
+            for key in (
+                "name",
+                "environmentId",
+                "pluginId",
+                "runtimeStatus",
+                "authStatus",
+                "toolsError",
+            )
+        )
+        or not {_METADATA, _VIEW} <= filtered.keys()
+    ):
+        raise VideoRefused()
+    for name, entry in filtered.items():
+        tool = fields(entry)
+        meta = fields(tool.get("_meta"))
+        ids = [meta[key] for key in ("connector_id", "connectorId") if key in meta]
+        if (
+            tool != tools.get(name)
+            or fields(tool.get("annotations")).get("readOnlyHint") is not True
+            or not ids
+            or any(key != _CONNECTOR for key in ids)
+        ):
+            raise VideoRefused()
+    metadata = fields(filtered[_METADATA])
+    schema = fields(metadata.get("inputSchema"))
+    path = fields(fields(schema.get("properties")).get("path"))
+    if (
+        schema.get("type") != "object"
+        or path.get("type") != "string"
+        or fields(metadata.get("_meta")).get("openai/fileParams", []) != []
+    ):
+        raise VideoRefused()
+    return registration
+
+
+async def _invoke(
+    call: Call, registration: dict[str, object], tool: str, arguments: dict[str, object]
+) -> tuple[dict[str, object], list[dict[str, object]]]:
+    result = await call(
+        "mcpServer/tool/call", {**registration, "tool": tool, "arguments": arguments}
+    )
+    content = _entries(result.get("content"))
+    if (
+        (result.get("isError") is not None and result["isError"] is not False)
+        or result.get("error") is not None
+        or not content
+        or content[0].get("type") != "text"
+        or not isinstance(text := content[0].get("text"), str)
+        or (header := decode_object(text.encode())) is None
+    ):
+        raise VideoRefused()
+    return header, content[1:]
+
+
+def _frames(
+    header: dict[str, object], content: list[dict[str, object]], end: float
+) -> tuple[Frame, ...]:
+    count = header.get("frame_count")
+    if (
+        type(count) is not int
+        or not 1 <= count <= MAX_FRAMES
+        or len(content) != count * 2
+        or header.get("audio_status") != "not_requested"
+        or header.get("next_cursor") is not None
+    ):
+        raise VideoRefused()
+    frames: list[Frame] = []
+    for label, image in zip(content[::2], content[1::2], strict=True):
+        if (
+            label.get("type") != "text"
+            or not isinstance(text := label.get("text"), str)
+            or not (
+                match := re.fullmatch(
+                    r"Frame at ([0-9]{1,5})[.]([0-9]{1,9}) seconds[.]", text
+                )
+            )
+            or image.get("type") != "image"
+            or not isinstance(mime := image.get("mimeType"), str)
+            or mime not in _SUFFIX
+            or not isinstance(data := image.get("data"), str)
+        ):
+            raise VideoRefused()
+        stamp = int(match[1]) * 1_000_000 + int(match[2].ljust(6, "0")[:6])
+        if stamp >= end * 1_000_000:
+            raise VideoRefused()
+        frames.append(
+            Frame(stamp, base64.b64decode(data, validate=True), _SUFFIX[mime])
+        )
+    return tuple(frames)
+
+
+async def inspect_video(
+    call: Call,
+    thread: str,
+    video: VideoInput,
+    check_others: Callable[[dict[str, object]], object],
+) -> tuple[Path, ...]:
+    source = video.source
+    if source is None or not source.is_absolute() or video.provider != PROVIDER:
+        raise VideoRefused()
+    try:
+        registration = await _registration(call, thread, check_others)
+        metadata, extra = await _invoke(
+            call, registration, _METADATA, {"path": str(source)}
+        )
+        duration = metadata.get("duration_seconds")
+        reference = metadata.get("source_ref")
+        if (
+            extra
+            or not isinstance(reference, str)
+            or not reference.strip()
+            or not isinstance(duration, (int, float))
+            or isinstance(duration, bool)
+            or not 0.000001 <= duration <= 10_800
+        ):
+            raise VideoRefused()
+        header, content = await _invoke(
+            call,
+            registration,
+            _VIEW,
+            {
+                "source_ref": reference,
+                "start": 0,
+                "end": duration,
+                "fps": min(1.0, MAX_FRAMES / duration),
+                "resolution": 512,
+                "modalities": ["frames"],
+            },
+        )
+        images = video.prepare(_frames(header, content, duration), source.parent)
+        source.unlink()
+        video.source = None
+        return images
+    except (OSError, ValueError, RpcError):
+        raise VideoRefused() from None
