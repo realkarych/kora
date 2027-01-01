@@ -146,9 +146,11 @@ def _has_turn(value: object) -> bool:
 
 
 def _reject_turn(notice: Notification) -> None:
+    params = fields(notice.params)
     if (
         notice.method.startswith(("turn/", "item/"))
         or notice.method in (ERROR_METHOD, USAGE_METHOD, "model/rerouted")
+        or "thread" in params
         or _has_turn(notice.params)
     ):
         raise VideoRefused()
@@ -179,6 +181,7 @@ class VideoStartup:
             self.model not in (None, model)
             or thread.get("attachedToThreadId") is not None
             or thread.get("sessionId", thread_id) != thread_id
+            or thread.get("preview", "") != ""
             or thread.get("status", _IDLE) != _IDLE
             or _has_turn(response)
         ):
@@ -195,7 +198,7 @@ class VideoStartup:
             return
         _reject_turn(notice)
         if notice.method == "thread/status/changed":
-            if params.get("status") != _IDLE:
+            if params.keys() != {"threadId", "status"} or params.get("status") != _IDLE:
                 raise VideoRefused()
             self._bind(params.get("threadId"))
             return

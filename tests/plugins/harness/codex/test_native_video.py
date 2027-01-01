@@ -149,6 +149,7 @@ INSPECTION_FAILURES = {
 INSPECTION_SNAPSHOTS: dict[str, dict[str, object]] = {
     "inspection-persistent": {"ephemeral": False, "path": "/private/thread.jsonl"},
     "inspection-model": {"model": "different"},
+    "inspection-preview": {"preview": "prior conversation"},
 }
 ISOLATED_FAILURES: dict[str, tuple[bytes, str]] = {
     "missing-turn-id": (reply(14, MISSING_ID), TurnFailure.INVALID_START),
@@ -745,7 +746,10 @@ async def test_native_video_refuses_unrelated_inputs_before_inspection(
         assert not video.delivered
 
 
-@pytest.mark.parametrize("early", [True, False], ids=["before-reply", "after-reply"])
+@pytest.mark.parametrize(
+    "source_kind",
+    ["before-reply", "after-reply", "reply"],
+)
 @pytest.mark.parametrize(
     "changes",
     [
@@ -759,11 +763,13 @@ async def test_native_video_refuses_unrelated_inputs_before_inspection(
         pytest.param({"forkedFromId": THREAD_ID}, id="fork"),
         pytest.param({"attachedToThreadId": THREAD_ID}, id="attached"),
         pytest.param({"sessionId": THREAD_ID}, id="session"),
+        pytest.param({"preview": None}, id="preview-null"),
+        pytest.param({"preview": 123}, id="preview-number"),
     ],
 )
 @pytest.mark.asyncio
 async def test_contradictory_inspection_snapshot_blocks_disclosure(
-    tmp_path: Path, early: bool, changes: dict[str, object]
+    tmp_path: Path, source_kind: str, changes: dict[str, object]
 ) -> None:
     source = tmp_path.resolve() / "0.webm"
     source.write_bytes(b"private-video")
@@ -771,10 +777,14 @@ async def test_contradictory_inspection_snapshot_blocks_disclosure(
     workspace = replace(CODING, mcp=True, video=video)
     started = inspection_thread()
     snapshot = fields(started["thread"])
-    conflict = frame(
-        {"method": "thread/started", "params": {"thread": snapshot | changes}}
-    )
-    ack = reply(4, started)
+    if source_kind == "reply":
+        payload = reply(4, started | {"thread": snapshot | changes})
+    else:
+        conflict = frame(
+            {"method": "thread/started", "params": {"thread": snapshot | changes}}
+        )
+        ack = reply(4, started)
+        payload = conflict + ack if source_kind == "before-reply" else ack + conflict
     ready = mcp_update("codex_apps", "ready", thread_id=INSPECTION)
     async with wire() as connection:
         call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
@@ -789,9 +799,7 @@ async def test_contradictory_inspection_snapshot_blocks_disclosure(
         await connection.send(reply(3, {"apps": [APP]}))
         await request(connection, "thread/start")
 
-        connection.reader.feed_data(
-            (conflict + ack if early else ack + conflict) + ready
-        )
+        connection.reader.feed_data(payload + ready)
         connection.reader.feed_eof()
         with pytest.raises(VideoRefused):
             await task
@@ -983,7 +991,32 @@ async def pending_tool(
         ),
         pytest.param(completed(thread=INSPECTION), id="completion"),
         pytest.param(thread_status(ACTIVE, INSPECTION), id="active"),
+        pytest.param(
+            frame(
+                {
+                    "method": "thread/status/changed",
+                    "params": {
+                        "threadId": INSPECTION,
+                        "status": IDLE,
+                        "thread": {"preview": "prior conversation"},
+                    },
+                }
+            ),
+            id="status-nested-thread",
+        ),
+        pytest.param(
+            frame(
+                {
+                    "method": "warning",
+                    "params": {"thread": {"preview": "prior conversation"}},
+                }
+            ),
+            id="warning-nested-thread",
+        ),
         pytest.param(thread_started(id=INSPECTION, turns=HISTORY), id="history"),
+        pytest.param(
+            thread_started(id=INSPECTION, preview=None), id="malformed-preview"
+        ),
         pytest.param(
             frame({"method": "warning", "params": {"turnId": None}}), id="turn-id"
         ),
