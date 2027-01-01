@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
@@ -1082,7 +1082,7 @@ async def _video_trial(
     proposals: list[JsonObject],
     *,
     mention: bool = False,
-) -> AsyncIterator[VideoTrial]:
+) -> AsyncGenerator[VideoTrial, None]:
     root = storage_dir.resolve()
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
