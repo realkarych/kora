@@ -2,6 +2,9 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote
@@ -1060,25 +1063,41 @@ async def _verified_turns_trace(
     return page
 
 
-@pytest.mark.asyncio
-async def test_video_ideas(
+@dataclass(frozen=True)
+class VideoTrial:
+    client: KoraClient
+    database: Database
+    host: Tracker
+    media: Path
+    prompts: list[str]
+    staged: list[Path]
+    delivered: asyncio.Queue[WorkerClaim]
+
+
+@asynccontextmanager
+async def _video_trial(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
-) -> None:
+    proposals: list[JsonObject],
+    *,
+    mention: bool = False,
+) -> AsyncIterator[VideoTrial]:
     root = storage_dir.resolve()
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential
-    source = (GRAPHS / "video_ideas" / "graph.py").read_text()
-    request = submission(
-        root / "notify.py",
-        source.replace(
-            "notify_inbox=True,", 'notify_inbox=True, notify_mentions=["alice"],'
-        ),
-        "video_ideas",
-    )
+    request = definition("video_ideas")
+    if mention:
+        source = (GRAPHS / "video_ideas" / "graph.py").read_text()
+        request = submission(
+            root / "notify.py",
+            source.replace(
+                "notify_inbox=True,", 'notify_inbox=True, notify_mentions=["alice"],'
+            ),
+            "video_ideas",
+        )
     media = root / "media"
     media.mkdir()
     (media / "demo").mkdir()
@@ -1087,10 +1106,6 @@ async def test_video_ideas(
     tools = root / "bin"
     tools.mkdir()
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
-    data = b"\x00\x00\x00\x14ftypisom" + bytes(8)
-    invalid_path = "analysis__item0"
-    (media / "demo" / "1.mp4").write_bytes(data + b"1")
-    references = ["1.1", "1.2"]
     prompts: list[str] = []
     staged: list[Path] = []
 
@@ -1113,30 +1128,14 @@ async def test_video_ideas(
 
     def answer(prompt: str) -> tuple[str, None]:
         if "Curate only product improvements" in prompt:
-            if not references:
-                return '{"ideas":[]}', None
-            return (
-                '{"ideas":[{"title":"Add shortcuts","key":"shortcuts",'
-                '"problem":"The menu needs two clicks.",'
-                '"example":"Open a saved run with a shortcut.",'
-                '"verify":"A single key opens the highlighted run.",'
-                '"sources":' + json.dumps(references) + "}]}",
-                None,
-            )
-        if '"id":"demo/0.mp4"' in prompt or '"id":"demo/5.mp4"' in prompt:
+            return json.dumps({"ideas": proposals}, ensure_ascii=False), None
+        if '"id":"demo/0.mp4"' in prompt or '"id":"demo/5-' in prompt:
             return '{"ideas":[]}', None
         return '{"ideas":[{"observation":"0.000000 s: Menu needs two clicks."}]}', None
 
     target = GitHubIssueTarget.model_validate(
         ISSUE.model_dump() | {"allowed_labels": LABELS}
     )
-    params: JsonObject = {
-        "channels": ["demo"],
-        "author_context": {
-            "project": "Searchable run history",
-            "ideas": [{"idea": "Sidebar badges", "status": "rejected"}],
-        },
-    }
     database = Database(settings, observe_sqlite_serving=True)
     service = recorded_service(
         storage_dir,
@@ -1159,6 +1158,8 @@ async def test_video_ideas(
                 KoraClient(url, issued.cli_credential) as client,
             ):
                 missing = await client.preflight("default", request)
+                assert not missing.response.installation.valid
+                assert "ffmpeg" in str(missing.response.installation.errors)
                 for name, script in (
                     (
                         "ffprobe",
@@ -1190,111 +1191,176 @@ async def test_video_ideas(
                 )
                 assert installed.code == 0
 
-                rejected = await start_run(
-                    client, request.graph, "bad-reference", params, fails=True
+                yield VideoTrial(
+                    client, database, host, media, prompts, staged, delivered
                 )
-                failed = (await client.list_run_events("default", rejected)).response
-                actions = (await client.list_run_actions("default", rejected)).response
-                async with database.read_snapshot() as reader:
-                    marked = await reader.scalar(select(graph_state_entry.c.entry_key))
-
-                assert any(
-                    event.node_path == "checked" and event.kind == "node.failed"
-                    for event in failed.items
-                )
-                assert not actions.items
-                assert not host.writes
-                assert marked is None
-                assert len(prompts) == 2
-                assert '"id":"demo/1.mp4"' in prompts[0]
-                assert "Searchable run history" not in prompts[0]
-                assert "Searchable run history" in prompts[1]
-                assert "Sidebar badges" in prompts[1]
-                assert "rejected" in prompts[1]
-
-                references = ["1.1", "9.1"]
-                (media / "demo" / "0.mp4").write_bytes(b"invalid")
-                for index in range(2, 10):
-                    (media / "demo" / f"{index}.mp4").write_bytes(data + bytes([index]))
-
-                run = await start_run(client, request.graph, "first", params)
-                async with asyncio.timeout(35):
-                    while (
-                        await action(client, run)
-                    ).notification_status != "delivered":
-                        await asyncio.sleep(0.05)
-                inbox = await client.list_personal_inbox("default", status="unread")
-                async with database.read_snapshot() as reader:
-                    seen = set(
-                        await reader.scalars(select(graph_state_entry.c.entry_key))
-                    )
-                    items = {
-                        row.child_node_prefix: (
-                            row.entry_key,
-                            row.status,
-                            row.error_class,
-                        )
-                        for row in await reader.execute(
-                            select(
-                                fan_out_item.c.child_node_prefix,
-                                fan_out_item.c.entry_key,
-                                fan_out_item.c.status,
-                                fan_out_item.c.error_class,
-                            ).where(
-                                fan_out_item.c.run_id == run[4:],
-                                fan_out_item.c.state_key == "seen_videos",
-                            )
-                        )
-                    }
-                    delivery = (
-                        (await reader.execute(select(personal_notification_delivery)))
-                        .mappings()
-                        .one()
-                    )
-                checked_ideas = await _assess(client, run, "pass")
-                first_frames = _video_claims(delivered, run)
-                curator = first_frames.pop("curate")
-                selection = await _verified_turns_trace(client, run, curator)
-                invalid_claim = first_frames[invalid_path]
-                invalid_outline = (
-                    await client.attempt_trace(
-                        "default", run, "att_" + invalid_claim.attempt_id
-                    )
-                ).response
-                assert isinstance(invalid_outline, AttemptTraceOutlineResponse)
-                with pytest.raises(ApiError) as refused:
-                    await client.attempt_trace(
-                        "default",
-                        run,
-                        "att_" + invalid_claim.attempt_id,
-                        view="turns",
-                    )
-                valid_traces = {
-                    path: await _verified_turns_trace(client, run, claim)
-                    for path, claim in first_frames.items()
-                    if path != invalid_path
-                }
-                (media / "demo" / "0.mp4").write_bytes(data + b"0")
-                again = await start_run(client, request.graph, "again", params)
-                ((repaired_path, repaired_claim),) = _video_claims(
-                    delivered, again
-                ).items()
-                repaired_trace = await _verified_turns_trace(
-                    client, again, repaired_claim
-                )
-                references = []
-                (media / "demo" / "later.mp4").write_bytes(data + b"L")
-
-                omitted = await start_run(client, request.graph, "omitted", params)
-                skipped = await _assess(client, omitted, "pass")
-                omissions = (await client.list_run_actions("default", omitted)).response
-                empty = await start_run(client, request.graph, "empty", params)
-                empty_ideas = await _assess(client, empty, "pass")
     finally:
         await database.close_sqlite_serving()
 
-    assert not missing.response.installation.valid
-    assert "ffmpeg" in str(missing.response.installation.errors)
+
+def _shortcut(*sources: str) -> JsonObject:
+    return {
+        "title": "Add shortcuts",
+        "key": "shortcuts",
+        "problem": "The menu needs two clicks.",
+        "example": "Open a saved run with a shortcut.",
+        "verify": "A single key opens the highlighted run.",
+        "sources": list(sources),
+    }
+
+
+@pytest.mark.asyncio
+async def test_video_ideas_retry_after_invalid_citation(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    proposals = [_shortcut("1.1", "1.2")]
+    params: JsonObject = {
+        "channels": ["demo"],
+        "author_context": {
+            "project": "Searchable run history",
+            "ideas": [{"idea": "Sidebar badges", "status": "rejected"}],
+        },
+    }
+    async with _video_trial(storage_dir, api_capture, preparer, proposals) as trial:
+        client, prompts = trial.client, trial.prompts
+        clip = trial.media / "demo" / "1.mp4"
+        clip.write_bytes(VIDEO + b"1")
+
+        rejected = await start_run(
+            client, "video_ideas", "bad-reference", params, fails=True
+        )
+        failed = (await client.list_run_events("default", rejected)).response
+        actions = (await client.list_run_actions("default", rejected)).response
+        async with trial.database.read_snapshot() as reader:
+            marked = await reader.scalar(select(graph_state_entry.c.entry_key))
+
+        assert any(
+            event.node_path == "checked" and event.kind == "node.failed"
+            for event in failed.items
+        )
+        assert not actions.items
+        assert not trial.host.writes
+        assert marked is None
+        assert len(prompts) == 2
+        assert '"id":"demo/1.mp4"' in prompts[0]
+        assert "Searchable run history" not in prompts[0]
+        assert "Searchable run history" in prompts[1]
+        assert "Sidebar badges" in prompts[1]
+        assert "rejected" in prompts[1]
+
+        proposals[:] = [_shortcut("1.1")]
+
+        retry = await start_run(client, "video_ideas", "retry", params)
+        verified = await _assess(client, retry, "pass")
+
+        assert verified.check == "pass"
+        assert trial.host.issue is not None
+        assert len(prompts) == 4
+        assert '"id":"demo/1.mp4"' in prompts[2]
+        assert "demo/1.mp4" in str(trial.host.issue["body"])
+        assert len(trial.host.writes) == 1
+
+        proposals.clear()
+        (trial.media / "demo" / "later.mp4").write_bytes(VIDEO + b"L")
+
+        omitted = await start_run(client, "video_ideas", "omitted", params)
+        skipped = await _assess(client, omitted, "pass")
+        omissions = (await client.list_run_actions("default", omitted)).response
+        empty = await start_run(client, "video_ideas", "empty", params)
+        empty_ideas = await _assess(client, empty, "pass")
+
+    assert skipped.check == empty_ideas.check == "incomplete"
+    assert not omissions.items
+    assert len(prompts) == 6
+    assert '"id":"demo/later.mp4"' in prompts[4]
+    assert "Curate only product improvements" in prompts[5]
+    assert len(trial.host.writes) == 1
+    assert not any(path.exists() for path in trial.staged)
+
+
+@pytest.mark.asyncio
+async def test_video_ideas(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    proposal = _shortcut("1.1", "9.1")
+    proposal["problem"] = "Быстрый поиск. " * 15
+    proposal["example"] = "Открыть меню. " * 22
+    proposal["verify"] = "A single key opens the highlighted run. " + "Проверка. " * 26
+    proposals = [proposal] * 3
+    names = ["0.mp4", "1.mp4", *(f"{n}-{'x' * 230}.mp4" for n in range(2, 10))]
+    params: JsonObject = {"channels": ["demo"]}
+    invalid_path = "analysis__item0"
+    async with _video_trial(
+        storage_dir, api_capture, preparer, proposals, mention=True
+    ) as trial:
+        client, database, host = trial.client, trial.database, trial.host
+        media, delivered = trial.media, trial.delivered
+        (media / "demo" / names[0]).write_bytes(b"invalid")
+        for index, name in enumerate(names[1:], 1):
+            (media / "demo" / name).write_bytes(VIDEO + bytes([index]))
+
+        run = await start_run(client, "video_ideas", "first", params)
+        async with asyncio.timeout(35):
+            while (await action(client, run)).notification_status != "delivered":
+                await asyncio.sleep(0.05)
+        inbox = await client.list_personal_inbox("default", status="unread")
+        async with database.read_snapshot() as reader:
+            seen = set(await reader.scalars(select(graph_state_entry.c.entry_key)))
+            items = {
+                row.child_node_prefix: (
+                    row.entry_key,
+                    row.status,
+                    row.error_class,
+                )
+                for row in await reader.execute(
+                    select(
+                        fan_out_item.c.child_node_prefix,
+                        fan_out_item.c.entry_key,
+                        fan_out_item.c.status,
+                        fan_out_item.c.error_class,
+                    ).where(
+                        fan_out_item.c.run_id == run[4:],
+                        fan_out_item.c.state_key == "seen_videos",
+                    )
+                )
+            }
+            delivery = (
+                (await reader.execute(select(personal_notification_delivery)))
+                .mappings()
+                .one()
+            )
+        checked_ideas = await _assess(client, run, "pass")
+        first_frames = _video_claims(delivered, run)
+        curator = first_frames.pop("curate")
+        selection = await _verified_turns_trace(client, run, curator)
+        invalid_claim = first_frames[invalid_path]
+        invalid_outline = (
+            await client.attempt_trace(
+                "default", run, "att_" + invalid_claim.attempt_id
+            )
+        ).response
+        assert isinstance(invalid_outline, AttemptTraceOutlineResponse)
+        with pytest.raises(ApiError) as refused:
+            await client.attempt_trace(
+                "default",
+                run,
+                "att_" + invalid_claim.attempt_id,
+                view="turns",
+            )
+        valid_traces = {
+            path: await _verified_turns_trace(client, run, claim)
+            for path, claim in first_frames.items()
+            if path != invalid_path
+        }
+        (media / "demo" / "0.mp4").write_bytes(VIDEO + b"0")
+        again = await start_run(client, "video_ideas", "again", params)
+        ((repaired_path, repaired_claim),) = _video_claims(delivered, again).items()
+        repaired_trace = await _verified_turns_trace(client, again, repaired_claim)
+
     valid_paths = {f"analysis__item{i}" for i in range(1, 10)}
     assert set(first_frames) == {invalid_path, *valid_paths}
     assert set(valid_traces) == valid_paths
@@ -1317,13 +1383,11 @@ async def test_video_ideas(
     assert selection.node_path == "curate"
     assert checked_ideas.step == "checked"
     assert checked_ideas.check == "pass"
-    assert skipped.check == empty_ideas.check == "incomplete"
-    assert not omissions.items
     assert all(
         claim.resolved_config["tools"] is False
         for claim in (curator, repaired_claim, *first_frames.values())
     )
-    turns = prompts[2:]
+    turns = trial.prompts
     assert any('"id":"demo/1.mp4"' in prompt for prompt in turns[:9])
     assert "Curate only product improvements" in turns[9]
     assert str(media) not in turns[9]
@@ -1331,31 +1395,28 @@ async def test_video_ideas(
     for text in (
         *turns[:9],
         turns[10],
-        turns[11],
         *(page.model_dump_json() for page in valid_traces.values()),
         repaired_trace.model_dump_json(),
     ):
         assert label in text
         assert "Video mode frames. Audio was not inspected." in text
         assert str(media) not in text
-    assert seen == {f"demo/{i}.mp4" for i in range(1, 10)}
+    assert seen == {f"demo/{name}" for name in names[1:]}
     assert items == {
         invalid_path: ("demo/0.mp4", "failed", "harness_error"),
         **{
-            f"analysis__item{i}": (f"demo/{i}.mp4", "succeeded", None)
+            f"analysis__item{i}": (f"demo/{names[i]}", "succeeded", None)
             for i in range(1, 10)
         },
     }
-    assert len(turns) == 13
+    assert len(turns) == 11
     assert '"id":"demo/0.mp4"' in turns[10]
-    assert '"id":"demo/later.mp4"' in turns[11]
-    assert "Curate only product improvements" in turns[12]
-    assert not any(path.exists() for path in staged)
+    assert not any(path.exists() for path in trial.staged)
     assert host.issue is not None
     body = str(host.issue["body"])
     assert "A single key opens the highlighted run." in body
     assert "demo/1.mp4   0.000000 s: Menu needs two clicks." in body
-    assert "demo/9.mp4   0.000000 s: Menu needs two clicks." in body
+    assert f"demo/{names[9]}   0.000000 s: Menu needs two clicks." in body
     assert "demo/0.mp4" not in body
     assert str(media) not in body
     assert len(inbox.response.items) == 1

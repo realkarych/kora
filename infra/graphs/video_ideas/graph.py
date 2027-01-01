@@ -45,7 +45,7 @@ class Analysis(BaseModel):
 
 
 class Idea(BaseModel):
-    sources: list[str] = Field(max_length=3)
+    sources: list[str] = Field(min_length=1, max_length=3)
     title: str = Field(max_length=160)
     problem: str = Field(max_length=240)
     example: str = Field(max_length=320)
@@ -141,14 +141,6 @@ def video_ideas() -> None:
         include_indices=True,
         commit_on="run_success",
     )
-    no_videos = node.rank("no_videos", items=select(batch.output, "items"), limit=1)
-    branch(
-        "has_videos",
-        inputs=[Input("videos", batch.output)],
-        when="size(inputs.videos.items) > 0",
-        then=analysis,
-        otherwise=no_videos,
-    )
     first_candidate = node.rank(
         "first_candidate",
         items=select(analysis.output, "items"),
@@ -193,6 +185,12 @@ Never invent sources, timestamps, project facts or history.""",
         then=curate,
         otherwise=no_candidates,
     )
+    first_citation = node.rank(
+        "first_citation",
+        items=select(curate.summary, "ideas"),
+        flatten="sources",
+        limit=1,
+    )
     ideas = node.evaluate(
         "checked",
         inputs=[
@@ -204,12 +202,12 @@ Never invent sources, timestamps, project facts or history.""",
         output_schema=Checked,
     )
     no_proposals = node.rank(
-        "no_proposals", items=select(curate.summary, "ideas"), limit=1
+        "no_proposals", items=select(first_citation.output, "items"), limit=1
     )
     branch(
         "has_proposals",
-        inputs=[Input("selection", curate.summary)],
-        when="size(inputs.selection.ideas) > 0",
+        inputs=[Input("citations", first_citation.output)],
+        when="size(inputs.citations.items) > 0",
         then=ideas,
         otherwise=no_proposals,
     )
