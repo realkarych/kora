@@ -49,6 +49,7 @@ from tests.db.closing import (
     write,
 )
 from tests.db.seed import Seeder
+from tests.db.test_migrations import FRESH_MIGRATION_STEPS
 from tests.measurements.harness import (
     Report,
     Sample,
@@ -264,7 +265,7 @@ async def migration_cycles(
         no_op_steps.append(second.steps)
         leftovers.extend(factory.temporary_files(settings))
         await factory.discard(settings)
-        assert first.steps == 49
+        assert first.steps == FRESH_MIGRATION_STEPS
     gate(report, "migration_rerun_is_a_no_op", kind, all(s == 0 for s in no_op_steps))
     gate(report, "migration_leaves_no_temporary_files", kind, leftovers == [])
     record(
