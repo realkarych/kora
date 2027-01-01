@@ -1,4 +1,5 @@
 import asyncio
+import re
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,8 +25,15 @@ from tests.engine.attempt_admission_support import SELECTION
 from tests.engine.graph_output_cases import child
 from tests.engine.join_support import LOCAL, JoinCase, join_ir, prepared_graph_case
 from tests.engine.subgraph_support import Loop
-from tests.engine.test_claim_snapshot import PausedClaimRead
+from tests.engine.test_claim_snapshot import ClaimQueries, PausedClaimRead
 from tests.engine.test_run_cancellation import cancellation
+
+
+def reads_graph(queries: ClaimQueries) -> bool:
+    return any(
+        re.search(r"\bgraph_version(?:_read_admission)?\b", sql)
+        for sql in queries.statements
+    )
 
 
 def personal_processor(database: Database, case: JoinCase) -> AdmissionProcessor:
@@ -95,7 +103,8 @@ async def test_unchanged_personal_wait_preserves_cancellation_preview(
         before = await action.preview(reader, 0, 50)
     ledger = ConnectionLedger(database)
 
-    outcome = await process(owner, case.ids["right"])
+    with ClaimQueries(database) as observed:
+        outcome = await process(owner, case.ids["right"])
     checkouts = ledger.checkouts
     async with database.read_snapshot() as reader:
         after = await action.preview(reader, 0, 50)
@@ -106,6 +115,8 @@ async def test_unchanged_personal_wait_preserves_cancellation_preview(
 
     assert outcome is AttemptAdmissionState.REFUSED
     assert checkouts == 1
+    assert observed.statements
+    assert not reads_graph(observed)
     assert before.cancellable
     assert before == after
     assert final.status == "cancelled"
@@ -130,7 +141,8 @@ async def test_slot_release_queues_the_waiter_and_invalidates_the_old_preview(
             .where(attempt.c.node_instance_id == case.ids["left"])
             .values(status="succeeded")
         )
-    admitted = await process(owner, case.ids["right"])
+    with ClaimQueries(database) as observed:
+        admitted = await process(owner, case.ids["right"])
     async with database.read_snapshot() as reader:
         state = await reader.scalar(select(wait.c.status))
     with pytest.raises(StaleCancellation):
@@ -140,6 +152,7 @@ async def test_slot_release_queues_the_waiter_and_invalidates_the_old_preview(
     assert deferred is AttemptAdmissionState.REFUSED
     assert admitted is AttemptAdmissionState.QUEUED
     assert state == "satisfied"
+    assert reads_graph(observed)
     assert ledger.outstanding == database.units_in_flight() == 0
 
 

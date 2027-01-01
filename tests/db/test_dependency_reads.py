@@ -17,7 +17,7 @@ from kora.engine.fan_out import item_decision
 from tests.db.seed import DIGEST, Seeder
 from tests.db.test_expiry_query_work import query_plan
 from tests.db.test_graph_read_admission import executed_queries
-from tests.engine.dependency_settlement_support import dependency_case
+from tests.engine.dependency_settlement_support import dependency_case, dependency_cases
 
 
 @pytest.mark.asyncio
@@ -109,7 +109,9 @@ async def test_dependency_read_never_returns_unknown_status_content(
 async def test_dependency_and_item_statements_recheck_state_in_the_same_transaction(
     database: Database,
 ) -> None:
-    case = await dependency_case(database)
+    case, other_run = await dependency_cases(
+        database, "all_success", (("succeeded", "failed"), ("succeeded", "succeeded"))
+    )
     run_id, producer_id = case.promotion.run_id, case.node_ids["producer"]
     async with database.transaction() as writer:
         seed = Seeder(writer)
@@ -180,6 +182,16 @@ async def test_dependency_and_item_statements_recheck_state_in_the_same_transact
             waiting = await item_decision(
                 writer, run_id, "items__item0", "items__batch", {"parallel": 1}
             )
+            alternate = await read_dependency_node(
+                writer, other_run.promotion.run_id, "producer", "command", "all_success"
+            )
+            missing = await item_decision(
+                writer,
+                other_run.promotion.run_id,
+                "items__item0",
+                "items__batch",
+                {"parallel": 1},
+            )
             independent = await read_dependency_node(
                 writer, run_id, "approval", "human_input", "all_success"
             )
@@ -207,14 +219,16 @@ async def test_dependency_and_item_statements_recheck_state_in_the_same_transact
 
     assert initial == DependencyNodeState("failed", True, True)
     assert changed == observed == DependencyNodeState("running", False, False)
+    assert alternate == DependencyNodeState("succeeded", True, True)
+    assert missing is DependencyOutcome.SKIPPED
     assert independent == DependencyNodeState("pending", True, True)
     assert first is DependencyOutcome.SATISFIED
     assert waiting is DependencyOutcome.WAITING
     assert other is DependencyOutcome.SKIPPED
     assert invalid is malformed is None
     assert blocked == []
-    assert len(reads) == 6
-    assert reads[0] is reads[2] is reads[4]
-    assert reads[1] is reads[3] is reads[5]
+    assert len(reads) == 8
+    assert all(stmt is reads[0] for stmt in reads[::2])
+    assert all(stmt is reads[1] for stmt in reads[1::2])
     assert reads[0] is not reads[1]
     assert database.units_in_flight() == 0
