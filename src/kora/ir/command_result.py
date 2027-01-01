@@ -41,6 +41,10 @@ def checked_value(value: CommandResult) -> JsonObject:
     raw: object = getattr(value, "_canonical", None)
     if type(raw) is not bytes:
         refuse()
+    return checked_payload(raw)
+
+
+def checked_payload(raw: bytes) -> JsonObject:
     result = validate(decode(raw))
     if encode_snapshot(result) != raw:
         refuse()

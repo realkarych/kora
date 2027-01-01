@@ -6,6 +6,7 @@ import type { Problem } from './api/runList'
 import { HistoryTime } from './EventInspector'
 import Icon from './Icon'
 import { useNavigationLock } from './navigationLock'
+import { mentionOutcome, publicationBadge } from './publicationReceipts'
 import { rememberRecheck } from './runNavigation'
 import './personalInbox.css'
 
@@ -14,27 +15,20 @@ type Props = {
   visit: (run: string) => boolean; checking: boolean
 }
 
-const delivery = {
-  none: ['inactive', 'skip', 'No GitHub notification'],
-  pending: ['active', 'queue', 'GitHub notification pending'],
-  requested: ['active', 'run', 'GitHub notification requested'],
-  delivered: ['success', 'ok', 'GitHub notification delivered'],
-  failed: ['failure', 'error', 'GitHub notification failed'],
-} as const
-
 function Outcomes({ item }: { item: PersonalItem }) {
-  const [shape, icon, label] = delivery[item.notification_status]
-  const status = item.publication_status
-  const confirmed = status === 'confirmed' || status === 'published'
+  const publication = publicationBadge(item.publication_status)
+  const mention = mentionOutcome(item.notification_status, item.notification_detail)
+  const details = mention ? mention.details : item.notification_detail?.trim() ? [item.notification_detail.trim()] : []
   return <>
     <div className="personal-outcomes">
-      <span className="run-state" data-shape={confirmed ? 'success' : status === 'failed' ? 'failure' : 'unknown'}>
-        <Icon name={confirmed ? 'ok' : status === 'failed' ? 'error' : 'unknown'} />
-        {status === 'published' ? 'Published' : <>Publication <bdi>{status.replaceAll('_', ' ')}</bdi></>}
+      <span className="run-state" data-shape={publication.shape}>
+        <Icon name={publication.icon} />{publication.label}
       </span>
-      <span className="run-state" data-shape={shape}><Icon name={icon} />{label}</span>
+      {mention && <span className="run-state" data-shape={mention.shape}>
+        <Icon name={mention.icon} />{mention.label}
+      </span>}
     </div>
-    {item.notification_detail && <p className="personal-detail"><bdi>{item.notification_detail}</bdi></p>}
+    {details.map((text, index) => <p key={index} className="personal-detail"><bdi>{text}</bdi></p>)}
   </>
 }
 

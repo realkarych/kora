@@ -35,7 +35,8 @@ from tests.engine.graph_inventory_cases import (
     inventory_arguments,
 )
 from tests.engine.graph_output_cases import child, output_document
-from tests.ir.agent_session_cases import fixture, metadata
+from tests.ir.agent_session_cases import dense, fixture, metadata
+from tests.ir.command_result_cases import fixture as command_result
 from tests.plugins.storage.activity import StorageBarrierActivity
 from tests.plugins.storage.configuration import local_configuration
 from tests.protocols.runtime_documents import grant
@@ -277,6 +278,41 @@ async def test_artifact_read_checks_reference_bounds_and_same_length_corruption(
 
     assert file.stat().st_size == item.size
     assert retained == session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["StructuredOutput", "AgentSession", "CommandResult"])
+async def test_stored_payload_checks_canonical_bytes_even_with_a_matching_digest(
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, kind: str
+) -> None:
+    store = AgentArtifacts(storage_dir / "store")
+    value: JsonObject = {"text": "answer"}
+    if kind == "AgentSession":
+        value = dense()
+    elif kind == "CommandResult":
+        value = command_result()
+    raw = encode_snapshot(value)
+    valid = await store.save_trace(ctx, claim, raw)
+    padded = await store.save_trace(ctx, claim, raw + b" ")
+    wrong = await store.save_trace(ctx, claim, b"[]")
+
+    async def read_content(ref: ContentRef) -> JsonObject:
+        return await store.read(
+            ctx,
+            storage_ref=ref.canonical_bytes().decode("ascii"),
+            size=ref.total_size,
+            type_name=kind,
+            payload_digest=ref.address.payload_digest.removeprefix("sha256:"),
+        )
+
+    for invalid in (padded, wrong):
+        with pytest.raises(AgentArtifactError):
+            await read_content(invalid)
+    first = await read_content(valid)
+    first.clear()
+    again = await read_content(valid)
+
+    assert again == value
 
 
 class FailedWrite:

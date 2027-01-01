@@ -22,7 +22,11 @@ from kora.engine.admission_preparation import (
     PreparedAdmissionSnapshot,
     prepare_admission_snapshot,
 )
-from kora.engine.admission_snapshot import AdmissionDependencies, PreparedGraphCache
+from kora.engine.admission_snapshot import (
+    AdmissionDependencies,
+    PreparedGraphCache,
+    SingleSlotRecheck,
+)
 from kora.engine.attempt_admission import (
     AttemptAdmissionFailed,
     AttemptAdmissionStale,
@@ -204,6 +208,15 @@ class AdmissionProcessor:
             limits = self.limits
             if type(limits.claim_work) is not int or limits.claim_work <= 0:
                 raise AdmissionProcessingFailed()
+            single_slot = (
+                SingleSlotRecheck(limits.promotion, self.selection.runtime, self.clock)
+                if periodic_recheck
+                and self.installed
+                and self.installation.personal
+                and type(self.global_limit) is int
+                and self.global_limit == 1
+                else None
+            )
             source = await prepare_admission_snapshot(
                 self.database,
                 node_id,
@@ -220,6 +233,7 @@ class AdmissionProcessor:
                     if self.installed and self.installation.personal
                     else None
                 ),
+                single_slot=single_slot,
             )
             published = await self._published_inputs(source, deadline)
             binding = ClaimSourceBinding(
@@ -294,6 +308,7 @@ class AdmissionProcessor:
                         interval=self.interval,
                         expected_wait_id=source.acquired.wait_id,
                         periodic_recheck=periodic_recheck,
+                        preserve_wait=single_slot is not None,
                     )
             return outcome
         except TimeoutError:

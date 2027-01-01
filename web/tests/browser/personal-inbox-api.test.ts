@@ -7,9 +7,9 @@ const { module: { externalLink, requestPersonal } } = await runnerImport<typeof 
 const marker = 'b'.repeat(64)
 const item: Inbox.PersonalItem = {
   item_id: '1'.repeat(26), run_id: 'run_' + '2'.repeat(26), node_instance_id: 'node_' + '3'.repeat(26),
-  step: 'publish', kind: 'report', title: 'Report', summary: 'Ready to review', destination: null, external_url: null,
-  external_id: null, publication_status: 'confirmed', notification_status: 'none', notification_detail: null,
-  status: 'unread', created_at: '2026-12-16T09:00:00.123456Z', acknowledged_at: null,
+  step: 'publish', kind: 'github_issue', title: 'Report', summary: 'Ready to review', destination: 'github_issue:project',
+  external_url: null, external_id: null, publication_status: 'published', notification_status: 'none',
+  notification_detail: null, status: 'unread', created_at: '2026-12-16T09:00:00.123456Z', acknowledged_at: null,
 }
 const read = { ...item, status: 'read', acknowledged_at: item.created_at } as const
 
@@ -38,11 +38,27 @@ await test('external links require an absolute HTTPS URL without embedded creden
   assert.equal(accepted?.href, safe)
 })
 
+await test('the list accepts all real publication and notification statuses', async () => {
+  const items: Inbox.PersonalItem[] = [
+    { ...item, item_id: '1'.repeat(26), publication_status: 'published', notification_status: 'pending' },
+    { ...item, item_id: '2'.repeat(26), publication_status: 'reused', notification_status: 'none' },
+    { ...item, item_id: '3'.repeat(26), publication_status: 'reconciled', notification_status: 'delivered' },
+  ]
+  serve({ items, next_cursor: null })
+
+  const result = await requestPersonal('default', { kind: 'list', status: 'all', position: null }, marker, new AbortController().signal)
+
+  assert.equal(result.kind, 'page')
+  assert.deepEqual(result.items, items)
+})
+
 await test('the list rejects malformed fields, inconsistent status, duplicate items and invalid cursors', async () => {
   const action = { kind: 'list', status: 'unread', position: 'current' } as const
   const invalid = [
     { items: [item, item] }, { items: [read] }, { next_cursor: 'current' }, { next_cursor: '../other' },
-    ...[{ title: '' }, { extra: true }, { item_id: '../other' }, { run_id: 'other' }, { publication_status: 0 },
+    ...[{ title: '' }, { extra: true }, { item_id: '../other' }, { run_id: 'other' },
+      { publication_status: 0 }, { publication_status: 'confirmed' }, { publication_status: 'skipped' },
+      { publication_status: 'failed' }, { publication_status: '' },
       { summary: null }, { notification_status: 'sent' }, { external_url: 123 }, { notification_detail: {} },
       { acknowledged_at: item.created_at }, { created_at: 'bad' }, { status: 'other' }]
       .map(fields => ({ items: [{ ...item, ...fields }] })),

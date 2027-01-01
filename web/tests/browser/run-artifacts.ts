@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { Browser, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
-import { personalDraft, personalIssue } from './publication-actions.ts'
+import { personalDraft, personalIssue, teamDraft } from './publication-actions.ts'
 import { checkQuoteComparison } from './quote-comparison.ts'
 
 const origin = 'https://127.0.0.1:44443'
@@ -801,9 +801,34 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await press(page, 'Retry from first page')
     await link.waitFor()
   }
-  actions = [personalDraft, personalIssue]
-  const draft = dialog.getByRole('link', { name: 'Open draft PR #17', exact: true })
-  const issue = dialog.getByRole('link', { name: 'Open GitHub issue #18', exact: true })
+  const reusedDraft = {
+    ...personalDraft, node_instance_id: 'node_' + '4'.repeat(26), step: 'reuse_draft',
+    status: 'reconciled', observed_head_sha: 'f'.repeat(40), deduplicated: true,
+    publication_status: 'reused', reason: null, notification_status: 'none',
+  }
+  const reconciledDraft = {
+    ...personalDraft, node_instance_id: 'node_' + '5'.repeat(26), step: 'reconcile_draft',
+    status: 'reconciled', deduplicated: false, publication_status: 'reconciled',
+    reason: 'reconciled_after_unknown', notification_status: 'none',
+  }
+  const skippedIssue = {
+    ...personalIssue, node_instance_id: 'node_' + '6'.repeat(26), step: 'skip_issue',
+    status: 'reconciled', dedup_key: 'project:issue/18', deduplicated: true,
+    publication_status: 'skipped', notification_status: 'none', notification_detail: null,
+  }
+  const deliveredIssue = {
+    ...personalIssue, node_instance_id: 'node_' + '7'.repeat(26), step: 'mention_issue',
+    notification_status: 'delivered', notification_detail: '📬',
+  }
+  const refusedIssue = {
+    ...personalIssue, node_instance_id: 'node_7' + '8'.repeat(25), step: 'refused_issue',
+    status: 'refused', publication_status: 'failed', reason: 'label_not_found',
+    bound_commit_sha: null, observed_head_sha: null, confirmed_draft: null,
+    external_id: null, number: null, url: null,
+  }
+  actions = [teamDraft, personalDraft, personalIssue, reusedDraft, reconciledDraft, skippedIssue, deliveredIssue, refusedIssue]
+  const draft = dialog.getByRole('link', { name: 'Open draft PR #17', exact: true }).first()
+  const issue = dialog.getByRole('link', { name: 'Open GitHub issue #18', exact: true }).first()
 
   await press(page, 'Refresh actions')
   await issue.waitFor()
@@ -812,9 +837,64 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await issue.getAttribute('href'), personalIssue.url)
   assert.equal(await issue.getAttribute('rel'), 'noopener noreferrer')
   assert.equal(await issue.getAttribute('referrerpolicy'), 'no-referrer')
-  assert.equal(await dialog.getByText('Personal direct').count(), 2)
-  assert.equal(await dialog.getByText('Bound commit').count(), 1)
+  assert.equal(await dialog.getByText('Personal direct').count(), 7)
+  assert.equal(await dialog.getByText('Bound commit').count(), 3)
+  assert.equal(await dialog.getByText('Approved commit').count(), 1)
+  assert.equal(await dialog.getByText('Observed head').count(), 1)
   assert.equal(await dialog.getByText('Informational message').count(), 0)
+  const teamRow = dialog.locator('.draft-list li', {
+    has: page.getByRole('heading', { name: 'publish · github:project', exact: true }),
+  })
+  assert.equal(await teamRow.count(), 1)
+  assert.equal(await teamRow.getByText(teamDraft.approval_id).count(), 1)
+  assert.equal(await teamRow.getByText('Publication', { exact: true }).count(), 0)
+  assert.equal(await teamRow.getByText('Mentions', { exact: true }).count(), 0)
+  const createdDraftRow = dialog.locator('.draft-list li', { hasText: 'report@2.publish' })
+  assert(await createdDraftRow.getByText('Created draft PR').isVisible())
+  assert.equal(await createdDraftRow.getByText('Mentions', { exact: true }).count(), 0)
+  const reusedDraftRow = dialog.locator('.draft-list li', { hasText: 'reuse_draft' })
+  assert(await reusedDraftRow.getByText('Reconciled', { exact: true }).isVisible())
+  assert(await reusedDraftRow.getByText('Reused existing draft PR').isVisible())
+  assert(await dialog.getByText('Reconciled draft PR').isVisible())
+  assert(await dialog.getByText('Skipped existing GitHub issue').isVisible())
+  const failedIssueRow = dialog.locator('.draft-list li', { hasText: 'open_issue' })
+  assert.equal(await failedIssueRow.locator('.run-state[data-shape="success"]').textContent(), 'Created GitHub issue')
+  assert.equal(await failedIssueRow.locator('.run-state[data-shape="failure"]').textContent(), 'Comment unconfirmed')
+  assert(await failedIssueRow.getByText(personalIssue.notification_detail).isVisible())
+  const deliveredIssueRow = dialog.locator('.draft-list li', { hasText: 'mention_issue' })
+  assert(await deliveredIssueRow.getByText('Comment confirmed', { exact: true }).isVisible())
+  assert(await deliveredIssueRow.getByText('GitHub confirmed the mention comment. Recipient delivery is unknown.').isVisible())
+  assert(await deliveredIssueRow.getByText('📬', { exact: true }).isVisible())
+  const refusedIssueRow = dialog.locator('.draft-list li', {
+    has: page.getByRole('heading', { name: 'refused_issue · github_issue:project', exact: true }),
+  })
+  assert.equal(await refusedIssueRow.count(), 1)
+  assert.equal(await refusedIssueRow.getByText('Publication failed', { exact: true }).count(), 1)
+  assert.equal(await refusedIssueRow.getByText('Comment unconfirmed', { exact: true }).count(), 1)
+  assert.equal(await refusedIssueRow.getByText('GitHub did not confirm the mention comment.').count(), 1)
+  assert.equal(await refusedIssueRow.getByText(/Publication remains confirmed/u).count(), 0)
+  assert.equal(await dialog.getByText(/notification delivered/iu).count(), 0)
+  assert.equal(await dialog.getByText(/No GitHub notification/iu).count(), 0)
+  const previousViewport = page.viewportSize()
+  for (const width of [null, 375, 320]) {
+    if (width !== null) await page.setViewportSize({ width, height: 812 })
+    const stateBox = await failedIssueRow.locator('.draft-state').boundingBox()
+    const linkBox = await failedIssueRow.getByRole('link').boundingBox()
+    assert(stateBox && linkBox && linkBox.y - (stateBox.y + stateBox.height) > 0)
+    const headingTops = await failedIssueRow.locator('h3').evaluate(element => {
+      const code = element.querySelector('code')
+      const text = element.lastChild
+      if (!code || !text) return null
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      return { codeTop: code.getBoundingClientRect().top, textTop: range.getBoundingClientRect().top }
+    })
+    assert(headingTops && Math.abs(headingTops.codeTop - headingTops.textTop) < 4)
+    for (const region of [dialog, dialog.locator('.inspection-body')]) {
+      assert(await region.evaluate(element => element.scrollWidth <= element.clientWidth))
+    }
+  }
+  if (previousViewport) await page.setViewportSize(previousViewport)
   const receipt = {
     action_kind: 'dry_run', dry_run: true, run_id: run, node_instance_id: source.node_instance_id,
     step: 'store_catalog', destination: 'confluence:warehouse', status: 'reconciled', intent_digest: 'f'.repeat(64),
@@ -850,6 +930,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert.equal(await dialog.getByText(receipt.intent_digest).count(), 0)
   await escape(page)
+  if (await button(page, 'More').getAttribute('aria-expanded') === 'true') await escape(page)
   assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
 
   previewPage = { ...impact, affected_attempts: 3 }
@@ -870,7 +951,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert.match(await error.innerText(), /run changed.*req_stale/u)
   assert.equal(await error.evaluate(element => getComputedStyle(element).color), 'rgb(255, 145, 152)')
-  assert.match(await error.innerText(), /attempt entered a different state.*review the refreshed counts and IDs/u)
+  assert.match(await error.innerText(), /run changed or can no longer be cancelled\. Choose Preview again and review the refreshed counts and IDs/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
   staleCursor = false
   await press(page, 'Preview again')
@@ -881,7 +962,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(requests.filter(request => request === path + 'cancel').length, 0)
   await press(page, 'Confirm run cancellation')
   await error.waitFor()
-  assert.match(await error.innerText(), /run changed/u)
+  assert.match(await error.innerText(), /run changed or can no longer be cancelled\. Choose Preview again/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
 
   apply = route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' })

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from sqlalchemy import String, case, func, literal_column, select
 from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.sql.elements import ColumnElement
 
 from kora.db.tables import (
     NON_TERMINAL_ATTEMPT_STATUSES,
@@ -12,6 +13,13 @@ from kora.db.tables import (
 )
 
 RECOVERY_SAMPLE_SIZE: int = 20
+
+
+def _non_terminal_statuses() -> tuple[ColumnElement[str], ...]:
+    return tuple(
+        literal_column(f"'{status}'", String())
+        for status in NON_TERMINAL_ATTEMPT_STATUSES
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,17 +83,23 @@ async def read_attempt_capacity(
             func.count(case((owner == run_id, 1))),
         )
         .select_from(attempt)
-        .where(
-            attempt.c.status.in_(
-                tuple(
-                    literal_column(f"'{status}'", String())
-                    for status in NON_TERMINAL_ATTEMPT_STATUSES
-                )
-            )
-        )
+        .where(attempt.c.status.in_(_non_terminal_statuses()))
     )
     with await connection.execute(statement) as result:
         return AttemptCapacity(*result.one())
+
+
+async def single_slot_blocked(connection: AsyncConnection, run_id: str) -> bool:
+    active = select(attempt.c.id).where(attempt.c.status.in_(_non_terminal_statuses()))
+    recovery = (
+        select(attempt.c.id)
+        .join(node_instance, attempt.c.node_instance_id == node_instance.c.id)
+        .where(node_instance.c.run_id == run_id, attempt.c.recovery_required.is_(True))
+    )
+    occupied = (
+        select(func.count()).select_from(active.limit(2).subquery()).scalar_subquery()
+    )
+    return await connection.scalar(select((occupied == 1) & ~recovery.exists())) is True
 
 
 async def read_run_recovery(connection: AsyncConnection, run_id: str) -> RunRecovery:

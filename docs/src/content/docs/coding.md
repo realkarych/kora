@@ -195,6 +195,8 @@ To pass an agent's verified edit to downstream agents or checks, declare `output
 
 To run an operator-authorized test command on a checkout or change with a bounded timeout up to 1,800 seconds and automatic lease renewal, register named command profiles via `KORA_COMMANDS` (or `KORA_TEAM_COMMANDS` on Team) or `"commands"` in the repository JSON (Personal also permits static literal `cmd=[...]` when `"commands": true` is set on the project).
 
+Keep the original profile while it remains trusted and you need to read past results. Kora checks the profile name, every argument in `argv` and `max_timeout_seconds` again when it reads a saved command report. Changing a path or even raising the limit in place can make `kora result run_ID` return `API011` for a successful run. For example, keep `suite` and register `suite_v2` for the new command. Use `profile="suite_v2"` in the next graph version. Reading an old result does not run the command again.
+
 To clean up finished Kora worktrees, branches and patches safely without touching active runs, open waits or user worktrees, run:
 
 ```sh
