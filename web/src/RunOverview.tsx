@@ -46,6 +46,7 @@ type TimingProps = Props & {
 export function TimingPanel({ overview, page, historical, busy, inspect }: TimingProps) {
   const [expanded, toggle] = useState(false)
   const { snapshot, state } = overview
+  const range = snapshot ? 'overview-' + (snapshot.events[0]?.id ?? '') : historical ? 'page-' + (page.items[0]?.id ?? '') : 'latest'
   const complete = snapshot ? snapshot.complete && !state?.stale : !historical && !page.next_cursor
   return <details className="timing-panel" inert={busy || !!state?.loading}
     onToggle={event => { toggle(event.currentTarget.open) }}>
@@ -55,7 +56,7 @@ export function TimingPanel({ overview, page, historical, busy, inspect }: Timin
         {state?.stale && ' · Latest events changed'}
       </> : complete ? 'Wait, queue and execution by attempt' : 'This page only · Use Run overview to compare pages'}
     </span></summary>
-    {expanded && <RunTiming events={snapshot?.events ?? page.items} complete={complete}
+    {expanded && <RunTiming key={range} events={snapshot?.events ?? page.items} complete={complete}
       onInspect={event => { inspect(event, 'timing-' + event.id) }} />}
   </details>
 }

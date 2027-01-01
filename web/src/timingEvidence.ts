@@ -3,8 +3,8 @@ import type { RunEvent } from './api/generated/run-events'
 const historyLimit = 1000
 const finishes = new Set(['attempt.succeeded', 'attempt.failed', 'attempt.cancelled', 'attempt.lost'])
 const waitEnds = new Set([
-  'node.ready', 'node.queued', 'node.succeeded', 'node.failed', 'node.cancelled',
-  'approval.responded', 'approval.expired', 'approval.invalidated', 'wait.resolved', 'wait.timed_out',
+  'node.ready', 'node.queued', 'node.succeeded', 'node.failed', 'node.cancelled', 'node.skipped', 'node.upstream_failed',
+  'approval.responded', 'approval.expired', 'approval.invalidated', 'wait.resolved', 'wait.timed_out', 'wait.cancelled',
 ])
 
 type Interval = { start: number; end: number }
@@ -60,7 +60,9 @@ export function timingEvidence(events: readonly RunEvent[], complete: boolean) {
       const path = paths.get(node)
       paths.set(node, path === undefined || path === event.node_path ? event.node_path : null)
     }
-    if (node && (event.kind.startsWith('node.') || waitEnds.has(event.kind))) {
+    if (node && event.kind === 'wait.opened' && !event.attempt_id && !waits.has(node)) waits.set(node, event)
+    const transition = event.kind.startsWith('node.') && event.kind !== 'node.cancel_requested'
+    if (node && (transition || waitEnds.has(event.kind))) {
       const wait = waits.get(node)
       if (wait) {
         recordWait(wait, waitEnds.has(event.kind) ? event : undefined)
@@ -89,10 +91,12 @@ export function timingEvidence(events: readonly RunEvent[], complete: boolean) {
     const [claim] = claims
     const [finish] = ends
     const cancelled = !partial && !claim && finish?.kind === 'attempt.cancelled'
-    const queue = interval(queued, cancelled ? finish : claim)
+    const next = claim ?? finish
+    const fromQueue = interval(queued, next)
+    const queue = claim || cancelled ? fromQueue : undefined
     const execution = interval(claim, finish)
     const conflict = queues.length > 1 || claims.length > 1 || ends.length > 1
-      || !!(queued && (claim || cancelled) && !queue) || !!(claim && finish && !execution)
+      || !!(queued && next && !fromQueue) || !!(claim && finish && !execution)
     rows.push({
       kind: 'attempt', event, offset: time(event), conflict,
       queued: !!queued, claimed: !!claim, finish: ends.length === 1 ? finish : undefined,

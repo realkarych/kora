@@ -104,3 +104,50 @@ await test('zero duration is measurable and oversized input stays partial and bo
   assert.equal(bounded.clipped, 1)
   assert.equal(bounded.rows[0]?.event, large[999])
 })
+
+await test('without a claim the finish still has to follow the queue in both event and clock order', () => {
+  const queued = event(2, 'node.queued', 'a')
+  const outcomes = ['attempt.failed', 'attempt.succeeded', 'attempt.lost', 'attempt.cancelled']
+  const inverted = outcomes.flatMap(kind => [
+    [queued, { ...event(1, kind, 'a'), at: queued.at }],
+    [{ ...event(3, kind, 'a'), at: queued.at.replace('123Z', '122Z') }, queued],
+  ])
+
+  const rows = inverted.flatMap(page => [true, false].map(complete => timingEvidence(page, complete).rows[0]))
+  const ordered = outcomes.map(kind => timingEvidence([event(3, kind, 'a'), queued], false).rows[0])
+
+  assert(rows.every(row => row?.kind === 'attempt' && row.conflict && !row.queue && !row.execution))
+  assert(ordered.every(row => row?.kind === 'attempt' && !row.conflict && !row.queue && !row.execution))
+})
+
+await test('cancel requests keep the wait open until its own end, including a partial external wait', () => {
+  const waiting = event(1, 'node.waiting', null)
+  const request = event(2, 'node.cancel_requested', null)
+  const ends = ['wait.cancelled', 'node.cancelled', 'node.skipped', 'node.upstream_failed']
+
+  const closed = ends.map(kind => timingEvidence([event(3, kind, null), request, waiting], false).rows[0])
+  const [pending] = timingEvidence([event(3, 'wait.cancelled', null, 'other'), request, waiting], false).rows
+
+  for (const row of closed) {
+    assert.equal(row?.event, waiting)
+    assert.deepEqual(row.kind === 'wait' && row.wait, { start: 0, end: 2000 })
+  }
+  assert(pending?.kind === 'wait' && !pending.wait)
+})
+
+await test('external waits can open independently and a paired personal signal keeps its node event', () => {
+  const waiting = event(1, 'node.waiting', null)
+  const opened = event(2, 'wait.opened', null)
+  const cancelled = event(3, 'wait.cancelled', null)
+  const resolved = event(3, 'wait.resolved', null)
+
+  const external = timingEvidence([cancelled, opened], false).rows
+  const personal = timingEvidence([event(4, 'node.succeeded', null), resolved, opened, waiting], true).rows
+
+  assert.equal(external.length, 1)
+  assert.equal(external[0]?.event, opened)
+  assert.deepEqual(external[0].kind === 'wait' && external[0].wait, { start: 0, end: 1000 })
+  assert.equal(personal.length, 1)
+  assert.equal(personal[0]?.event, waiting)
+  assert.deepEqual(personal[0].kind === 'wait' && personal[0].wait, { start: 0, end: 2000 })
+})

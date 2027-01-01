@@ -200,15 +200,15 @@ export async function checkRunOverview(output: string) {
         await route.fulfill({ status: 403, body: 'unreadable' })
         return
       }
-      if (index === 10) {
-        await route.fulfill({ json: first })
-        return
-      }
-      const items = Array.from({ length: 100 }, (_, i) => {
+      const items = Array.from({ length: index === 10 ? 30 : 100 }, (_, i) => {
         const sequence = 2000 - 100 * index - i
         return sequence === 2000 ? row(sequence, 'run.failed')
           : row(sequence, 'node.queued', sequence, 'step_' + String(sequence), 'att_' + String(sequence).padStart(26, '0'))
       })
+      if (index === 10) {
+        await route.fulfill({ json: { ...first, items: [...items, ...first.items] } })
+        return
+      }
       await route.fulfill({ json: { ...pin, graph_version_number: mode === 'mismatch' && index ? 2 : 1,
         items, next_cursor: mode === 'repeat' && index ? '1' : String(index + 1) } })
     })
@@ -236,10 +236,26 @@ export async function checkRunOverview(output: string) {
     await checkKeyboardFocus(earlier)
     assert.equal(await earlier.getAttribute('aria-disabled'), 'true')
     assert.equal(await page.locator('.history-list li').count(), 100)
-    assert.match(await status.innerText(), /5 events across 1 page.*Newer events excluded/u)
+    assert.match(await status.innerText(), /35 events across 1 page.*Newer events excluded/u)
     assert.equal(reads.length, 11)
-    assert.equal(await chart.locator('.timing-lane').count(), 3)
+    assert.equal(await chart.locator('.timing-lane').count(), 25)
     assert.match(await chart.innerText(), /Partial history/u)
+    await chart.getByText('Rows 1–25 of 33').waitFor()
+    await chart.getByRole('button', { name: 'Next rows' }).press('Enter')
+    await chart.getByText('Rows 26–33 of 33').waitFor()
+    const lane = chart.locator('.timing-lane').first()
+    const opener = await lane.getAttribute('id')
+    await lane.press('Enter')
+    await page.locator('#event-inspector').waitFor()
+    await page.keyboard.press('Escape')
+    await page.locator('#event-inspector').waitFor({ state: 'detached' })
+
+    await checkKeyboardFocus(lane)
+    assert.equal(await lane.getAttribute('id'), opener)
+    assert.equal(reads.at(-1), 10)
+    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+    assert(await chart.getByText('Rows 26–33 of 33').isVisible())
     await page.locator('#map-' + step).press('Enter')
     await page.getByRole('button', { name: 'Inspect attempt ' + prior }).waitFor()
     for (const failure of ['mismatch', 'repeat']) {
@@ -251,6 +267,7 @@ export async function checkRunOverview(output: string) {
 
       assert.equal(reads.length, count + 1)
       assert.match(await status.innerText(), /100 events across 1 page/u)
+      assert(await chart.getByText('Rows 1–25 of 99').isVisible())
       assert.equal(await earlier.count(), 0)
       assert.equal(await page.locator('.overview-attempts').count(), 0)
     }
@@ -263,6 +280,45 @@ export async function checkRunOverview(output: string) {
     assert.deepEqual(diagnostics.events.filter(event => event.kind !== 'requestfailed' || event.detail !== 'net::ERR_ABORTED')
       .map(event => event.kind), ['http', 'console'])
   }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const chart = page.getByRole('region', { name: 'Run timing' })
+    const waits = (last: number, length: number) => Array.from({ length }, (_, i) =>
+      row(last - i, 'node.waiting', last - i, 'step_' + String(last - i)))
+    let progress = false
+    await page.clock.install({ time: 1000 })
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(endpoint, async (route, request) => {
+      const earlier = new URL(request.url()).searchParams.has('cursor')
+      const items = earlier ? waits(31, 31) : progress ? waits(63, 32) : waits(62, 31)
+      await route.fulfill({ json: { ...pin, items, next_cursor: earlier ? null : 'older' } })
+    })
+    await page.goto(url)
+    await page.locator('#map-report').waitFor()
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+    await page.locator('.timing-panel summary').press('Enter')
+    await button('Next rows').press('Enter')
+    await chart.getByText('Rows 26–31 of 31').waitFor()
+
+    progress = true
+    await page.clock.runFor(2500)
+    await chart.getByText('Rows 26–32 of 32').waitFor()
+
+    await button('Earlier events').press('Enter')
+    await chart.getByText('Rows 1–25 of 31').waitFor()
+    await button('Next rows').press('Enter')
+    await chart.getByText('Rows 26–31 of 31').waitFor()
+    await button('Run overview').press('Enter')
+    await chart.getByText('Rows 1–25 of 63').waitFor()
+    await button('Next rows').press('Enter')
+    await chart.getByText('Rows 26–50 of 63').waitFor()
+    await button('Run overview').press('Enter')
+    await chart.getByText('Rows 1–25 of 31').waitFor()
+
+    assert.equal(await button('Previous rows').getAttribute('aria-disabled'), 'true')
+    diagnostics.check()
+  }, true, true)
 
   await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
