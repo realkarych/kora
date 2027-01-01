@@ -79,11 +79,15 @@ class ConformanceInputs:
         return decode_snapshot(self._fixture_data)
 
     def require_matching_schema(self, schema: object) -> None:
-        candidate = snapshot_schema(schema)
-        if candidate is None:
-            raise ConformanceInputError(InputReason.INSTANCE_SCHEMA_INVALID)
-        if candidate != self._schema:
-            raise ConformanceInputError(InputReason.INSTANCE_SCHEMA_MISMATCH)
+        require_schema_match(self._schema, schema)
+
+
+def require_schema_match(expected: bytes, schema: object) -> None:
+    candidate = snapshot_schema(schema)
+    if candidate is None:
+        raise ConformanceInputError(InputReason.INSTANCE_SCHEMA_INVALID)
+    if candidate != expected:
+        raise ConformanceInputError(InputReason.INSTANCE_SCHEMA_MISMATCH)
 
 
 def canonical_object(value: JsonObject) -> bytes:
@@ -130,10 +134,7 @@ def select_validator(schema: JsonObject) -> type[Validator] | InputReason:
     return selected
 
 
-def validate_configuration(
-    schema_bytes: bytes, configuration_bytes: bytes
-) -> InputReason | None:
-    schema = decode_snapshot(schema_bytes)
+def checked_validator(schema: JsonObject) -> type[Validator] | InputReason:
     selected = select_validator(schema)
     if isinstance(selected, InputReason):
         return selected
@@ -143,6 +144,26 @@ def validate_configuration(
         return InputReason.SCHEMA_INVALID
     except (OverflowError, RecursionError):
         return InputReason.SCHEMA_EVALUATION_UNAVAILABLE
+    return selected
+
+
+def validated_schema_snapshot(schema: object) -> bytes:
+    snapshot = snapshot_schema(schema)
+    if snapshot is None:
+        raise ConformanceInputError(InputReason.SCHEMA_INVALID)
+    checked = checked_validator(decode_snapshot(snapshot))
+    if isinstance(checked, InputReason):
+        raise ConformanceInputError(checked)
+    return snapshot
+
+
+def validate_configuration(
+    schema_bytes: bytes, configuration_bytes: bytes
+) -> InputReason | None:
+    schema = decode_snapshot(schema_bytes)
+    selected = checked_validator(schema)
+    if isinstance(selected, InputReason):
+        return selected
     try:
         validator = selected(schema, registry=Registry())
         validator.validate(decode_snapshot(configuration_bytes))
