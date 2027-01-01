@@ -250,6 +250,37 @@ def test_failed_type_verification_is_not_publication_exhaustion() -> None:
     assert failure.value.reason is GraphValueFailure.BUDGET
 
 
+@pytest.mark.parametrize("limit", [False, True, 0, -1])
+def test_invalid_inventory_limits_are_not_author_failures(limit: int) -> None:
+    arguments = inventory_arguments(output_document("command"))
+    binding = publication_binding()
+
+    with pytest.raises(GraphValueRejected) as failure:
+        build_graph_output_inventory(
+            *arguments, binding=binding, max_encoded_bytes=limit
+        )
+
+    assert type(failure.value) is GraphValueRejected
+    assert failure.value.reason is GraphValueFailure.BUDGET
+
+
+def test_empty_output_scratch_is_publication_exhaustion() -> None:
+    arguments = inventory_arguments(output_document("wait_event"))
+    saved = entries(complete_inventory(arguments))
+    source = len(arguments[0]) + canonical_size(arguments[1])
+    path = canonical_size(saved[0]["path"])
+    framing = len('[{"path":,"contract":,"contract_digest":""}]') + 64
+    limit = 2 * source + 3 * path + framing
+    binding = publication_binding()
+
+    with pytest.raises(OutputInventoryExceeded) as failure:
+        build_graph_output_inventory(
+            *arguments, binding=binding, max_encoded_bytes=limit
+        )
+
+    assert failure.value.reason is GraphValueFailure.BUDGET
+
+
 def test_restoring_mixed_outputs_reads_source_records_once_per_inventory_read() -> None:
     arguments = inventory_arguments(mixed_document())
     text = complete_inventory(arguments)
@@ -509,6 +540,8 @@ def test_equal_native_contracts_keep_separate_declarations(kind: str) -> None:
         GraphOutputContract.from_text.__code__,
     )
 
+    with observe_calls(owners) as publication:
+        rebuilt = complete_inventory(arguments)
     with observe_calls(owners) as first:
         restored = read_graph_output_inventory(
             *arguments, saved, max_encoded_bytes=LIMIT
@@ -516,8 +549,8 @@ def test_equal_native_contracts_keep_separate_declarations(kind: str) -> None:
     with observe_calls(owners) as second:
         reread = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
 
-    assert restored == reread == text
-    assert first == second == [2, 1, 2 if kind == "agent" else 0, 2]
+    assert rebuilt == restored == reread == text
+    assert publication == first == second == [2, 1, 2 if kind == "agent" else 0, 2]
     assert saved[0]["path"] != saved[1]["path"]
     assert saved[0]["contract_digest"] == saved[1]["contract_digest"]
 
@@ -598,8 +631,13 @@ def test_second_native_role_checked_after_view_charge_before_digest() -> None:
         )
     with pytest.raises(GraphValueRejected) as invalid_role:
         read_graph_output_inventory(*arguments, saved, max_encoded_bytes=through_view)
+    with pytest.raises(GraphValueRejected) as invalid_publication:
+        build_graph_output_inventory(
+            *arguments, max_encoded_bytes=exact, binding=publication_binding()
+        )
 
     assert short.value.reason is GraphValueFailure.BUDGET
+    assert invalid_role.value.reason is invalid_publication.value.reason
     assert invalid_role.value.reason is GraphValueFailure.VERSION
 
 
@@ -731,6 +769,7 @@ def test_inventory_exact_cumulative_budget_and_source_passes(kind: str) -> None:
     arguments[1].clear()
 
     assert actual == restored == text
+    assert len(entries(text)) == (2 if kind in {"agent", "command"} else 1)
     assert (
         failure.value.reason is reader_failure.value.reason is GraphValueFailure.BUDGET
     )

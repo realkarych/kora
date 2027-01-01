@@ -194,7 +194,8 @@ def build_graph_output_inventory(
     binding: OutputPublicationBinding,
     max_encoded_bytes: int,
 ) -> str | GraphOutputRefusal:
-    budget = TextBudget(max_encoded_bytes, exhausted=OutputInventoryExceeded)
+    budget = TextBudget(max_encoded_bytes)
+    budget.exhausted = OutputInventoryExceeded
     types_text = capture_inventory_types(ir_text, type_contracts, budget)
     if type(binding) is not OutputPublicationBinding:
         raise GraphValueRejected(GraphValueFailure.VERSION)
