@@ -465,3 +465,121 @@ async def test_trace_outline_explains_command_nonzero_exit_only_when_confirmed()
         assert "Command output is not recorded in attempt trace." in neutral
         assert "nonzero_exit" not in neutral
         assert "command profile" not in neutral
+
+
+@pytest.mark.asyncio
+async def test_trace_outline_neutral_on_cross_page_conflict_and_retry() -> None:
+    command_outline: JsonObject = {
+        **OUTLINE,
+        "node_path": "verify",
+        "node_kind": "command",
+        "status": "failed",
+        "error_class": "command_failed",
+        "request_state": "unavailable",
+        "harness": None,
+        "model": None,
+        "sections": {
+            name: {
+                "availability": "unavailable",
+                "source_bytes": None,
+                "retained_bytes": None,
+                "digest": None,
+            }
+            for name in ("prompt", "validation", "raw_output", "turns")
+        },
+        "validation_diagnosis": None,
+        "next_recommended_view": None,
+    }
+    first_node = "node_" + "1" * 26
+    second_node = "node_" + "2" * 26
+    older = "att_" + "5" * 26
+
+    conflict_page_1 = events(
+        ("run.failed", None),
+        ("node.failed", None),
+        ("node.failed", None),
+        cursor="page-2",
+    )
+    page_1_rows = conflict_page_1["items"]
+    assert isinstance(page_1_rows, list)
+    assert isinstance(page_1_rows[1], dict)
+    assert isinstance(page_1_rows[2], dict)
+    page_1_rows[1].update(
+        node_instance_id=first_node, node_path="other", reason="harness_error"
+    )
+    page_1_rows[2].update(
+        node_instance_id=second_node, node_path="verify", reason="worker_shutdown"
+    )
+    conflict_page_2 = events(
+        ("node.failed", ATTEMPT),
+        ("attempt.failed", ATTEMPT),
+    )
+    page_2_rows = conflict_page_2["items"]
+    assert isinstance(page_2_rows, list)
+    assert isinstance(page_2_rows[0], dict)
+    assert isinstance(page_2_rows[1], dict)
+    page_2_rows[0].update(
+        node_instance_id=second_node, node_path="verify", reason="command_failed"
+    )
+    page_2_rows[1].update(
+        node_instance_id=second_node, node_path="verify", reason="nonzero_exit"
+    )
+
+    attempt_only_page_2 = events(("attempt.failed", ATTEMPT))
+    attempt_only_rows = attempt_only_page_2["items"]
+    assert isinstance(attempt_only_rows, list)
+    assert isinstance(attempt_only_rows[0], dict)
+    attempt_only_rows[0].update(
+        node_instance_id=second_node, node_path="verify", reason="nonzero_exit"
+    )
+
+    retry_incomplete = events(
+        ("run.failed", None),
+        ("node.failed", ATTEMPT),
+        ("attempt.failed", older),
+        cursor="unused-page",
+    )
+    retry_rows = retry_incomplete["items"]
+    assert isinstance(retry_rows, list)
+    assert isinstance(retry_rows[1], dict)
+    assert isinstance(retry_rows[2], dict)
+    retry_rows[1].update(
+        node_instance_id=second_node, node_path="verify", reason="command_failed"
+    )
+    retry_rows[2].update(
+        node_instance_id=second_node, node_path="verify", reason="nonzero_exit"
+    )
+
+    async with trace_peer(
+        conflict_page_1,
+        conflict_page_2,
+        command_outline,
+        conflict_page_1,
+        attempt_only_page_2,
+        command_outline,
+        retry_incomplete,
+        command_outline,
+    ) as (url, paths):
+        env = environment(url)
+        cross_page_conflict = await kora(COMMAND, env)
+        cross_page_attempt_only = await kora(COMMAND, env)
+        incomplete_retry = await kora(COMMAND, env)
+
+    for result in (cross_page_conflict, cross_page_attempt_only, incomplete_retry):
+        text = result.stdout.decode()
+        assert result.code == 0
+        assert "verify (command)" in text
+        assert "error_class: command_failed" in text
+        assert "Command output is not recorded in attempt trace." in text
+        assert "nonzero_exit" not in text
+        assert "command profile" not in text
+    assert paths == [
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {EVENTS}?cursor=page-2 HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {EVENTS}?cursor=page-2 HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+        f"GET {EVENTS} HTTP/1.1",
+        f"GET {PATH}?view=outline HTTP/1.1",
+    ]

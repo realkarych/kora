@@ -57,9 +57,26 @@ class RunContext:
         return lines
 
 
+_COMMAND_STEP_REASONS = (
+    None,
+    ErrorClass.COMMAND_FAILED,
+    ExecutionFailureReason.NONZERO_EXIT,
+)
+_MAX_CONFLICT_NODES = 64
+
+
 def _command_attempt_reason(
-    events: Sequence[RunEvent], event: RunEvent
+    events: Sequence[RunEvent],
+    event: RunEvent,
+    conflicting_nodes: set[str],
+    conflict_overflow: bool,
 ) -> EventReason | None:
+    if conflict_overflow:
+        return None
+    if conflicting_nodes and (
+        event.node_instance_id is None or event.node_instance_id in conflicting_nodes
+    ):
+        return None
     attempt_fail = next(
         (
             item
@@ -72,22 +89,14 @@ def _command_attempt_reason(
         (
             item
             for item in events
-            if item.kind == "node.failed"
-            and (
-                item.attempt_id == event.attempt_id
-                or (
-                    event.node_instance_id is not None
-                    and item.node_instance_id == event.node_instance_id
-                )
-            )
+            if item.kind == "node.failed" and item.attempt_id == event.attempt_id
         ),
         None,
     )
-    step_reason = step_fail.failure_reason if step_fail is not None else None
-    if attempt_fail is None or step_reason not in (
-        None,
-        ErrorClass.COMMAND_FAILED,
-        ExecutionFailureReason.NONZERO_EXIT,
+    if (
+        attempt_fail is None
+        or step_fail is None
+        or step_fail.failure_reason not in _COMMAND_STEP_REASONS
     ):
         return None
     return attempt_fail.failure_reason
@@ -99,6 +108,8 @@ async def _discover(
     latest = None
     cursor = None
     seen: set[str] = set()
+    conflicting_nodes: set[str] = set()
+    conflict_overflow = False
     while True:
         page = (
             await client.list_run_events(target.namespace, target.run_id, cursor=cursor)
@@ -112,6 +123,17 @@ async def _discover(
                 and context.failure is None
             ):
                 context.failure = event
+            if (
+                event.kind == "node.failed"
+                and event.failure_reason not in _COMMAND_STEP_REASONS
+            ):
+                if event.node_instance_id is None:
+                    conflict_overflow = True
+                elif event.node_instance_id not in conflicting_nodes:
+                    if len(conflicting_nodes) >= _MAX_CONFLICT_NODES:
+                        conflict_overflow = True
+                    else:
+                        conflicting_nodes.add(event.node_instance_id)
         for event in page.items:
             if event.attempt_id is None:
                 continue
@@ -120,7 +142,9 @@ async def _discover(
                 "node.failed",
             ):
                 if event.kind in ("attempt.failed", "node.failed"):
-                    context.attempt_reason = _command_attempt_reason(page.items, event)
+                    context.attempt_reason = _command_attempt_reason(
+                        page.items, event, conflicting_nodes, conflict_overflow
+                    )
                 return event.attempt_id
             if latest is None:
                 latest = event.attempt_id
