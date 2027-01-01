@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { appearance, journey, origin, root } from './run-list.ts'
+import { checkRunOverview } from './run-overview.ts'
 import { costReport } from './run-cost.ts'
 import { eventGraph, saved } from './run-result.ts'
 import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
@@ -867,6 +868,7 @@ export async function runTopologyChecks(output: string) {
   await checkBenchmarkHistory()
   await checkStepActionLayout()
   await checkStepPaging()
+  await checkRunOverview(output)
   await checkBenchmarkScatter(output)
   await checkInterruptedComparisons()
   await checkFirstScreen(output)

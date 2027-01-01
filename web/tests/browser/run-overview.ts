@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { join } from 'node:path'
+import { checkKeyboardFocus } from './page.ts'
+import { journey, origin, root } from './run-list.ts'
+import { eventGraph, saved } from './run-result.ts'
+
+const run = saved.run_id
+const path = origin + root + 'runs/' + run
+const url = origin + '/console/runs/default/' + run
+const endpoint = path + '/events?**'
+const version = origin + root + 'launchable-graphs/report/topology?graph_version=' + saved.graph_version_id
+const at = '2026-12-16T09:00:00.123456Z'
+const prior = 'att_' + '1'.repeat(26)
+const step = 'mapped__item0'
+const skipped = 'mapped__item1'
+const topology = {
+  graph: eventGraph.graph, graph_version_id: saved.graph_version_id, number: 1, subgraphs: {},
+  root: { nodes: [step, skipped, 'report'].map(id => ({ id, kind: 'command', body: null })),
+    edges: [step, skipped].map(source => ({ source, target: 'report', kinds: ['input'] })) },
+}
+
+function row(index: number, kind: string, node = 0, node_path: string | null = null, attempt_id: string | null = null) {
+  return { id: 'event_' + String(index).padStart(26, '0'), run_id: run, kind, at, node_path, attempt_id,
+    node_instance_id: node ? 'node_' + String(node).padStart(26, '0') : null, actor: { kind: 'system', component: 'scheduler' } }
+}
+
+const pin = { ...eventGraph, observed_at: at }
+const latest = { ...pin, next_cursor: 'middle', items: [row(10, 'run.failed'), row(9, 'node.failed', 3, 'report')] }
+const middle = { ...pin, next_cursor: 'first', items: [
+  row(8, 'node.skipped', 2, skipped), row(7, 'node.succeeded', 1, step, saved.attempt_id),
+  row(6, 'attempt.claimed', 1, step, saved.attempt_id),
+] }
+const failure = row(4, 'attempt.failed', 1, step, prior)
+const first = { ...pin, next_cursor: null, items: [
+  row(5, 'node.queued', 1, step, saved.attempt_id), failure,
+  row(3, 'attempt.claimed', 1, step, prior), row(2, 'node.queued', 1, step, prior), row(1, 'run.started'),
+] }
+const empty = { availability: 'unavailable', source_bytes: null, retained_bytes: null, digest: null }
+
+export async function checkRunOverview(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const inspect = (id: string) => button('Inspect attempt ' + id)
+    const panel = page.locator('#event-inspector')
+    const status = page.locator('.overview-controls [role="status"]')
+    const canvas = page.locator('.map-plane')
+    const transform = () => canvas.evaluate(node => getComputedStyle(node).transform)
+    const reads: Array<string | null> = []
+    const traces: string[] = []
+    let changed = false
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(endpoint, async (route, request) => {
+      const query = new URL(request.url()).searchParams
+      const cursor = query.get('cursor')
+      reads.push(cursor)
+      assert.equal(query.get('limit'), '100')
+      const oldest = changed ? { ...first, items: [{ ...failure, node_path: skipped }] } : first
+      await route.fulfill({ json: cursor === 'first' ? oldest : cursor === 'middle' ? middle : latest })
+    })
+    for (const attempt of [prior, saved.attempt_id]) {
+      await page.route(path + '/attempts/' + attempt + '/trace?view=outline', async route => {
+        traces.push(attempt)
+        const retry = attempt !== prior
+        await route.fulfill({ json: {
+          namespace: 'default', run_id: run, attempt_id: attempt, node_path: step, node_kind: 'command',
+          attempt_number: retry ? 2 : 1, subgraph_attempt: 1, status: retry ? 'succeeded' : 'failed',
+          error_class: retry ? null : 'command_failed', view: 'outline', spans: [],
+          request_state: 'unavailable', instruction_digest: null, schema_digest: null, harness_wrapper_note: null,
+          harness: null, model: null, sections: { prompt: empty, validation: empty, raw_output: empty, turns: empty },
+          validation_diagnosis: null, turn_count: null, tool_call_count: null, next_recommended_view: null,
+        } })
+      })
+    }
+    await page.setViewportSize({ width: 1280, height: 900 })
+    await page.goto(url)
+    await page.locator('#map-' + step).press('Enter')
+    await button('Zoom in').press('Enter')
+    await page.getByRole('region', { name: 'Graph canvas' }).press('ArrowRight')
+    const before = await transform()
+
+    await button('Run overview').press('Enter')
+    await status.getByText('Complete snapshot').waitFor()
+
+    assert.match(await status.innerText(), /10 events across 3 pages/u)
+    assert.deepEqual(reads, [null, 'middle', 'first'])
+    assert.equal(await transform(), before)
+    assert.equal(await page.locator('.history-list li').count(), 2)
+    assert.match(await page.locator('#map-' + step).innerText(), /Succeeded/u)
+    assert.match(await page.locator('#map-' + skipped).innerText(), /Skipped/u)
+    await page.screenshot({ path: join(output, 'overview-light.png') })
+
+    for (const [attempt, event, number] of [[prior, failure, 1], [saved.attempt_id, middle.items[1], 2]] as const) {
+      await inspect(attempt).press('Enter')
+      await panel.waitFor()
+
+      assert.equal(await panel.locator('.inspected-id').innerText(), attempt)
+      assert.equal(await page.locator('.history-list li.selected button.inspect-event').getAttribute('id'), event?.id)
+      assert.equal(traces.length, number - 1)
+      await button('Show attempt trace').press('Enter')
+      await panel.getByText('Step attempt ' + String(number), { exact: false }).waitFor()
+      assert.equal(traces.at(-1), attempt)
+      await page.keyboard.press('Escape')
+      await panel.waitFor({ state: 'detached' })
+      await checkKeyboardFocus(inspect(attempt))
+      assert.equal(await transform(), before)
+      assert.equal(page.url(), url)
+    }
+    assert.deepEqual(reads, [null, 'middle', 'first', 'first', 'middle'])
+
+    await page.locator('#map-' + skipped).press('Enter')
+    await button('Inspect recorded event').press('Enter')
+    await panel.waitFor()
+
+    assert.equal(await page.locator('.overview-attempts').count(), 0)
+    assert.equal(await button('Show attempt trace').count(), 0)
+    assert.equal(await panel.locator('.inspected-id').innerText(), middle.items[0]?.node_instance_id)
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+
+    await page.setViewportSize({ width: 320, height: 740 })
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.locator('.map-steps #map-' + step).press('Enter')
+    await inspect(prior).focus()
+
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.screenshot({ path: join(output, 'overview-dark-mobile.png') })
+    changed = true
+    await inspect(prior).press('Enter')
+    await page.locator('.history-notice').getByText(/no longer on this page/u).waitFor()
+
+    assert.equal(await panel.count(), 0)
+    assert.deepEqual(traces, [prior, saved.attempt_id])
+    changed = false
+    await page.goto('about:blank')
+    reads.length = 0
+    await page.goto(url + '#' + prior)
+    await panel.waitFor()
+
+    assert.equal(await panel.locator('.inspected-id').innerText(), prior)
+    assert.deepEqual(reads, [null, 'middle', 'first'])
+    assert.deepEqual(traces, [prior, saved.attempt_id])
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const overview = page.getByRole('button', { name: 'Run overview', exact: true })
+    const status = page.locator('.overview-controls [role="status"]')
+    const reads: number[] = []
+    let mode = 'limit'
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(endpoint, async (route, request) => {
+      const index = Number(new URL(request.url()).searchParams.get('cursor'))
+      reads.push(index)
+      if (index && mode === 'deny') {
+        await route.fulfill({ status: 403, body: 'unreadable' })
+        return
+      }
+      if (index === 10) {
+        await route.fulfill({ json: first })
+        return
+      }
+      const items = Array.from({ length: 100 }, (_, i) => row(2000 - 100 * index - i,
+        index === 0 && i === 0 ? 'run.failed' : 'run.observed'))
+      await route.fulfill({ json: { ...pin, graph_version_number: mode === 'mismatch' && index ? 2 : 1,
+        items, next_cursor: mode === 'repeat' && index ? '1' : String(index + 1) } })
+    })
+    await page.goto(url)
+    await page.locator('#map-report').waitFor()
+
+    await overview.press('Enter')
+    await status.getByText('Partial snapshot').waitFor()
+
+    assert.match(await status.innerText(), /1000 events across 10 pages.*Older events excluded/u)
+    assert.deepEqual(reads, Array.from({ length: 10 }, (_, i) => i))
+    assert.equal(await page.locator('.history-list li').count(), 100)
+    const earlier = page.getByRole('button', { name: 'Earlier range' })
+    await earlier.press('Enter')
+    await status.getByText('Earlier range · partial').waitFor()
+
+    await checkKeyboardFocus(earlier)
+    assert.equal(await earlier.getAttribute('aria-disabled'), 'true')
+    assert.equal(await page.locator('.history-list li').count(), 100)
+    assert.match(await status.innerText(), /5 events across 1 page.*Newer events excluded/u)
+    assert.equal(reads.length, 11)
+    await page.locator('#map-' + step).press('Enter')
+    await page.getByRole('button', { name: 'Inspect attempt ' + prior }).waitFor()
+    for (const failure of ['mismatch', 'repeat']) {
+      mode = failure
+      const count: number = reads.length
+      await page.getByRole('button', { name: failure === 'mismatch' ? 'Latest overview' : 'Refresh overview' }).press('Enter')
+      await page.locator('.overview-controls button[aria-disabled="false"]').filter({ hasText: 'Refresh overview' }).waitFor()
+      await status.getByText(/Could not verify/u).waitFor()
+
+      assert.equal(reads.length, count + 1)
+      assert.match(await status.innerText(), /100 events across 1 page/u)
+      assert.equal(await earlier.count(), 0)
+      assert.equal(await page.locator('.overview-attempts').count(), 0)
+    }
+    diagnostics.check()
+    mode = 'deny'
+    await page.getByRole('button', { name: 'Refresh overview' }).press('Enter')
+    await page.locator('.history-notice').getByText(/Access to this run was denied/u).waitFor()
+
+    assert.equal(await page.locator('.graph-stage, .history-list, .step-overview, .overview-controls').count(), 0)
+    assert.deepEqual(diagnostics.events.filter(event => event.kind !== 'requestfailed' || event.detail !== 'net::ERR_ABORTED')
+      .map(event => event.kind), ['http', 'console'])
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const status = page.locator('.overview-controls [role="status"]')
+    const held = new AbortController()
+    let interrupted = false
+    let changed = false
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(endpoint, async (route, request) => {
+      const cursor = new URL(request.url()).searchParams.get('cursor')
+      if (cursor && interrupted) {
+        await once(held.signal, 'abort')
+        await route.fulfill({ status: 401, body: 'expired' })
+        return
+      }
+      const newest = changed ? { ...latest, items: [row(11, 'run.failed')] } : latest
+      await route.fulfill({ json: cursor === 'first' ? first : cursor === 'middle' ? middle : newest })
+    })
+    await page.goto(url)
+    await button('Run overview').press('Enter')
+    await status.getByText('Complete snapshot').waitFor()
+
+    changed = true
+    await button('Reload latest').press('Enter')
+    await status.getByText(/Latest events changed/u).waitFor()
+
+    assert.equal(await page.locator('.history-list li').count(), 1)
+    assert.match(await page.locator('#map-' + step).innerText(), /Succeeded/u)
+    interrupted = true
+    const reading = page.waitForRequest(endpoint)
+    const aborted = page.waitForEvent('requestfailed', request => request.url().endsWith('cursor=middle'))
+    await button('Refresh overview').press('Enter')
+    await reading
+
+    try {
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await aborted
+      await page.locator('#map-' + step).getByText('No event').waitFor()
+    } finally {
+      held.abort()
+    }
+
+    assert.equal(await button('Run overview').getAttribute('aria-pressed'), 'false')
+    assert.equal(await page.locator('.overview-attempts, #event-inspector').count(), 0)
+    assert.equal(await page.locator('.history-list li').count(), 1)
+    assert.deepEqual(diagnostics.events, [{ kind: 'requestfailed', detail: 'net::ERR_ABORTED' }])
+  }, false, true)
+}
