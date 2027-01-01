@@ -199,8 +199,8 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
           <h3>Command step</h3>
           <p>{outline.spans.length
             ? 'This trace shows status and timing.'
-            : 'This trace shows status; no timing spans were recorded.'} Command output is not recorded in attempt
-            traces. Check attempt or run artifacts if any are available.</p>
+            : 'No timing spans were recorded.'} Look for saved command output in the artifacts
+            for this attempt or run.</p>
         </> : <>
           <h3>Kora request</h3>
           <dl>

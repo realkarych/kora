@@ -366,7 +366,7 @@ async function checkCommandAttemptTrace(output: string) {
     assert.deepEqual(calls, ['?view=outline'])
     assert.match(await trace.innerText(), /verify[\s\S]*Step attempt 1 · succeeded/u)
     assert(await trace.getByRole('heading', { name: 'Timing' }).isVisible())
-    assert(await trace.getByText('This trace shows status and timing. Command output is not recorded in attempt traces. Check attempt or run artifacts if any are available.').isVisible())
+    assert(await trace.getByText('This trace shows status and timing. Look for saved command output in the artifacts for this attempt or run.').isVisible())
     assert.doesNotMatch(await trace.innerText(), /\bunavailable\b/iu)
     assert.equal(await trace.getByRole('heading', { name: 'Kora request' }).count(), 0)
     assert.equal(await trace.locator('details summary', { hasText: 'Request digests' }).count(), 0)
@@ -386,7 +386,7 @@ async function checkCommandAttemptTrace(output: string) {
 
     assert.match(await trace.innerText(), /verify[\s\S]*Step attempt 1 · failed/u)
     assert.equal(await trace.locator('.trace-list [data-state="error"]').textContent(), 'error')
-    assert(await trace.getByText('This trace shows status and timing. Command output is not recorded in attempt traces. Check attempt or run artifacts if any are available.').isVisible())
+    assert(await trace.getByText('This trace shows status and timing. Look for saved command output in the artifacts for this attempt or run.').isVisible())
     assert.doesNotMatch(await trace.innerText(), /\bunavailable\b|access|permission|denied/iu)
     await press('Hide attempt trace')
 
@@ -395,7 +395,7 @@ async function checkCommandAttemptTrace(output: string) {
     await trace.getByRole('heading', { name: 'Command step' }).waitFor()
 
     assert.equal(await trace.getByRole('heading', { name: 'Timing' }).count(), 0)
-    assert(await trace.getByText('This trace shows status; no timing spans were recorded. Command output is not recorded in attempt traces. Check attempt or run artifacts if any are available.').isVisible())
+    assert(await trace.getByText('No timing spans were recorded. Look for saved command output in the artifacts for this attempt or run.').isVisible())
     assert.doesNotMatch(await trace.innerText(), /\bunavailable\b/iu)
     await press('Hide attempt trace')
 
