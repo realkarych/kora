@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
+import { checkEventDenial } from './event-ids.ts'
 import { checkKeyboardFocus } from './page.ts'
-import { journey, origin, root } from './run-list.ts'
+import { journey, origin, root, withPatchListing } from './run-list.ts'
 import { eventGraph, saved } from './run-result.ts'
 
 const run = saved.run_id
@@ -117,6 +118,11 @@ export async function checkRunOverview(output: string) {
     const status = page.locator('.overview-controls [role="status"]')
     const canvas = page.locator('.map-plane')
     const transform = () => canvas.evaluate(node => getComputedStyle(node).transform)
+    const unload = async () => {
+      await page.locator('#map-' + step).waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+      await page.goto('about:blank')
+    }
     const reads: Array<string | null> = []
     const traces: string[] = []
     let changed = false
@@ -144,7 +150,7 @@ export async function checkRunOverview(output: string) {
       })
     }
     await page.setViewportSize({ width: 1280, height: 900 })
-    await page.goto(url)
+    await withPatchListing(page, () => page.goto(url))
     await page.locator('#map-' + step).press('Enter')
     await button('Zoom in').press('Enter')
     await page.getByRole('region', { name: 'Graph canvas' }).press('ArrowRight')
@@ -164,7 +170,7 @@ export async function checkRunOverview(output: string) {
     await page.screenshot({ path: join(output, 'overview-light.png') })
 
     for (const [attempt, event, number] of [[prior, failure, 1], [saved.attempt_id, middle.items[1], 2]] as const) {
-      await inspect(attempt).press('Enter')
+      await withPatchListing(page, () => inspect(attempt).press('Enter'))
       await panel.waitFor()
 
       assert.equal(await panel.locator('.inspected-id').innerText(), attempt)
@@ -183,7 +189,7 @@ export async function checkRunOverview(output: string) {
 
     await page.locator('#map-' + skipped).press('Enter')
     assert.equal(await page.locator('.step-overview button[aria-haspopup="dialog"]').count(), 1)
-    await button('Inspect recorded event').press('Enter')
+    await withPatchListing(page, () => button('Inspect recorded event').press('Enter'))
     await panel.waitFor()
 
     assert.equal(await page.locator('.overview-attempts').count(), 0)
@@ -208,7 +214,7 @@ export async function checkRunOverview(output: string) {
     await page.evaluate(() => { window.scrollTo(0, 0) })
     await page.screenshot({ path: join(output, 'timing-light.png'), fullPage: true })
 
-    await firstLane.press('Enter')
+    await withPatchListing(page, () => firstLane.press('Enter'))
     await panel.waitFor()
 
     assert.equal(await panel.locator('.inspected-id').innerText(), prior)
@@ -217,7 +223,7 @@ export async function checkRunOverview(output: string) {
     await panel.waitFor({ state: 'detached' })
     await checkKeyboardFocus(firstLane)
 
-    await wait.press('Enter')
+    await withPatchListing(page, () => wait.press('Enter'))
     await panel.waitFor()
 
     assert.equal(await page.locator('.history-list li.selected button.inspect-event').getAttribute('id'), first.items[4]?.id)
@@ -236,22 +242,22 @@ export async function checkRunOverview(output: string) {
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await page.screenshot({ path: join(output, 'overview-dark-mobile.png') })
     changed = true
-    await inspect(prior).press('Enter')
+    await withPatchListing(page, () => inspect(prior).press('Enter'))
     await page.locator('.history-notice').getByText(/no longer on this page/u).waitFor()
 
     assert.equal(await panel.count(), 0)
     assert.deepEqual(traces, [prior, saved.attempt_id])
     changed = false
-    await page.goto('about:blank')
+    await unload()
     reads.length = 0
-    await page.goto(url + '#' + prior)
+    await withPatchListing(page, () => page.goto(url + '#' + prior))
     await panel.waitFor()
 
     assert.equal(await panel.locator('.inspected-id').innerText(), prior)
     assert.deepEqual(reads, [null, 'middle', 'first'])
     assert.deepEqual(traces, [prior, saved.attempt_id])
-    await page.goto('about:blank')
-    await page.goto(url + '#att_' + '2'.repeat(26))
+    await unload()
+    await withPatchListing(page, () => page.goto(url + '#att_' + '2'.repeat(26)))
     await page.locator('.history-notice').getByText(/linked attempt was not found/u).waitFor()
 
     assert.equal(await panel.count(), 0)
@@ -285,7 +291,7 @@ export async function checkRunOverview(output: string) {
       await route.fulfill({ json: { ...pin, graph_version_number: mode === 'mismatch' && index ? 2 : 1,
         items, next_cursor: mode === 'repeat' && index ? '1' : String(index + 1) } })
     })
-    await page.goto(url)
+    await withPatchListing(page, () => page.goto(url))
     await page.locator('#map-report').waitFor()
 
     await overview.press('Enter')
@@ -318,7 +324,7 @@ export async function checkRunOverview(output: string) {
     await chart.getByText('Rows 26–33 of 33').waitFor()
     const lane = chart.locator('.timing-lane').first()
     const opener = await lane.getAttribute('id')
-    await lane.press('Enter')
+    await withPatchListing(page, () => lane.press('Enter'))
     await page.locator('#event-inspector').waitFor()
     await page.keyboard.press('Escape')
     await page.locator('#event-inspector').waitFor({ state: 'detached' })
@@ -326,7 +332,7 @@ export async function checkRunOverview(output: string) {
     await checkKeyboardFocus(lane)
     assert.equal(await lane.getAttribute('id'), opener)
     assert.equal(reads.at(-1), 10)
-    await page.getByRole('button', { name: 'Reload latest' }).press('Enter')
+    await withPatchListing(page, () => page.getByRole('button', { name: 'Reload latest' }).press('Enter'))
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
     assert(await chart.getByText('Rows 26–33 of 33').isVisible())
     await page.locator('#map-' + step).press('Enter')
@@ -346,12 +352,12 @@ export async function checkRunOverview(output: string) {
     }
     diagnostics.check()
     mode = 'deny'
-    await page.getByRole('button', { name: 'Refresh overview' }).press('Enter')
-    await page.locator('.history-notice').getByText(/Access to this run was denied/u).waitFor()
+    await checkEventDenial(page, diagnostics, path + '/events?limit=100&cursor=1', async () => {
+      await page.getByRole('button', { name: 'Refresh overview' }).press('Enter')
+      await page.locator('.history-notice').getByText(/Access to this run was denied/u).waitFor()
+    })
 
     assert.equal(await page.locator('.graph-stage, .history-list, .step-overview, .overview-controls').count(), 0)
-    assert.deepEqual(diagnostics.events.filter(event => event.kind !== 'requestfailed' || event.detail !== 'net::ERR_ABORTED')
-      .map(event => event.kind), ['http', 'console'])
   }, false, true)
 
   await journey('disabled', async (page, diagnostics) => {
@@ -439,12 +445,12 @@ export async function checkRunOverview(output: string) {
       const newest = changed ? { ...latest, items: [row(12, 'run.failed')] } : latest
       await route.fulfill({ json: cursor === 'first' ? first : cursor === 'middle' ? middle : newest })
     })
-    await page.goto(url)
+    await withPatchListing(page, () => page.goto(url))
     await button('Run overview').press('Enter')
     await status.getByText('Complete snapshot').waitFor()
 
     changed = true
-    await button('Reload latest').press('Enter')
+    await withPatchListing(page, () => button('Reload latest').press('Enter'))
     await status.getByText(/Latest events changed/u).waitFor()
 
     assert.equal(await page.locator('.history-list li').count(), 1)
@@ -456,7 +462,7 @@ export async function checkRunOverview(output: string) {
     await reading
 
     try {
-      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await withPatchListing(page, () => page.evaluate(() => { window.dispatchEvent(new Event('focus')) }))
       await aborted
       await page.locator('#map-' + step).getByText('No event').waitFor()
     } finally {

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import type { Locator, Page } from 'playwright'
-import { checkKeyboardFocus } from './page.ts'
+import { checkKeyboardFocus, type Diagnostics } from './page.ts'
 import { journey, origin, root } from './run-list.ts'
-import { saved } from './run-result.ts'
+import { events, saved } from './run-result.ts'
 
 const at = '2026-12-16T09:00:00.123456Z'
+const session = origin + '/api/v1/auth/current-session?limit=100'
 const graphs = [
   { graph: 'report', step: 'summarize', digit: '1', colorScheme: 'light', width: 1280 },
   { graph: 'orders', step: 'validate', digit: '2', colorScheme: 'dark', width: 320 },
@@ -28,6 +29,29 @@ async function reveal(page: Page, row: Locator, id: string) {
   assert.equal(await value.innerText(), id)
   assert.equal(await row.getByRole('button', { name: 'Collapse event ID ' + id, exact: true }).getAttribute('aria-expanded'), 'true')
   return copy
+}
+
+export async function checkEventDenial(page: Page, diagnostics: Diagnostics, url: string, action: () => Promise<unknown>) {
+  const [response, request] = await Promise.all([
+    page.waitForResponse(url),
+    Promise.race([
+      page.waitForEvent('requestfinished', item => item.url() === url),
+      page.waitForEvent('requestfailed', item => item.url() === url),
+    ]),
+    page.waitForEvent('requestfinished', item => item.url() === session),
+    action(),
+  ])
+
+  assert.equal(response.status(), 403)
+  assert(request === response.request())
+  const failure = request.failure()
+  if (failure) assert.equal(failure.errorText, 'net::ERR_ABORTED')
+  assert.deepEqual(diagnostics.events.filter(event => event.kind === 'requestfailed'),
+    failure ? [{ kind: 'requestfailed', detail: 'net::ERR_ABORTED' }] : [])
+  const reports = diagnostics.events.filter(event => event.kind !== 'requestfailed')
+  assert.deepEqual(reports.map(event => event.kind), ['http', 'console'])
+  assert.equal(reports[0]?.detail, '403')
+  assert.match(reports[1]?.detail ?? '', /\b403\b/u)
 }
 
 export async function checkEventIds(output: string) {
@@ -118,13 +142,21 @@ export async function checkEventIds(output: string) {
       await page.keyboard.press('Escape')
       await dialog.waitFor({ state: 'detached' })
       await checkKeyboardFocus(inspect)
+      await page.evaluate(async () => { await document.fonts.ready })
       diagnostics.check()
     }
   }, true, true)
 
   await journey('disabled', async (page, diagnostics) => {
-    const row = page.getByRole('list', { name: 'Run events' }).getByRole('listitem').first()
-    await page.goto(origin + '/console/runs/default/' + saved.run_id)
+    const url = origin + root + 'runs/' + saved.run_id + '/events?limit=20'
+    const history = events(saved.run_id, true)
+    const items = history.items.map(item => item.kind === 'run.succeeded' ? { ...item, kind: 'run.failed' } : item)
+    const row = page.getByRole('list', { name: 'Run events' }).getByRole('listitem').nth(1)
+    await page.route(url, route => route.fulfill({ json: { ...history, items } }))
+    await Promise.all([
+      page.waitForEvent('requestfinished', request => request.url() === session),
+      page.goto(origin + '/console/runs/default/' + saved.run_id),
+    ])
     const toggle = row.getByRole('button', { name: /^Show full event ID /u })
     await toggle.press('Enter')
     await page.keyboard.press('Tab')
@@ -137,14 +169,14 @@ export async function checkEventIds(output: string) {
 
     assert.equal(await page.evaluate(() => window.getSelection()?.toString()), await row.locator('.event-id-value').innerText())
     diagnostics.check()
-    await page.route(origin + root + 'runs/' + saved.run_id + '/events?**', route => route.fulfill({ status: 403, body: 'unreadable' }))
+    await page.route(url, route => route.fulfill({ status: 403, body: 'unreadable' }))
 
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await page.locator('.history-notice').getByText(/access to this run/u).waitFor()
+    await checkEventDenial(page, diagnostics, url, async () => {
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await page.locator('.history-notice').getByText(/access to this run/u).waitFor()
+    })
 
     assert.equal(await page.locator('.event-id, .history-list').count(), 0)
     assert.equal(await page.evaluate(() => window.getSelection()?.toString()), '')
-    assert.deepEqual(diagnostics.events.filter(event => event.kind !== 'requestfailed' || event.detail !== 'net::ERR_ABORTED')
-      .map(event => event.kind), ['http', 'console'])
   }, true)
 }

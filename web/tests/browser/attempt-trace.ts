@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 import { checkKeyboardFocus } from './page.ts'
-import { journey, origin, root } from './run-list.ts'
+import { journey, origin, root, withPatchListing } from './run-list.ts'
 import { eventGraph, saved } from './run-result.ts'
 
 export async function holdDeniedTraceBody(page: Page, endpoint: string) {
@@ -94,7 +94,7 @@ export async function checkAttemptTrace(output: string) {
     const inspectAttempt = async () => {
       await Promise.all([
         page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
-        page.goto(origin + '/console/runs/default/' + run),
+        withPatchListing(page, () => page.goto(origin + '/console/runs/default/' + run)),
       ])
       await press('Inspect step node_' + key(3))
       await choose(prior)
@@ -346,8 +346,10 @@ export async function checkAttemptTrace(output: string) {
     assert(await panel.getByRole('list', { name: 'Related events' }).isVisible())
     assert.doesNotMatch(await panel.innerText(), /private|test-model|items\/2/u)
 
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await page.clock.runFor(10)
+    await withPatchListing(page, async () => {
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await page.clock.runFor(10)
+    })
     await open()
     await page.route(more, route => route.fulfill({ status: 401, body: 'private' }), { times: 1 })
 
