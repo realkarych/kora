@@ -15,6 +15,10 @@ function readable(section: Outline['sections']['prompt']) {
   return ['present', 'truncated', 'masked'].includes(section.availability)
 }
 
+function activeOutline(outline: Outline) {
+  return outline.status === 'queued' || outline.status === 'running'
+}
+
 function plainCommandOutline(outline: Outline) {
   return outline.node_kind === 'command'
     && outline.request_state === 'unavailable'
@@ -104,6 +108,8 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
   const [failure, fail] = useState<InspectionFailure>()
   const pending = useRef<AbortController | null>(null)
   const toggle = useRef<HTMLButtonElement>(null)
+  const stepHeader = useRef<HTMLDivElement>(null)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const promptRegion = useRef<HTMLPreElement>(null)
   const prompt = evidence?.prompt
@@ -126,38 +132,51 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
     if (pending.current) return
     if (scope.marker !== csrfToken()) { scope.expire(); return }
     const active = document.activeElement
+    const refreshed = view === 'outline' && active === refreshButton.current
     const request = new AbortController()
     pending.current = request
     const current = evidence && { ...evidence, comparison: undefined }
     show(current)
     setBusy(view)
     fail(undefined)
+    const traceElement = (element: Element | null) =>
+      element !== null && (element === toggle.current || !!content.current?.contains(element))
     const onAccessLost = (status: 401 | 403) => {
-      const focused = active === document.activeElement
+      const currentFocus = document.activeElement
+      const restore = active === currentFocus || traceElement(currentFocus)
       flushSync(() => {
         if (status === 401 || scope.marker !== csrfToken()) scope.expire()
         else denied()
       })
-      if (focused) restoreFocus(document.getElementById('trace-denied'))
+      if (restore && !currentFocus?.isConnected) restoreFocus(document.getElementById('trace-denied'))
     }
     const onNotFound = () => {
-      const focused = active === document.activeElement
+      const currentFocus = document.activeElement
+      const focused = active === currentFocus
+      const wasInContent = currentFocus !== null && !!content.current?.contains(currentFocus)
       flushSync(() => { show(undefined) })
-      if (focused) restoreFocus(toggle.current)
+      if (focused || (wasInContent && !currentFocus.isConnected)) restoreFocus(toggle.current)
     }
     const result = await read({ ...scope, onAccessLost, onNotFound }, attempt, request.signal, view, current, candidate)
     if (request.signal.aborted) return
     pending.current = null
     if (scope.marker !== csrfToken()) { scope.expire(); return }
     const next = result.kind === 'ready' ? result.value : undefined
-    const focused = active === document.activeElement
+    const currentFocus = document.activeElement
+    const focused = active === currentFocus
+    const wasInContent = currentFocus !== null && !!content.current?.contains(currentFocus)
     flushSync(() => {
       setBusy(undefined)
       show(next)
       if (result.kind === 'failed') fail(result)
     })
-    if (!focused) return
-    if (view === 'prompt' && next?.prompt) {
+    const dropped = wasInContent && !currentFocus.isConnected
+    if (!focused && !dropped) return
+    if (dropped && !focused) {
+      restoreFocus(next ? stepHeader.current : toggle.current)
+    } else if (refreshed) {
+      restoreFocus(next ? (activeOutline(next.outline) ? refreshButton.current : stepHeader.current) : toggle.current)
+    } else if (view === 'prompt' && next?.prompt) {
       if (!prompt || !next.prompt.next_cursor) restoreFocus(promptRegion.current)
     } else if (next && (view === 'raw_output' || view === 'turns' || view === 'comparison')) {
       const position = turns?.turns.length ?? 0
@@ -184,11 +203,18 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
         {failure.status !== 404 && <button type="button" onClick={() => { void load('outline') }}>Retry trace</button>}
       </>}
       {outline && <>
-        <div className="trace-step">
+        <div className="trace-step" ref={stepHeader} tabIndex={-1}>
           <strong>{outline.node_path}</strong>
           <span>Step attempt {outline.attempt_number}{outline.attempt_number > 1 && ' (retry)'}
             {outline.node_path.includes('@') && <> · Round {outline.subgraph_attempt}</>} · {outline.status}</span>
         </div>
+        {activeOutline(outline) && <>
+          <p className="trace-snapshot">
+            This view does not update automatically. Refresh to check for new details.
+          </p>
+          <button type="button" ref={refreshButton} aria-disabled={!!busy}
+            onClick={() => { if (!busy) void load('outline') }}>Refresh trace</button>
+        </>}
         {evidence.diagnosis && !candidates &&
           <Validation issue={evidence.diagnosis} candidate={evidence.candidateIndex} />}
         {evidence.diagnosis === undefined && readable(outline.sections.validation) &&
@@ -288,7 +314,8 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
         {turns.next_cursor && <button type="button" aria-disabled={!!busy} aria-description="Continue recorded turns"
           onClick={() => { void load('turns') }}>Load more</button>}
       </div>}
-      {busy && <p role="status">Loading {busy === 'outline' ? 'attempt trace' : busy.replaceAll('_', ' ')}…</p>}
+      {busy && <p role="status">{busy === 'outline' && outline ? 'Refreshing attempt trace' : 'Loading '
+        + (busy === 'outline' ? 'attempt trace' : busy.replaceAll('_', ' '))}…</p>}
     </div>
   </div>
 }

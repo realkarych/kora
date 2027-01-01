@@ -20,6 +20,7 @@ from kora.engine.expiry import close_expired_waits, request_cancellation
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.personal_dag import MAX_EXPANDED_NODES
 from kora.ir.structured_output import parse_structured_output_json
 from kora.ir.transforms import InvalidTransform, project
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -152,8 +153,87 @@ async def claim_item(
         raise ValueError("invalid_item")
 
 
+async def _record_seen(
+    context: ExpiryContext, now: datetime, items: list[tuple[str, str, str, str]]
+) -> None:
+    if not items:
+        return
+    connection = context.connection
+    create = postgres_insert if connection.dialect.name == POSTGRESQL else sqlite_insert
+    values = [
+        {
+            "namespace_id": context.scope.namespace_id,
+            "graph_id": context.scope.graph_id,
+            "state_key": key,
+            "entry_key": entry,
+            "last_run_id": context.run_id,
+            "value_json": {"digest": digest, "artifact_version_id": result},
+            "created_at": now,
+            "updated_at": now,
+        }
+        for key, entry, digest, result in items
+    ]
+    await connection.execute(create(graph_state_entry).on_conflict_do_nothing(), values)
+
+
+async def commit_successful_items(context: ExpiryContext, now: datetime) -> None:
+    item = fan_out_item.c
+    seen = graph_state_entry.c
+    saved = (
+        select(seen.entry_key)
+        .where(
+            seen.namespace_id == context.scope.namespace_id,
+            seen.graph_id == context.scope.graph_id,
+            seen.state_key == item.state_key,
+            seen.entry_key == item.entry_key,
+        )
+        .exists()
+    )
+    owner = node_instance.c
+    artifact = artifact_version.c
+    statement = (
+        select(
+            item.state_key, item.entry_key, item.item_digest, artifact.id, owner.status
+        )
+        .outerjoin(
+            node_instance,
+            (owner.id == item.fan_out_node_instance_id) & (owner.run_id == item.run_id),
+        )
+        .outerjoin(
+            artifact_version,
+            (artifact.id == item.result_artifact_version_id)
+            & (artifact.run_id == item.run_id)
+            & (artifact.type_name == "StructuredOutput")
+            & (artifact.status == "published"),
+        )
+        .where(
+            item.run_id == context.run_id,
+            item.status == "succeeded",
+            item.state_key.is_not(None),
+            ~saved,
+        )
+        .order_by(item.state_key, item.entry_key, owner.node_path, item.item_index)
+        .limit(MAX_EXPANDED_NODES + 1)
+    )
+    rows = (await context.connection.execute(statement)).all()
+    if len(rows) > MAX_EXPANDED_NODES:
+        raise ValueError("invalid mapped item count")
+    batch: list[tuple[str, str, str, str]] = []
+    for key, entry, digest, result, state in rows:
+        if state != "succeeded" or entry is None or result is None:
+            raise ValueError("invalid mapped item")
+        batch.append((key, entry, digest, result))
+    await _record_seen(context, now, batch)
+
+
 async def finish_item(
-    context: ExpiryContext, path: str, attempt_id: str, success: bool, skip: bool
+    context: ExpiryContext,
+    path: str,
+    attempt_id: str,
+    success: bool,
+    skip: bool,
+    *,
+    defer_state: bool,
 ) -> set[str]:
     connection = context.connection
     now = normalise_timestamp(context.clock())
@@ -198,24 +278,10 @@ async def finish_item(
             )
         )
     ).one()
-    if success and row[1] is not None:
-        create = (
-            postgres_insert if connection.dialect.name == POSTGRESQL else sqlite_insert
-        )
-        await connection.execute(
-            create(graph_state_entry)
-            .values(
-                namespace_id=context.scope.namespace_id,
-                graph_id=context.scope.graph_id,
-                state_key=row[1],
-                entry_key=row[2],
-                last_run_id=context.run_id,
-                value_json={"digest": row[3], "artifact_version_id": result},
-                created_at=now,
-                updated_at=now,
-            )
-            .on_conflict_do_nothing()
-        )
+    if success and row[1] is not None and not defer_state:
+        if row[2] is None or result is None:
+            raise ValueError("invalid mapped item")
+        await _record_seen(context, now, [(row[1], row[2], row[3], result)])
     closed: set[str] = set()
     if not success and not skip:
         remaining = (

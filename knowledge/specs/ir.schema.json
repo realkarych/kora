@@ -960,6 +960,11 @@
     },
     "FanOutConfig": {
       "additionalProperties": false,
+      "dependentRequired": {
+        "commit_on": [
+          "state_key"
+        ]
+      },
       "patternProperties": {
         "^x-": {}
       },
@@ -978,6 +983,18 @@
         "key": {
           "pattern": "^[a-z][a-z0-9_]{0,63}(?![\\s\\S])",
           "title": "Key",
+          "type": "string"
+        },
+        "include_indices": {
+          "title": "Include Indices",
+          "type": "boolean"
+        },
+        "commit_on": {
+          "enum": [
+            "item_success",
+            "run_success"
+          ],
+          "title": "Commit On",
           "type": "string"
         },
         "body": {

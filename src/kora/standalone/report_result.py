@@ -37,6 +37,9 @@ from kora.standalone.feedback_report import (
 )
 from kora.standalone.report_process import LEGACY_FEEDBACK_REVISION, report_revision
 
+MAPPED_BUILTIN_REVISION = (
+    "183abbbbb7733355014dc5c33d4932e4bcd47b25c7f3fa6099047b018fce5414"
+)
 PRIOR_BUILTIN_REVISION = (
     "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
 )
@@ -208,13 +211,22 @@ class ReportRequest:
                 revision == LEGACY_FEEDBACK_REVISION and self.supports_legacy_report
             )
             if (
-                revision == PRIOR_BUILTIN_REVISION
+                revision in (PRIOR_BUILTIN_REVISION, MAPPED_BUILTIN_REVISION)
                 and self.builtin
                 and self.source.config is not None
                 and self.command is None
             ):
-                op, _, _ = builtin_operation(self.source.config)
+                op, _, spec = builtin_operation(self.source.config)
                 legacy = op in ("project", "merge", "compare", "publish", "wait")
+                if revision == MAPPED_BUILTIN_REVISION:
+                    legacy = (
+                        legacy
+                        or op in ("discover", "state_filter", "rank")
+                        or op == "collect"
+                        and "include_indices" not in spec
+                        or op == "scatter"
+                        and "commit_on" not in spec
+                    )
             if not legacy:
                 raise FeedbackInvalid()
         self.verify(value)

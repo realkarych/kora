@@ -2,6 +2,9 @@ import asyncio
 import json
 import os
 import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import unquote
@@ -29,6 +32,7 @@ from kora.models.attempt_trace import (
 )
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.run_cancellation import CancelRunRequest
+from kora.models.run_review import Assessment, ReviewCommand, ReviewReceipt
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -43,6 +47,7 @@ from tests.api.personal_wave2_support import LOOP
 from tests.api.support import lifespan
 from tests.api.test_personal_publication import Tracker, action, fixture, submission
 from tests.api.test_report_scenario import recorded_service
+from tests.cli.process import kora
 from tests.cli.test_video_modes import source as video_source
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
@@ -106,7 +111,26 @@ async def start_run(
                     (item.kind, item.node_path, item.reason) for item in events
                 ]
                 return start.run_id
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.5)
+
+
+async def _assess(client: KoraClient, run_id: str, expected: str) -> Assessment:
+    command = ReviewCommand.model_validate(
+        {
+            "key": "recipe-check",
+            "operation": {
+                "action": "assess",
+                "task_id": "sample",
+                "expected": expected,
+                "judge": False,
+            },
+        }
+    )
+    receipt = (await client.review_run("default", run_id, command)).response
+    assert isinstance(receipt, ReviewReceipt)
+    assert receipt.entry is not None
+    assert receipt.entry.assessment is not None
+    return receipt.entry.assessment
 
 
 def project(root: Path) -> PersonalRepositories:
@@ -115,7 +139,7 @@ def project(root: Path) -> PersonalRepositories:
     git(root, "branch", "-M", "master", cwd=repo)
     profile = {
         "argv": [sys.executable, "-c", "assert open('data').read()!='bad'"],
-        "max_timeout_seconds": 600,
+        "max_timeout_seconds": 1200,
     }
     return PersonalRepositories.configured(
         json.dumps(
@@ -123,7 +147,7 @@ def project(root: Path) -> PersonalRepositories:
                 "project": {
                     "path": str(repo),
                     "refs": ["master"],
-                    "commands": {"suite": profile},
+                    "commands": {"verify_change": profile},
                 }
             }
         ),
@@ -140,8 +164,25 @@ def test_coding_recipes_publish_the_reviewed_change_and_full_report(
 
     nodes = child(request.ir, "graph", "nodes")
     publish = child(nodes, "publish", "inputs")
+    edit = child(nodes, "edit", "inputs")
     review = child(nodes, "review", "inputs")
 
+    for step in ("audit", "refute", "edit", "review"):
+        assert child(nodes, step, "inputs", "scope") == {
+            "type": "StructuredOutput",
+            "from": "$params",
+        }
+    assert (
+        edit["proof"]
+        == review["proof"]
+        == {
+            "type": "StructuredOutput",
+            "from": "refute",
+            "output": "summary",
+        }
+    )
+    assert child(nodes, "verify", "config")["cmd"] == ["kora-profile", "verify_change"]
+    assert child(nodes, "verify", "config")["timeout_seconds"] == 1200
     assert publish["change"] == {"type": "VcsRef", "from": "edit", "output": "change"}
     assert review["tests_passed"] == child(nodes, "approved", "inputs", "tests_passed")
     assert review["tests_passed"] == {
@@ -160,6 +201,28 @@ def test_coding_recipes_publish_the_reviewed_change_and_full_report(
         "from": "review",
         "output": "summary",
     }
+
+
+@pytest.mark.parametrize("graph_name", ["dead_code", "component_hardening"])
+def test_coding_recipes_fit_explicit_codex_overrides_within_token_limit(
+    graph_name: str,
+    tmp_path: Path,
+) -> None:
+    source = (GRAPHS / graph_name / "graph.py").read_text(encoding="utf-8")
+    overridden = source.replace(
+        "from kora.harness import Codex",
+        "from kora.harness import GPT_5_4, HIGH, Codex",
+    ).replace(
+        "Codex()",
+        "Codex(model=GPT_5_4, effort=HIGH, temperature=0.2, "
+        'disabled_features=["plugins", "apps"])',
+    )
+    path = tmp_path / "graph.py"
+    path.write_text(overridden, encoding="utf-8")
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompiledGraph), result
 
 
 @pytest.mark.asyncio
@@ -185,6 +248,8 @@ async def test_coding_recipes_deduplicate_verified_patches(
     patches: list[Path] = []
     phase = "bad"
     evidence = "unused"
+    counterexample = "independent boundary case"
+    scope: JsonObject = {"focus": "parsers"}
 
     def answer(prompt: str) -> tuple[str, None]:
         workspace = workspaces[-1].root
@@ -193,15 +258,17 @@ async def test_coding_recipes_deduplicate_verified_patches(
             git(root, "commit", "--allow-empty", "-m", "advance", cwd=repo)
             return "{}", None
         if prompt.startswith("Audit"):
-            return json.dumps({"evidence": evidence, "proven": True}), None
+            return json.dumps({"evidence": evidence, "verdict": "confirm"}), None
+        if prompt.startswith("Independently"):
+            return json.dumps({"evidence": counterexample, "verdict": "confirm"}), None
         if prompt.startswith("Implement"):
             (workspace / "data").write_text(phase)
             patches.append(workspace.with_suffix(".patch"))
         if prompt.startswith("Review"):
             assert (workspace / "data").read_text() == phase
             if phase == "withheld":
-                return '{"evidence":"regression","approved":false}', None
-        return '{"evidence":"confirmed","approved":true}', None
+                return '{"evidence":"regression","verdict":"decline"}', None
+        return '{"evidence":"confirmed","verdict":"confirm"}', None
 
     database = Database(settings, observe_sqlite_serving=True)
     service = recorded_service(
@@ -225,25 +292,25 @@ async def test_coding_recipes_deduplicate_verified_patches(
                 KoraClient(url, issued.cli_credential) as client,
             ):
                 await client.deploy("default", request)
-                bad = await start_run(client, request.graph, "bad", {}, fails=True)
+                bad = await start_run(client, request.graph, "bad", scope, fails=True)
                 events = (await client.list_run_events("default", bad)).response.items
                 failed_writes = len(host.writes)
                 phase = "good"
                 head = git(root, "rev-parse", "HEAD", cwd=repo)
-                first = await start_run(client, request.graph, "good", {})
+                first = await start_run(client, request.graph, "good", scope)
                 created = await action(client, first)
                 writes = len(host.writes)
                 git(root, "commit", "--allow-empty", "-m", "next", cwd=repo)
                 other = git(root, "rev-parse", "HEAD", cwd=repo)
                 evidence = "no callers found"
-                second = await start_run(client, request.graph, "repeat", {})
+                second = await start_run(client, request.graph, "repeat", scope)
                 reused = await action(client, second)
                 repeat_writes = len(host.writes)
                 phase = "other"
-                third = await start_run(client, request.graph, "different", {})
+                third = await start_run(client, request.graph, "different", scope)
                 distinct = await action(client, third)
                 phase = "withheld"
-                rejected = await start_run(client, request.graph, "withheld", {})
+                rejected = await start_run(client, request.graph, "withheld", scope)
                 note = (await client.get_run_result("default", rejected)).response
                 actions = (await client.list_run_actions("default", rejected)).response
     finally:
@@ -259,8 +326,19 @@ async def test_coding_recipes_deduplicate_verified_patches(
     assert len({initial, head, other}) == 3
     assert any(e.node_path == "verify" and e.kind == "attempt.failed" for e in events)
     assert failed_writes == 0
+    audits = [prompt for prompt in turns if prompt.startswith("Audit")]
+    refutes = [prompt for prompt in turns if prompt.startswith("Independently")]
+    edits = [prompt for prompt in turns if prompt.startswith("Implement")]
     reviews = [prompt for prompt in turns if prompt.startswith("Review")]
-    assert len(reviews) == 4
+    assert (len(audits), len(refutes), len(edits), len(reviews)) == (6, 5, 5, 4)
+    for prompt in (*audits, *refutes, *edits, *reviews):
+        data = ObjectReader(prompt.rsplit("\n", 1)[-1]).object()
+        bound_scope = child(data, "scope")
+        assert bound_scope["focus"] == "parsers"
+        assert ("_rotation" in bound_scope) is (graph_name == "component_hardening")
+    for prompt in (*edits, *reviews):
+        data = ObjectReader(prompt.rsplit("\n", 1)[-1]).object()
+        assert data["proof"] == {"verdict": "confirm", "evidence": counterexample}
     for prompt in reviews:
         data = ObjectReader(prompt.rsplit("\n", 1)[-1]).object()
         assert data["tests_passed"] is True
@@ -307,8 +385,8 @@ async def test_component_hardening(
         clock,
         api_capture,
         [
-            '{"evidence":"none","proven":false}',
-            '{"approved":false,"evidence":"none"}',
+            '{"evidence":"candidate","verdict":"confirm"}',
+            '{"verdict":"decline","evidence":"none"}',
         ]
         * 5,
         turns,
@@ -345,10 +423,11 @@ async def test_component_hardening(
     assert order == ["ui", "ui", "cli", "api", "ui"]
     assert not actions
     assert len(turns) == 10
-    for prompt, component in zip(
-        turns[::2], ("api", "cli", "ui", "cli", "api"), strict=True
+    for audit_prompt, refute_prompt, component in zip(
+        turns[::2], turns[1::2], ("api", "cli", "ui", "cli", "api"), strict=True
     ):
-        assert f'"id":"{component}"' in prompt
+        assert f'"id":"{component}"' in audit_prompt
+        assert f'"id":"{component}"' in refute_prompt
 
 
 @pytest.mark.asyncio
@@ -374,7 +453,7 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
             "-c",
             f"assert open('data').read() != {initial_data!r}",
         ],
-        "max_timeout_seconds": 300,
+        "max_timeout_seconds": 1200,
     }
     projects = PersonalRepositories.configured(
         json.dumps(
@@ -382,7 +461,7 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
                 "project": {
                     "path": str(repo),
                     "refs": ["master"],
-                    "commands": {"suite": suite_profile},
+                    "commands": {"verify_change": suite_profile},
                 }
             }
         ),
@@ -398,9 +477,9 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
         clock,
         api_capture,
         [
-            '{"evidence":"confirmed candidate","proven":true}',
-            '{"evidence":"looks real","approved":true}',
-            '{"evidence":"leaving tree unchanged","approved":false}',
+            '{"evidence":"confirmed candidate","verdict":"confirm"}',
+            '{"evidence":"looks real","verdict":"confirm"}',
+            '{"evidence":"leaving tree unchanged","verdict":"decline"}',
         ],
         turns,
         asyncio.Queue(),
@@ -418,6 +497,7 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
             run_id = await start_run(
                 client, request.graph, f"no-change-{graph_name}", {}
             )
+            positive = await _assess(client, run_id, "confirm")
             events = (await client.list_run_events("default", run_id)).response.items
             result = (await client.get_run_result("default", run_id)).response
             actions = (await client.list_run_actions("default", run_id)).response.items
@@ -425,6 +505,8 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
         await database.close_sqlite_serving()
 
     assert len(turns) == 3
+    assert positive.step == "refute"
+    assert positive.check == "pass"
     assert result.output == {"reason": "leaving tree unchanged"}
     assert not actions
     assert any(
@@ -438,6 +520,88 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
         and e.kind in ("attempt.started", "node.succeeded", "node.failed")
         for e in events
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("graph_name", ["dead_code", "component_hardening"])
+async def test_coding_filters_and_finding_assessments(
+    graph_name: str,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    root = storage_dir.resolve()
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    request = definition(graph_name)
+    turns: list[str] = []
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        [
+            '{"evidence":"no problem found","verdict":"decline"}',
+            '{"evidence":"redundant guard","verdict":"confirm"}',
+            '{"evidence":"required by a fixture","verdict":"decline"}',
+        ],
+        turns,
+        asyncio.Queue(),
+        projects=project(root),
+        edit=lambda _: None,
+    )
+    invalid = ({"fokus": "typo"}, {"path": "a" * 1025}, {"focus": "f" * 1025})
+    params: JsonObject = {"path": "data", "focus": "guard"}
+    failures: list[ApiError] = []
+
+    try:
+        async with (
+            running_app(service.application(preparer)) as url,
+            running_worker(service),
+            KoraClient(url, issued.cli_credential) as client,
+        ):
+            await client.deploy("default", request)
+            for index, value in enumerate(invalid):
+                with pytest.raises(ApiError) as refused:
+                    await client.trigger(
+                        "default",
+                        graph_name,
+                        TriggerRequest(params=OpaqueObject(value)),
+                        f"invalid-{index}",
+                    )
+                failures.append(refused.value)
+            before = (await client.list_runs("default", graph=graph_name)).response
+            clean = await start_run(client, graph_name, "clean", {})
+            declined = await start_run(client, graph_name, "declined", params)
+            missing = await _assess(client, clean, "confirm")
+            negative = await _assess(client, declined, "confirm")
+            left = (await client.get_run_result("default", clean)).response
+            right = (await client.get_run_result("default", declined)).response
+            first = (await client.list_run_actions("default", clean)).response
+            second = (await client.list_run_actions("default", declined)).response
+    finally:
+        await database.close_sqlite_serving()
+
+    assert not before.items
+    assert [(error.status, error.code) for error in failures] == [(422, "API003")] * 3
+    assert left.output == {"reason": "no problem found"}
+    assert right.output == {"reason": "required by a fixture"}
+    assert not first.items
+    assert not second.items
+    assert missing.check == "incomplete"
+    assert negative.check == "fail"
+    assert negative.step == "refute"
+    assert len(turns) == 3
+    assert [text.split()[0] for text in turns] == ["Audit", "Audit", "Independently"]
+    for prompt in turns[1:]:
+        scope = child(ObjectReader(prompt.rsplit("\n", 1)[-1]).object(), "scope")
+        assert scope["path"] == "data"
+        assert scope["focus"] == "guard"
+        if graph_name == "component_hardening":
+            assert child(scope, "_rotation", "params")["path"] == "web/src"
 
 
 class LabelTracker(Tracker):
@@ -867,14 +1031,17 @@ async def test_video_ideas_validates_channels_before_creating_a_run(
     assert not publisher.pages
 
 
-def _frames_claims(
+def _video_claims(
     delivered: asyncio.Queue[WorkerClaim], run_id: str
 ) -> dict[str, WorkerClaim]:
     claims = [
         claim
         for claim in (delivered.get_nowait() for _ in range(delivered.qsize()))
         if claim.run_id == run_id[4:]
-        and claim.resolved_config.get("media_mode") == "frames"
+        and (
+            claim.resolved_config.get("media_mode") == "frames"
+            or claim.node_path == "curate"
+        )
     ]
     by_path = {claim.node_path: claim for claim in claims}
     assert len(by_path) == len(claims)
@@ -898,18 +1065,41 @@ async def _verified_turns_trace(
     return page
 
 
-@pytest.mark.asyncio
-async def test_video_ideas(
+@dataclass(frozen=True)
+class VideoTrial:
+    client: KoraClient
+    database: Database
+    host: Tracker
+    media: Path
+    prompts: list[str]
+    staged: list[Path]
+    delivered: asyncio.Queue[WorkerClaim]
+
+
+@asynccontextmanager
+async def _video_trial(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
-) -> None:
+    proposals: list[JsonObject],
+    *,
+    mention: bool = False,
+) -> AsyncGenerator[VideoTrial, None]:
     root = storage_dir.resolve()
     clock = SystemClock()
     settings, exists = prepare_directory(storage_dir)
     issued = await prepare_database(settings, exists, clock)
     assert issued.cli_credential
     request = definition("video_ideas")
+    if mention:
+        source = (GRAPHS / "video_ideas" / "graph.py").read_text()
+        request = submission(
+            root / "notify.py",
+            source.replace(
+                "notify_inbox=True,", 'notify_inbox=True, notify_mentions=["alice"],'
+            ),
+            "video_ideas",
+        )
     media = root / "media"
     media.mkdir()
     (media / "demo").mkdir()
@@ -918,16 +1108,15 @@ async def test_video_ideas(
     tools = root / "bin"
     tools.mkdir()
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
-    data = b"\x00\x00\x00\x14ftypisom" + bytes(8)
-    invalid_path = "analysis__item0"
-    (media / "demo" / "0.mp4").write_bytes(b"invalid")
-    for index in range(1, 10):
-        (media / "demo" / f"{index}.mp4").write_bytes(data + bytes([index]))
-    turns: list[str] = []
+    prompts: list[str] = []
     staged: list[Path] = []
 
     def inspect(space: AgentWorkspace) -> None:
-        assert space.video
+        if space.video is None:
+            assert not space.images
+            assert not space.skills
+            assert not space.mcp
+            return
         assert space.video.source is None
         assert not space.media
         assert not space.skills
@@ -940,18 +1129,15 @@ async def test_video_ideas(
         staged.append(frame)
 
     def answer(prompt: str) -> tuple[str, None]:
-        if len(turns) == 1:
+        if "Curate only product improvements" in prompt:
+            return json.dumps({"ideas": proposals}, ensure_ascii=False), None
+        if '"id":"demo/0.mp4"' in prompt or '"id":"demo/5-' in prompt:
             return '{"ideas":[]}', None
-        return (
-            '{"ideas":[{"title":"Add shortcuts","body":"0:32 demo"'
-            ',"key":"shortcuts","score":7}]}',
-            None,
-        )
+        return '{"ideas":[{"observation":"0.000000 s: Menu needs two clicks."}]}', None
 
     target = GitHubIssueTarget.model_validate(
         ISSUE.model_dump() | {"allowed_labels": LABELS}
     )
-    params: JsonObject = {"channels": ["demo"]}
     database = Database(settings, observe_sqlite_serving=True)
     service = recorded_service(
         storage_dir,
@@ -959,7 +1145,7 @@ async def test_video_ideas(
         clock,
         api_capture,
         answer,
-        turns,
+        prompts,
         delivered,
         projects=PersonalRepositories(search_path=str(tools)),
         edit=inspect,
@@ -974,6 +1160,8 @@ async def test_video_ideas(
                 KoraClient(url, issued.cli_credential) as client,
             ):
                 missing = await client.preflight("default", request)
+                assert not missing.response.installation.valid
+                assert "ffmpeg" in str(missing.response.installation.errors)
                 for name, script in (
                     (
                         "ffprobe",
@@ -989,75 +1177,192 @@ async def test_video_ideas(
                 executable.chmod(0o700)
                 ready = await client.preflight("default", request)
                 assert ready.response.installation.valid, ready.response.installation
-                await client.deploy("default", request)
-                run = await start_run(client, request.graph, "first", params)
-                async with asyncio.timeout(35):
-                    while (
-                        await action(client, run)
-                    ).notification_status != "delivered":
-                        await asyncio.sleep(0.05)
-                inbox = await client.list_personal_inbox("default", status="unread")
-                async with database.read_snapshot() as reader:
-                    seen = set(
-                        await reader.scalars(select(graph_state_entry.c.entry_key))
-                    )
-                    items = {
-                        row.child_node_prefix: (
-                            row.entry_key,
-                            row.status,
-                            row.error_class,
-                        )
-                        for row in await reader.execute(
-                            select(
-                                fan_out_item.c.child_node_prefix,
-                                fan_out_item.c.entry_key,
-                                fan_out_item.c.status,
-                                fan_out_item.c.error_class,
-                            ).where(
-                                fan_out_item.c.run_id == run[4:],
-                                fan_out_item.c.state_key == "seen_videos",
-                            )
-                        )
-                    }
-                    delivery = (
-                        (await reader.execute(select(personal_notification_delivery)))
-                        .mappings()
-                        .one()
-                    )
-                first_frames = _frames_claims(delivered, run)
-                invalid_claim = first_frames[invalid_path]
-                invalid_outline = (
-                    await client.attempt_trace(
-                        "default", run, "att_" + invalid_claim.attempt_id
-                    )
-                ).response
-                assert isinstance(invalid_outline, AttemptTraceOutlineResponse)
-                with pytest.raises(ApiError) as refused:
-                    await client.attempt_trace(
-                        "default",
-                        run,
-                        "att_" + invalid_claim.attempt_id,
-                        view="turns",
-                    )
-                valid_traces = {
-                    path: await _verified_turns_trace(client, run, claim)
-                    for path, claim in first_frames.items()
-                    if path != invalid_path
-                }
-                (media / "demo" / "0.mp4").write_bytes(data + b"0")
-                again = await start_run(client, request.graph, "again", params)
-                ((repaired_path, repaired_claim),) = _frames_claims(
-                    delivered, again
-                ).items()
-                repaired_trace = await _verified_turns_trace(
-                    client, again, repaired_claim
+                version = (
+                    await client.deploy("default", request)
+                ).response.graph_version_id
+                installed = await kora(
+                    [
+                        "extensions",
+                        "install",
+                        version,
+                        "checked",
+                        str(GRAPHS / "video_ideas" / "checked.py"),
+                        "--json",
+                    ],
+                    {"KORA_STATE_DIR": str(storage_dir)},
                 )
-                await start_run(client, request.graph, "empty", params)
+                assert installed.code == 0
+
+                yield VideoTrial(
+                    client, database, host, media, prompts, staged, delivered
+                )
     finally:
         await database.close_sqlite_serving()
 
-    assert not missing.response.installation.valid
-    assert "ffmpeg" in str(missing.response.installation.errors)
+
+def _shortcut(*sources: str) -> JsonObject:
+    return {
+        "title": "Add shortcuts",
+        "key": "shortcuts",
+        "problem": "The menu needs two clicks.",
+        "example": "Open a saved run with a shortcut.",
+        "verify": "A single key opens the highlighted run.",
+        "sources": list(sources),
+    }
+
+
+@pytest.mark.asyncio
+async def test_video_ideas_retry_after_invalid_citation(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    proposals = [_shortcut("1.1", "1.2")]
+    params: JsonObject = {
+        "channels": ["demo"],
+        "author_context": {
+            "project": "Searchable run history",
+            "ideas": [{"idea": "Sidebar badges", "status": "rejected"}],
+        },
+    }
+    async with _video_trial(storage_dir, api_capture, preparer, proposals) as trial:
+        client, prompts = trial.client, trial.prompts
+        clip = trial.media / "demo" / "1.mp4"
+        clip.write_bytes(VIDEO + b"1")
+
+        rejected = await start_run(
+            client, "video_ideas", "bad-reference", params, fails=True
+        )
+        failed = (await client.list_run_events("default", rejected)).response
+        actions = (await client.list_run_actions("default", rejected)).response
+        async with trial.database.read_snapshot() as reader:
+            marked = await reader.scalar(select(graph_state_entry.c.entry_key))
+
+        assert any(
+            event.node_path == "checked" and event.kind == "node.failed"
+            for event in failed.items
+        )
+        assert not actions.items
+        assert not trial.host.writes
+        assert marked is None
+        assert len(prompts) == 2
+        assert '"id":"demo/1.mp4"' in prompts[0]
+        assert "Searchable run history" not in prompts[0]
+        assert "Searchable run history" in prompts[1]
+        assert "Sidebar badges" in prompts[1]
+        assert "rejected" in prompts[1]
+
+        proposals[:] = [_shortcut("1.1")]
+
+        retry = await start_run(client, "video_ideas", "retry", params)
+        verified = await _assess(client, retry, "pass")
+
+        assert verified.check == "pass"
+        assert trial.host.issue is not None
+        assert len(prompts) == 4
+        assert '"id":"demo/1.mp4"' in prompts[2]
+        assert "demo/1.mp4" in str(trial.host.issue["body"])
+        assert len(trial.host.writes) == 1
+
+        proposals.clear()
+        (trial.media / "demo" / "later.mp4").write_bytes(VIDEO + b"L")
+
+        omitted = await start_run(client, "video_ideas", "omitted", params)
+        skipped = await _assess(client, omitted, "pass")
+        omissions = (await client.list_run_actions("default", omitted)).response
+        empty = await start_run(client, "video_ideas", "empty", params)
+        empty_ideas = await _assess(client, empty, "pass")
+
+    assert skipped.check == empty_ideas.check == "incomplete"
+    assert not omissions.items
+    assert len(prompts) == 6
+    assert '"id":"demo/later.mp4"' in prompts[4]
+    assert "Curate only product improvements" in prompts[5]
+    assert len(trial.host.writes) == 1
+    assert not any(path.exists() for path in trial.staged)
+
+
+@pytest.mark.asyncio
+async def test_video_ideas(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    proposal = _shortcut("1.1", "9.1")
+    proposal["problem"] = "Быстрый поиск. " * 15
+    proposal["example"] = "Открыть меню. " * 22
+    proposal["verify"] = "A single key opens the highlighted run. " + "Проверка. " * 26
+    proposals = [proposal] * 3
+    names = ["0.mp4", "1.mp4", *(f"{n}-{'x' * 230}.mp4" for n in range(2, 10))]
+    params: JsonObject = {"channels": ["demo"]}
+    invalid_path = "analysis__item0"
+    async with _video_trial(
+        storage_dir, api_capture, preparer, proposals, mention=True
+    ) as trial:
+        client, database, host = trial.client, trial.database, trial.host
+        media, delivered = trial.media, trial.delivered
+        (media / "demo" / names[0]).write_bytes(b"invalid")
+        for index, name in enumerate(names[1:], 1):
+            (media / "demo" / name).write_bytes(VIDEO + bytes([index]))
+
+        run = await start_run(client, "video_ideas", "first", params)
+        async with asyncio.timeout(35):
+            while (await action(client, run)).notification_status != "delivered":
+                await asyncio.sleep(0.05)
+        inbox = await client.list_personal_inbox("default", status="unread")
+        async with database.read_snapshot() as reader:
+            seen = set(await reader.scalars(select(graph_state_entry.c.entry_key)))
+            items = {
+                row.child_node_prefix: (
+                    row.entry_key,
+                    row.status,
+                    row.error_class,
+                )
+                for row in await reader.execute(
+                    select(
+                        fan_out_item.c.child_node_prefix,
+                        fan_out_item.c.entry_key,
+                        fan_out_item.c.status,
+                        fan_out_item.c.error_class,
+                    ).where(
+                        fan_out_item.c.run_id == run[4:],
+                        fan_out_item.c.state_key == "seen_videos",
+                    )
+                )
+            }
+            delivery = (
+                (await reader.execute(select(personal_notification_delivery)))
+                .mappings()
+                .one()
+            )
+        checked_ideas = await _assess(client, run, "pass")
+        first_frames = _video_claims(delivered, run)
+        curator = first_frames.pop("curate")
+        selection = await _verified_turns_trace(client, run, curator)
+        invalid_claim = first_frames[invalid_path]
+        invalid_outline = (
+            await client.attempt_trace(
+                "default", run, "att_" + invalid_claim.attempt_id
+            )
+        ).response
+        assert isinstance(invalid_outline, AttemptTraceOutlineResponse)
+        with pytest.raises(ApiError) as refused:
+            await client.attempt_trace(
+                "default",
+                run,
+                "att_" + invalid_claim.attempt_id,
+                view="turns",
+            )
+        valid_traces = {
+            path: await _verified_turns_trace(client, run, claim)
+            for path, claim in first_frames.items()
+            if path != invalid_path
+        }
+        (media / "demo" / "0.mp4").write_bytes(VIDEO + b"0")
+        again = await start_run(client, "video_ideas", "again", params)
+        ((repaired_path, repaired_claim),) = _video_claims(delivered, again).items()
+        repaired_trace = await _verified_turns_trace(client, again, repaired_claim)
+
     valid_paths = {f"analysis__item{i}" for i in range(1, 10)}
     assert set(first_frames) == {invalid_path, *valid_paths}
     assert set(valid_traces) == valid_paths
@@ -1077,25 +1382,45 @@ async def test_video_ideas(
         "reason": "trace_unavailable"
     }
     label = "Image 1 at 0.000000 s SHA-256 " + sha256(JPEG_FRAME).hexdigest()
+    assert selection.node_path == "curate"
+    assert checked_ideas.step == "checked"
+    assert checked_ideas.check == "pass"
+    assert all(
+        claim.resolved_config["tools"] is False
+        for claim in (curator, repaired_claim, *first_frames.values())
+    )
+    turns = trial.prompts
+    assert any('"id":"demo/1.mp4"' in prompt for prompt in turns[:9])
+    assert "Curate only product improvements" in turns[9]
+    assert str(media) not in turns[9]
+    assert str(media) not in selection.model_dump_json()
     for text in (
-        *turns,
+        *turns[:9],
+        turns[10],
         *(page.model_dump_json() for page in valid_traces.values()),
         repaired_trace.model_dump_json(),
     ):
         assert label in text
         assert "Video mode frames. Audio was not inspected." in text
         assert str(media) not in text
-    assert seen == {f"demo/{i}.mp4" for i in range(1, 10)}
+    assert seen == {f"demo/{name}" for name in names[1:]}
     assert items == {
         invalid_path: ("demo/0.mp4", "failed", "harness_error"),
         **{
-            f"analysis__item{i}": (f"demo/{i}.mp4", "succeeded", None)
+            f"analysis__item{i}": (f"demo/{names[i]}", "succeeded", None)
             for i in range(1, 10)
         },
     }
-    assert len(turns) == 10
-    assert '"id":"demo/0.mp4"' in turns[-1]
-    assert not any(path.exists() for path in staged)
+    assert len(turns) == 11
+    assert '"id":"demo/0.mp4"' in turns[10]
+    assert not any(path.exists() for path in trial.staged)
+    assert host.issue is not None
+    body = str(host.issue["body"])
+    assert "A single key opens the highlighted run." in body
+    assert "demo/1.mp4   0.000000 s: Menu needs two clicks." in body
+    assert f"demo/{names[9]}   0.000000 s: Menu needs two clicks." in body
+    assert "demo/0.mp4" not in body
+    assert str(media) not in body
     assert len(inbox.response.items) == 1
     assert len(host.comments) == 1
     assert "@alice" in str(host.comments)

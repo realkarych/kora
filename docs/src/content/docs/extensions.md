@@ -129,6 +129,18 @@ Use `node.discover("files", items=select(PARAMS, "channels"), extensions=[".mp4"
 
 Use `node.fan_out("read", items=select(new_files.output, "items"), body=inspect_file, max_items=10, max_parallel=2, skip_failures=True, state_key="seen")`. Define `inspect_file` as a single-step `@subgraph` that reads one item through `PARAMS` and returns an `Export` of its structured output. Limit the input with `node.rank` before mapping if overflow is expected. Kora rejects excess items and nested fan-out.
 
-Collection preserves input order. An empty list succeeds. Skipping failures requires at least one success for a nonempty list. Each success records its key, even for an empty answer. Failed items remain eligible. Inspect recent keys with `kora state show video_ideas --json`. Rank the result with `node.rank("top", items=select(read.output, "items"), flatten="ideas", score="score", dedup_by="key", limit=3)`. Use a separate publishing step with a stable deduplication key.
+Collection preserves input order. An empty list succeeds. Skipping failures requires at least one success for a nonempty list. Add `include_indices=True` to return the original zero-based positions of successful items in `indices`. For example, if the second of three items fails, `items` contains two results and `indices` is `[0, 2]`.
 
-The `video_ideas` graph uses [local video frames](./coding.md) for each discovered file. Bind `Input("item", PARAMS)`, then set `media=["inputs.item.file"]` and `media_mode=MediaMode.FRAMES` on the reader. Set `KORA_MEDIA_ROOT` and make `ffprobe` and `ffmpeg` available on the service PATH before starting Personal. Ask for evidence at the supplied timestamps. This mode samples images and omits audio. Give each complete video a unique, stable relative name so a successful read can be recognized on the next run.
+With `state_key`, the default records each success immediately, even for an empty answer. Add `commit_on="run_success"` to record successful items only when the entire run succeeds. Failed items remain eligible. Inspect recent keys with `kora state show video_ideas --json`. To select by score, use `node.rank("top", items=select(read.output, "items"), flatten="ideas", score="score", dedup_by="key", limit=3)`.
+
+## Check ideas from video
+
+The [`video_ideas` example](https://github.com/realkarych/kora/tree/master/infra/graphs) reads up to ten videos per run. Set `KORA_MEDIA_ROOT` and make `ffprobe` and `ffmpeg` available on the service PATH. The reader uses `Input("item", PARAMS)`, `media=["inputs.item.file"]` and `media_mode=MediaMode.FRAMES`. The model gets [timestamped frames](./coding.md) without audio. Both the reader and the batch curator use `tools=False`. Supply an optional `author_context` with a project description and up to eight existing, resolved or rejected ideas.
+
+After deploying, review the checker and install it for the returned version before the first run. Run from the repository root on the Personal host with the service’s `KORA_STATE_DIR`.
+
+```sh
+kora extensions install "$version" checked infra/graphs/video_ideas/checked.py --json
+```
+
+The checker validates observation references before publication and attaches the original filenames. Verify content and timestamps against the frames yourself. Invalid references prevent publication and leave videos eligible for another run. If publication fails partway through, inspect earlier issues before retrying. A new description of the same idea can receive a different key.

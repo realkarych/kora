@@ -174,6 +174,16 @@ ROUND_TRIPS: list[tuple[type[BaseModel], dict[str, object]]] = [
         FanOutConfig,
         {"body": "b", "over": "o", "max_parallel": 8, "skip_failures": True},
     ),
+    (
+        FanOutConfig,
+        {
+            "body": "b",
+            "over": "o",
+            "state_key": "seen",
+            "include_indices": False,
+            "commit_on": "item_success",
+        },
+    ),
     *[
         (model, {**document, "x-label": [None, False, {"name": "value"}]})
         for model, document in MINIMAL.items()
@@ -238,6 +248,11 @@ INVALID_FIELDS: Sequence[tuple[type[BaseModel], str, object]] = (
     ]
     + [(BranchConfig, "else_", [])]
     + [(FanOutConfig, "skip_failures", value) for value in (0, 1, "false")]
+    + [(FanOutConfig, "include_indices", value) for value in (0, 1, "true")]
+    + [
+        (FanOutConfig, "commit_on", value)
+        for value in ("item_success", "run_success", "other", True, 1)
+    ]
     + [
         (model, field, value)
         for model, field in (

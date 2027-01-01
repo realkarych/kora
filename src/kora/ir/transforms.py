@@ -77,20 +77,37 @@ def validate_spec(op: str, spec: Object, ports: list[str]) -> None:
             return
         if op == "collect":
             if (
-                spec.keys() != {"limit", "skip_failures"}
+                not (
+                    {"limit", "skip_failures"}
+                    <= spec.keys()
+                    <= {"limit", "skip_failures", "include_indices"}
+                )
                 or type(spec["skip_failures"]) is not bool
+                or ("include_indices" in spec and spec["include_indices"] is not True)
                 or ports != ["batch", *(f"item{i}" for i in range(limit))]
             ):
                 raise InvalidTransform("Collect the complete mapped batch.")
             return
-        if ports != ["items"] or spec.keys() != {
-            "limit",
-            "wrapper",
-            "parallel",
-            "skip_failures",
-            "state_key",
-            "key",
-        }:
+        if (
+            ports != ["items"]
+            or not (
+                {"limit", "wrapper", "parallel", "skip_failures", "state_key", "key"}
+                <= spec.keys()
+                <= {
+                    "limit",
+                    "wrapper",
+                    "parallel",
+                    "skip_failures",
+                    "state_key",
+                    "key",
+                    "commit_on",
+                }
+            )
+            or (
+                "commit_on" in spec
+                and (spec["commit_on"] != "run_success" or spec["state_key"] is None)
+            )
+        ):
             raise InvalidTransform("Use one mapped input and bounded fan out.")
         parallel = spec["parallel"]
         if (
@@ -198,11 +215,17 @@ def _batch(op: str, spec: Object, inputs: Object) -> Object:
         batch = inputs.get("batch")
         if not isinstance(batch, dict) or len(batch) > limit:
             raise InvalidTransform("invalid_batch")
-        results = [
-            inputs[f"item{i}"] for i in range(len(batch)) if f"item{i}" in inputs
-        ]
+        results: list[Value] = []
+        indices: list[Value] = []
+        for i in range(len(batch)):
+            slot = f"item{i}"
+            if slot in inputs:
+                results.append(inputs[slot])
+                indices.append(i)
         if len(results) != len(batch) and (not spec["skip_failures"] or not results):
             raise InvalidTransform("item_failure")
+        if spec.get("include_indices") is True:
+            return {"items": results, "indices": indices}
         return {"items": results}
     rows = _rows(inputs.get("items"))
     if op == "scatter":

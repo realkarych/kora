@@ -52,6 +52,8 @@ class Nodes:
         skip_failures: bool = False,
         state_key: str | None = None,
         key: str = "id",
+        include_indices: bool = False,
+        commit_on: Literal["item_success", "run_success"] = "item_success",
     ) -> TransformStep:
         """Map a single-step body over the list. PARAMS inside the body is one item."""
         static_only()

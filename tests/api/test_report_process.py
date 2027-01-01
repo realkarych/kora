@@ -104,15 +104,72 @@ async def test_isolated_project_preserves_saved_command_revision(
     request.verify_saved(
         output, "4f0d9a9caf79c22851b76843ed8f6e310b5ad4f1a1a24294b22b47ca5a2c8804"
     )
+    request.verify_saved(output, saved_revision)
+
     assert output == {"count": 7, "value": None}
-    assert (
-        receipt["commit"]
-        == receipt["base_commit"]
-        == request.revision
-        == saved_revision
+    assert receipt["commit"] == receipt["base_commit"] == request.revision
+    assert request.revision == (
+        "e0ef2c2f1899d1c11be0d76897bdf43c309cc9bc151bf24af8c1505c70a72cf1"
     )
+    assert request.revision != saved_revision
     assert closure.evidence is not None
     assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
+
+
+@pytest.mark.parametrize("operation", ["scatter", "collect"])
+def test_previous_mapped_revision_only_verifies_its_own_operations(
+    operation: str,
+) -> None:
+    previous = "183abbbbb7733355014dc5c33d4932e4bcd47b25c7f3fa6099047b018fce5414"
+    row: JsonObject = {"id": "a"}
+    item: JsonObject = {"answer": 4}
+    spec: JsonObject = {"limit": 1, "skip_failures": True}
+    inputs: JsonObject
+    expected: JsonObject
+    current: JsonObject
+    if operation == "scatter":
+        spec.update(
+            {"key": "id", "wrapper": "read", "state_key": "seen", "parallel": 1}
+        )
+        inputs = {"items": [row]}
+        option: JsonObject = {"commit_on": "run_success"}
+        expected = {"item0": row}
+        current = expected
+    else:
+        inputs = {"batch": {"item0": row}, "item0": item}
+        option = {"include_indices": True}
+        expected = {"items": [item]}
+        current = {**expected, "indices": [0]}
+
+    def request(options: JsonObject) -> ReportRequest:
+        return ReportRequest(
+            SummarySource(
+                "run",
+                "version",
+                "read",
+                (),
+                inputs,
+                bound={
+                    port: {"source": "run_parameter", "run_id": "run", "path": [port]}
+                    for port in inputs
+                },
+                config=builtin_config(operation, list(inputs), options),
+            ),
+            {},
+        )
+
+    original = request(spec)
+    upgraded = request(spec | option)
+
+    original.verify_saved(expected, previous)
+    upgraded.verify_saved(current, upgraded.revision)
+
+    with pytest.raises(FeedbackInvalid):
+        original.verify_saved({}, previous)
+    with pytest.raises(FeedbackInvalid):
+        original.verify_saved(expected, "a" * 64)
+    with pytest.raises(FeedbackInvalid):
+        upgraded.verify_saved(current, previous)
 
 
 @pytest.mark.asyncio

@@ -437,7 +437,7 @@ async def resume(
                         status = await reader.scalar(
                             select(run.c.status).where(run.c.id == run_id[4:])
                         )
-                    if status in ("succeeded", "failed"):
+                    if status in ("succeeded", "failed", "cancelled"):
                         break
                     await asyncio.sleep(0.1)
         finally:

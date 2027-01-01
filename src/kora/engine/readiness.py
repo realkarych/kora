@@ -259,9 +259,13 @@ def graph_readiness(
     replay_skipped: frozenset[str] = frozenset(),
     recorded: frozenset[str] = frozenset(),
     recorded_routes: bool = False,
+    recorded_batches: bool = False,
 ) -> PreparedReadiness:
     personal_dag = isinstance(graph, Graph) and supported_dag(
-        graph, replay_skipped=replay_skipped, recorded_routes=recorded_routes
+        graph,
+        replay_skipped=replay_skipped,
+        recorded_routes=recorded_routes,
+        recorded_batches=recorded_batches,
     )
     prepared = {
         name: _readiness_node(graph, name, node, body, personal_dag=personal_dag)
