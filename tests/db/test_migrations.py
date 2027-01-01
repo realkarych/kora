@@ -31,6 +31,7 @@ from kora.db.usage_source import UsageSourceText
 from tests.support.warning_filters import expression_index_warnings_ignored
 
 HEAD_REVISION: str = STATE_ROTATION_REVISION
+FRESH_MIGRATION_STEPS: int = 50
 
 
 def differences_ignoring_expression_indexes(connection: Connection) -> list[str]:
@@ -71,7 +72,7 @@ async def test_migration_reaches_head_and_matches_the_tables(
     assert (report.from_revision, report.to_revision, report.steps) == (
         None,
         HEAD_REVISION,
-        50,
+        FRESH_MIGRATION_STEPS,
     )
     assert (rerun.from_revision, rerun.to_revision, rerun.steps) == (
         HEAD_REVISION,
