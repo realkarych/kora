@@ -95,6 +95,7 @@
 .attempt-trace > button { width: 100%; }
 .attempt-trace > div { padding-block: 12px; }
 .attempt-trace .trace-step { display: grid; gap: 4px; }
+.attempt-trace .trace-snapshot { margin-top: 8px; }
 .trace-step strong { font: 14px/20px var(--font-mono); }
 .inspector-content .trace-step + h3, .inspector-content .trace-validation h3 { margin-top: 0; }
 .trace-validation, .round-history {

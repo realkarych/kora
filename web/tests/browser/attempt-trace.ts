@@ -308,6 +308,7 @@ export async function checkAttemptTrace(output: string) {
     ])
   })
   await checkCommandAttemptTrace(output)
+  await checkLiveAttemptTraceRefresh()
 }
 
 async function checkCommandAttemptTrace(output: string) {
@@ -448,5 +449,179 @@ async function checkCommandAttemptTrace(output: string) {
     assert.equal(calls.length, 20)
     assert(calls.every(query => query === '?view=outline'))
     assert.deepEqual(diagnostics.events, [])
+  })
+}
+
+async function checkLiveAttemptTraceRefresh() {
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const path = origin + root + 'runs/' + run
+    const at = '2026-12-16T09:00:00.123456Z'
+    const key = (id: number) => String(id).padStart(26, '0')
+    const step = 'desk'
+    const attempt = 'att_' + key(1)
+    const node = 'node_' + key(1)
+    const items = [
+      { id: 'event_' + key(2), kind: 'attempt.claimed', run_id: run, at, node_path: step, attempt_id: attempt,
+        actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
+      { id: 'event_' + key(1), kind: 'node.queued', run_id: run, at, node_path: step, attempt_id: null,
+        actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
+    ]
+    const present = { availability: 'present', source_bytes: null, retained_bytes: null, digest: null }
+    const absent = { ...present, availability: 'unavailable' }
+    const header = { namespace: 'default', run_id: run, attempt_id: attempt, node_path: step, node_kind: 'agent',
+      attempt_number: 1, subgraph_attempt: 1, status: 'queued' as const, error_class: null }
+    const info = { request_state: 'prepared' as const, instruction_digest: 'a'.repeat(64), schema_digest: 'b'.repeat(64),
+      harness_wrapper_note: null }
+    const queuedOutline = { ...header, ...info, view: 'outline', harness: 'recorded', model: 'test-model',
+      sections: { prompt: absent, validation: absent, raw_output: absent, turns: absent },
+      validation_diagnosis: null, spans: [], turn_count: null, tool_call_count: null, next_recommended_view: null }
+    const runningOutline = { ...queuedOutline, status: 'running',
+      sections: { ...queuedOutline.sections, prompt: present }, next_recommended_view: 'prompt' }
+    const succeededOutline = { ...runningOutline, status: 'succeeded', request_state: 'dispatched',
+      sections: { prompt: present, validation: absent, raw_output: present, turns: present },
+      turn_count: 1, tool_call_count: 0, next_recommended_view: 'turns' }
+    const failedWithoutTurns = { ...runningOutline, status: 'failed', error_class: 'harness_error',
+      sections: { prompt: present, validation: absent, raw_output: absent, turns: absent }, next_recommended_view: 'prompt' }
+    const turnsPage = { ...header, status: 'succeeded', view: 'turns', availability: 'present', truncated: false,
+      next_cursor: null, turns: [{ seq: 0, role: 'assistant', kind: 'message', call_id: null, tool_name: null,
+        is_error: false, text: 'Completed reply.', truncated: false, masked: false, timestamp: at }] }
+    const endpoint = path + '/attempts/' + attempt + '/trace'
+    const summary = endpoint + '?view=outline'
+    const calls: string[] = []
+    let currentOutline: Record<string, unknown> = queuedOutline
+    const panel = page.locator('#event-inspector')
+    const trace = panel.locator('.attempt-trace')
+    const stepHeader = trace.locator('.trace-step')
+    const refresh = trace.getByRole('button', { name: 'Refresh trace', exact: true })
+    const press = (name: string) => page.getByRole('button', { name, exact: true }).press('Enter')
+
+    await page.route(path + '/events?**', route => route.fulfill({ json: { ...eventGraph, items, observed_at: at, next_cursor: null } }))
+    await page.route(endpoint + '?**', async (route, request) => {
+      const query = new URL(request.url()).search
+      calls.push(query)
+      await route.fulfill({ json: query === '?view=outline' ? currentOutline : turnsPage })
+    })
+    await page.setViewportSize({ width: 320, height: 568 })
+    await Promise.all([
+      page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
+      page.goto(origin + '/console/runs/default/' + run),
+    ])
+    await press('Inspect step ' + node)
+    await panel.locator('.relation').filter({ hasText: attempt }).press('Enter')
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    await press('Show attempt trace')
+    await refresh.waitFor()
+
+    assert.deepEqual(calls, ['?view=outline'])
+    assert.match(await stepHeader.innerText(), /Step attempt 1 · queued/u)
+    assert(await trace.getByText('This view does not update automatically. Refresh to check for new details.').isVisible())
+    assert.equal(await trace.getByRole('button', { name: 'Show turns' }).count(), 0)
+    assert.equal(await trace.getByRole('button', { name: 'Show raw output' }).count(), 0)
+    for (const width of [320, 375]) {
+      await page.setViewportSize({ width, height: 760 })
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme })
+
+        assert(await panel.evaluate(element => [element, ...element.querySelectorAll('.attempt-trace')]
+          .every(target => target.scrollWidth <= target.clientWidth)))
+      }
+    }
+
+    currentOutline = runningOutline
+    await refresh.focus()
+    await refresh.press('Enter')
+    await stepHeader.filter({ hasText: 'running' }).waitFor()
+
+    assert.deepEqual(calls, ['?view=outline', '?view=outline'])
+    assert.match(await stepHeader.innerText(), /Step attempt 1 · running/u)
+    assert(await trace.getByText('This view does not update automatically. Refresh to check for new details.').isVisible())
+    assert.equal(await trace.getByRole('button', { name: 'Show turns' }).count(), 0)
+    assert.equal(await trace.getByRole('button', { name: 'Show raw output' }).count(), 0)
+    await checkKeyboardFocus(refresh)
+
+    currentOutline = succeededOutline
+    await refresh.press('Enter')
+    await trace.getByRole('button', { name: 'Show turns' }).waitFor()
+
+    assert.deepEqual(calls, ['?view=outline', '?view=outline', '?view=outline'])
+    assert.match(await stepHeader.innerText(), /Step attempt 1 · succeeded/u)
+    assert.equal(await refresh.count(), 0)
+    assert.equal(await trace.locator('.trace-snapshot').count(), 0)
+    assert(await trace.getByRole('button', { name: 'Show raw output' }).isVisible())
+    await checkKeyboardFocus(stepHeader)
+
+    await press('Show turns')
+    await trace.getByText('Completed reply.').waitFor()
+
+    assert.equal(calls.at(-1), '?view=turns&limit=20')
+    await press('Hide attempt trace')
+
+    currentOutline = runningOutline
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    currentOutline = failedWithoutTurns
+    await refresh.focus()
+    await refresh.press('Enter')
+    await stepHeader.filter({ hasText: 'failed' }).waitFor()
+
+    assert.equal(await refresh.count(), 0)
+    assert.equal(await trace.getByRole('button', { name: 'Show turns' }).count(), 0)
+    assert.equal(await trace.getByRole('button', { name: 'Show raw output' }).count(), 0)
+    await checkKeyboardFocus(stepHeader)
+    await press('Hide attempt trace')
+
+    currentOutline = runningOutline
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    const release = new AbortController()
+    await page.route(summary, async route => {
+      await once(release.signal, 'abort')
+      await route.fulfill({ json: succeededOutline })
+    }, { times: 1 })
+    const pending = page.waitForRequest(summary)
+    await refresh.press('Enter')
+    const held = await pending
+    const stopped = page.waitForEvent('requestfailed', { predicate: request => request === held })
+
+    await press('Hide attempt trace')
+    release.abort()
+
+    assert.equal((await stopped).failure()?.errorText, 'net::ERR_ABORTED')
+    assert.equal(await stepHeader.count(), 0)
+
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    await page.route(summary, route => route.fulfill({ status: 503, json: { error: {
+      code: 'API011', details: {}, location: null, request_id: 'req_test',
+      message: 'Required service is unavailable.', retryable: true,
+    } } }), { times: 1 })
+
+    await refresh.focus()
+    await refresh.press('Enter')
+    await trace.getByText(/The trace service is unavailable/u).waitFor()
+
+    assert.equal(await stepHeader.count(), 0)
+    assert(await trace.getByRole('button', { name: 'Retry trace' }).isVisible())
+    await checkKeyboardFocus(trace.getByRole('button', { name: 'Hide attempt trace' }))
+    await press('Hide attempt trace')
+
+    await press('Show attempt trace')
+    await refresh.waitFor()
+    await holdDeniedTraceBody(page, summary)
+    await page.route(summary, route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' }), { times: 1 })
+
+    await refresh.focus()
+    await refresh.press('Enter')
+    await panel.getByText(/Transcripts access required/u).waitFor()
+
+    assert.equal(await page.locator('body').getAttribute('data-trace-aborted'), '403')
+    assert.equal(await trace.count(), 0)
+    assert.doesNotMatch(await panel.innerText(), /private|test-model/u)
+    await checkKeyboardFocus(panel.locator('#trace-denied'))
+    assert.deepEqual(diagnostics.events.map(event => event.kind), [
+      'requestfailed', 'http', 'console', 'http', 'console',
+    ])
   })
 }
