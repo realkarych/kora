@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { csrfToken } from './api/currentSession'
-import { externalLink, requestPersonal, type Action, type Filter, type Page, type PersonalItem } from './api/personalInbox'
+import { externalLink, externalLinkLabel, requestPersonal, type Action, type Filter, type Page, type PersonalItem } from './api/personalInbox'
 import type { Problem } from './api/runList'
 import { HistoryTime } from './EventInspector'
 import Icon from './Icon'
@@ -13,6 +13,32 @@ import './personalInbox.css'
 type Props = {
   namespace: string; marker: string; expire: () => void; close: () => void
   visit: (run: string) => boolean; checking: boolean
+}
+
+const SHORT_SUMMARY_CHARS = 220
+const PREVIEW_CHARS = 140
+
+function summaryPreview(text: string): string | null {
+  const lineBreak = /\r\n?|\n/u
+  if (text.length <= 2 * SHORT_SUMMARY_CHARS && text.split(lineBreak, 3).length <= 2
+    && Array.from(text).length <= SHORT_SUMMARY_CHARS) return null
+
+  const firstLine = text.trimStart().split(lineBreak, 1)[0]?.trimEnd() ?? ''
+  const characters = Array.from(firstLine.slice(0, 2 * PREVIEW_CHARS + 1))
+  if (characters.length <= PREVIEW_CHARS) return firstLine
+  return characters.slice(0, PREVIEW_CHARS).join('').trimEnd() + '…'
+}
+
+function Summary({ text }: { text: string }) {
+  const preview = summaryPreview(text)
+  if (preview === null) return <p><bdi>{text}</bdi></p>
+  return <div className="personal-summary">
+    {preview && <p><bdi>{preview}</bdi></p>}
+    <details className="personal-full-summary">
+      <summary>Full summary</summary>
+      <p><bdi>{text}</bdi></p>
+    </details>
+  </div>
 }
 
 function Outcomes({ item }: { item: PersonalItem }) {
@@ -159,7 +185,7 @@ export default function PersonalInbox({ namespace, marker, expire, close, visit,
           <HistoryTime timestamp={item.created_at} />
         </div>
         <h3 tabIndex={-1}><bdi>{item.title}</bdi></h3>
-        <p><bdi>{item.summary}</bdi></p>
+        <Summary text={item.summary} />
         <Outcomes item={item} />
         <div className="personal-actions">
           <button type="button" data-focus={'run-' + item.item_id} disabled={sending} onClick={() => {
@@ -170,8 +196,9 @@ export default function PersonalInbox({ namespace, marker, expire, close, visit,
             onClick={() => { send({ kind: 'ack', item }, index) }}>
             <Icon name="check" />{sending && pending.item.item_id === item.item_id ? 'Marking read…' : 'Mark read'}
           </button>}
-          {url && <a href={url.href} target="_blank" rel="noopener noreferrer" data-focus={'link-' + item.item_id}>
-            <bdi>{url.host}</bdi><Icon name="actions" /><span className="visually-hidden"> (new tab)</span>
+          {url && <a href={url.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+            data-focus={'link-' + item.item_id}>
+            <bdi>{externalLinkLabel(url, item)}</bdi><Icon name="actions" /><span className="visually-hidden"> (new tab)</span>
           </a>}
         </div>
       </li>

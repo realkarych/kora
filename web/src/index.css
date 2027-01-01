@@ -692,6 +692,18 @@ input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
 }
 .parameter textarea:focus { outline-color: var(--accent); }
 .parameter textarea[aria-invalid="true"] { max-height: max(4.5rem, 100dvh - 9lh); }
+.parameter-quote {
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-gray);
+  border-radius: 6px;
+  background: var(--canvas);
+  color: var(--accent);
+  font: 600 13px/20px var(--font-sans);
+  cursor: pointer;
+}
+.parameter-quote:hover { text-decoration: underline; }
 .graph-parameters button[type="submit"]:not([hidden]) { display: flex; margin: 24px 0 0 auto; padding-inline: 20px; }
 .graph-parameters button[type="submit"]:hover { text-decoration: underline; }
 .graph-catalog [role="alert"] { margin: 16px 0; color: var(--danger); }

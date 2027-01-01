@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { runnerImport } from 'vite'
 import type * as Inbox from '../../src/api/personalInbox.ts'
 
-const { module: { externalLink, requestPersonal } } = await runnerImport<typeof Inbox>('./src/api/personalInbox.ts')
+const { module: { externalLink, externalLinkLabel, requestPersonal } } = await runnerImport<typeof Inbox>('./src/api/personalInbox.ts')
 const marker = 'b'.repeat(64)
 const item: Inbox.PersonalItem = {
   item_id: '1'.repeat(26), run_id: 'run_' + '2'.repeat(26), node_instance_id: 'node_' + '3'.repeat(26),
@@ -36,6 +36,32 @@ await test('external links require an absolute HTTPS URL without embedded creden
 
   assert(rejected.every(url => url === null))
   assert.equal(accepted?.href, safe)
+})
+
+await test('external link labels include numbers only for canonical GitHub issue and pull URLs', () => {
+  const cases = [
+    ['https://github.com/example/project/issues/42', 'github_issue', '42', 'Issue #42 · github.com'],
+    ['https://github.com/example/project/pull/17', 'github', '17', 'PR #17 · github.com'],
+    ['https://github.com/example/project/issues/42', 'github_issue', '43', 'github.com'],
+    ['https://github.com/example/project/issues/42', 'github', '42', 'github.com'],
+    ['https://github.com/example/project/pull/17', 'github', null, 'github.com'],
+    ['https://github.com/example/project/issues/42?view=all', 'github_issue', '42', 'github.com'],
+    ['https://github.com/example/project/issues/42#issuecomment-5', 'github_issue', '42', 'github.com'],
+    ['https://github.com/example/project/pull/17/files', 'github', '17', 'github.com'],
+    ['https://github.com/example/project', 'github', '17', 'github.com'],
+    ['https://github.com:8443/example/project/issues/42', 'github_issue', '42', 'github.com:8443'],
+    ['https://github.com/example/other/../project/issues/42', 'github_issue', '42', 'github.com'],
+    ['https://github.com/example/project/issues/0', 'github_issue', '0', 'github.com'],
+    ['https://github.com/example/project/issues/2147483648', 'github_issue', '2147483648', 'github.com'],
+    ['https://tracker.example/example/project/issues/42', 'github_issue', '42', 'tracker.example'],
+    ['https://github.com.evil.test/example/project/pull/17', 'github', '17', 'github.com.evil.test'],
+  ] as const
+
+  for (const [external_url, kind, external_id, expected] of cases) {
+    const parsed = externalLink(external_url)
+    assert(parsed !== null)
+    assert.equal(externalLinkLabel(parsed, { external_url, kind, external_id }), expected)
+  }
 })
 
 await test('the list accepts all real publication and notification statuses', async () => {

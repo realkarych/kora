@@ -718,6 +718,117 @@ async function reloadChecks() {
   })
 }
 
+export async function checkStringQuoting() {
+  await journey('disabled', async (page, diagnostics) => {
+    const properties = {
+      note: { type: 'string', minLength: 2 },
+      optional_note: { type: ['string', 'null'] },
+      mode: { type: 'string', enum: ['fast', 'slow'] },
+      meta: { type: 'object' },
+      raw: {},
+    }
+    const params_schema = { required: ['note'], properties }
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const field = (name: string) => page.getByRole('textbox', { name: new RegExp(`^${name}\\b`, 'u') })
+    const quoteButtons = page.getByRole('button', { name: /Quote as JSON string/u })
+    const submissions: (string | null)[] = []
+    let detailReads = 0
+    const release = new AbortController()
+    const held = once(release.signal, 'abort')
+    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+    await page.route(origin + details, route => {
+      detailReads++
+      return route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: { ...graph, params_schema } })
+    })
+    await page.route(origin + start, async (route, request) => {
+      submissions.push(request.postData())
+      await held
+      await route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+    })
+    await page.setViewportSize({ width: 320, height: 812 })
+    await page.goto(origin + session)
+    await button('default').press('Enter')
+    await button('weekly_report Version 7').press('Enter')
+
+    assert.equal(await quoteButtons.count(), 0)
+
+    await field('optional_note').fill('plain')
+    await field('mode').fill('fast')
+    await field('meta').fill('plain')
+    await field('raw').fill('plain')
+    await field('Additional').fill('plain')
+
+    assert.equal(await quoteButtons.count(), 0)
+
+    await field('optional_note').fill('')
+    await field('mode').fill('')
+    await field('meta').fill('')
+    await field('raw').fill('')
+    await field('Additional').fill('')
+
+    const spaced = '\u00a0"draft"'
+    await field('note').fill(spaced)
+    await button('Quote as JSON string for note').press('Enter')
+
+    assert.equal(await field('note').inputValue(), JSON.stringify(spaced))
+    assert.equal(await quoteButtons.count(), 0)
+
+    await field('note').fill('  "valid"  ')
+
+    assert.equal(await quoteButtons.count(), 0)
+
+    const pasted = 'Line 1 "quoted"\nC:\\dir\\file\tend'
+    await field('note').fill(pasted)
+
+    assert.equal(await field('note').inputValue(), pasted)
+    assert.equal(await quoteButtons.count(), 1)
+    assert.equal(await quoteButtons.getAttribute('type'), 'button')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+
+    await button('Start run').press('Enter')
+
+    assert.equal(await page.locator('.parameter-error').innerText(), 'Enter a string in double quotes.')
+    assert.equal(await field('note').getAttribute('aria-invalid'), 'true')
+    assert.equal(submissions.length, 0)
+
+    await button('Quote as JSON string for note').press('Enter')
+
+    assert.equal(await field('note').inputValue(), JSON.stringify(pasted))
+    assert.equal(await quoteButtons.count(), 0)
+    assert.equal(await page.locator('.parameter-error').count(), 0)
+    assert.equal(await field('note').getAttribute('aria-invalid'), 'false')
+    await checkKeyboardFocus(field('note'))
+    assert.equal(submissions.length, 0)
+    assert.equal(detailReads, 1)
+
+    await field('note').fill('x')
+    await button('Quote as JSON string for note').press('Enter')
+    await button('Start run').press('Enter')
+
+    assert.equal(await field('note').inputValue(), '"x"')
+    assert.equal(await page.locator('.parameter-error').innerText(), 'Minimum length is 2.')
+    assert.equal(submissions.length, 0)
+
+    await field('note').fill(pasted)
+    await button('Quote as JSON string for note').press('Enter')
+    const starting = page.waitForRequest(origin + start)
+    await button('Start run').press('Enter')
+    await starting
+
+    assert.equal(await quoteButtons.count(), 0)
+    release.abort()
+    await page.getByText(/Skipped because/u).waitFor()
+
+    assert.equal(submissions.length, 1)
+    assert.deepEqual(JSON.parse(submissions[0] ?? '{}'), {
+      graph_version: graph.graph_version_id,
+      params: { note: pasted },
+    })
+    assert.equal(detailReads, 1)
+    diagnostics.check()
+  })
+}
+
 export async function graphLaunchChecks(output: string) {
   await candidateChecks()
   await evaluationChecks(output)
@@ -726,6 +837,7 @@ export async function graphLaunchChecks(output: string) {
   await catalogBack()
   await checkLocalValidation(output)
   await checkParameterSources()
+  await checkStringQuoting()
   await checkPhase('launch-refresh', refreshDuringStart)
   await changedDefault()
   await checkPhase('launch-rejection', () => rejectionChecks(output))
