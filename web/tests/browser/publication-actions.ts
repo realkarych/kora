@@ -11,7 +11,7 @@ export const teamDraft = {
 export const personalDraft = {
   ...teamDraft, approval_id: null, node_instance_id: 'node_' + '2'.repeat(26), step: 'report@2.publish',
   personal_direct: true, dedup_key: 'project:report/2', deduplicated: false, dry_run: false,
-  reason: 'draft_created', publication_status: 'published', notification_status: 'delivered',
+  reason: 'draft_created', publication_status: 'published', notification_status: 'none',
 } satisfies Action
 
 export const personalIssue = {
@@ -19,5 +19,6 @@ export const personalIssue = {
   node_instance_id: 'node_' + '3'.repeat(26), step: 'open_issue', dedup_key: null,
   bound_commit_sha: null, observed_head_sha: null, confirmed_draft: null, reason: null,
   number: 18, url: 'https://github.com/example/project/issues/18',
-  notification_status: 'failed', notification_detail: 'Delivery unavailable',
+  notification_status: 'failed',
+  notification_detail: 'GitHub did not confirm the comment. Publication remains confirmed.',
 } satisfies Action

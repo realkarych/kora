@@ -1,13 +1,13 @@
+import { inboxPublicationStatuses, notificationStatuses, type InboxPublicationStatus, type NotificationStatus } from '../publicationReceipts'
 import { cursor, exactMatch, hasExactKeys, instant, isRecord, validRunEventsScope } from './runEvents'
 import { RunEventsFailure } from './runEventsBody'
 import { consoleRequest } from './runList'
 
-const notifications = ['none', 'pending', 'requested', 'delivered', 'failed'] as const
 export type Filter = 'all' | 'unread' | 'read'
 export type PersonalItem = {
   item_id: string; run_id: string; node_instance_id: string; step: string; kind: string
   title: string; summary: string; destination: string | null; external_url: string | null; external_id: string | null
-  publication_status: string; notification_status: typeof notifications[number]; notification_detail: string | null
+  publication_status: InboxPublicationStatus; notification_status: NotificationStatus; notification_detail: string | null
   status: 'unread' | 'read'; created_at: string; acknowledged_at: string | null
 }
 export type Action = { kind: 'list'; status: Filter; position: string | null } | { kind: 'ack'; item: PersonalItem }
@@ -35,8 +35,9 @@ function validItem(ns: string, value: unknown): value is PersonalItem {
     && typeof value.run_id === 'string' && validRunEventsScope(ns, value.run_id)
     && populated(value.node_instance_id) && populated(value.step) && populated(value.kind)
     && populated(value.title) && typeof value.summary === 'string' && nullable(value.destination)
-    && nullable(value.external_url) && nullable(value.external_id) && populated(value.publication_status)
-    && notifications.some(status => status === value.notification_status) && nullable(value.notification_detail)
+    && nullable(value.external_url) && nullable(value.external_id)
+    && inboxPublicationStatuses.some(status => status === value.publication_status)
+    && notificationStatuses.some(status => status === value.notification_status) && nullable(value.notification_detail)
     && instant(value.created_at) && ((value.status === 'unread' && value.acknowledged_at === null)
       || (value.status === 'read' && instant(value.acknowledged_at)))
 }

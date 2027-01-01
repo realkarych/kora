@@ -28,6 +28,22 @@ ACTIONS_FINISHED = CATALOG.register(
 )
 
 
+_MENTION_FALLBACKS = {
+    "pending": "GitHub mention comment queued.",
+    "requested": "GitHub mention comment requested.",
+    "delivered": "GitHub confirmed the mention comment. Recipient delivery is unknown.",
+    "failed": "GitHub did not confirm the mention comment.",
+}
+
+
+def _format_mention_comment(item: PublicationAction) -> str | None:
+    status = item.notification_status
+    if status is None or status == "none":
+        return None
+    detail = item.notification_detail.strip() if item.notification_detail else ""
+    return f"  {detail or _MENTION_FALLBACKS[status]}"
+
+
 def format_actions(page: ExternalActionPage) -> str:
     lines: list[str] = []
     for item in page.items:
@@ -47,11 +63,9 @@ def format_actions(page: ExternalActionPage) -> str:
                 lines.append(f"  Publication {item.publication_status}")
             if item.reason:
                 lines.append(f"  Reason {item.reason}")
-            if item.notification_status and item.notification_status != "none":
-                lines.append(
-                    f"  Notification {item.notification_status} "
-                    f"{item.notification_detail or ''}".rstrip()
-                )
+            mention = _format_mention_comment(item)
+            if mention is not None:
+                lines.append(mention)
             if item.approval_id is not None:
                 lines.append(f"  Approval {item.approval_id}")
             if item.number is not None:

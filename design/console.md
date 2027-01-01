@@ -288,6 +288,8 @@ Choose **Show external actions** to read [recorded outcomes](interfaces.md#inspe
 
 For a Personal `dry_run` receipt, **Actions** identifies the simulation, its step, destination, recorded status, intent digest and node. The panel makes clear that no external request was sent. Use the page observation time. The receipt has no per-action timestamp, approval or external link. Reject a receipt for a different run, a false dry-run flag or a non-null external reference.
 
+For a Personal direct publication, **Actions** retains the underlying status and evidence while showing the recorded publication state (distinguishing newly created drafts or issues from reused, skipped, reconciled, failed or uncertain outcomes) and any GitHub mention-comment state separately from publication. **Personal inbox** displays `published`, `reused` and `reconciled` as confirmed publication states, omits the mention-comment badge when `notification_status` is `none`, and reports `delivered` as a confirmed GitHub mention comment whose recipient delivery is unknown.
+
 ### Cancelling a run
 
 Once the timeline observes a run cancellation, **More** → **Check cleanup** reads the outstanding attempt count from the same preview endpoint. It takes focus if it replaces the focused **Preview cancellation** button while that button is in view. If you have scrolled away to read events, the update leaves you there. **Check cleanup** remains available during this visit even after later attempt events push the cancellation off the latest page. Refresh the count without submitting another cancellation. If the run finishes while a cancellable preview is open, the confirmation control disappears. A conflicting preview never offers a new cancellation from the cleanup view.

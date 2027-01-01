@@ -17,7 +17,9 @@ function read(items: unknown[]) {
 }
 
 await test('run actions retain Team and Personal publications on the same page', async () => {
-  const items = [teamDraft, personalDraft, { ...personalIssue, notification_detail: '📬'.repeat(256) }]
+  const items = [teamDraft, personalDraft, {
+    ...personalIssue, notification_status: 'delivered', notification_detail: '📬'.repeat(256),
+  }]
 
   const result = await read(items)
 

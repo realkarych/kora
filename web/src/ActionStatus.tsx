@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { actionKey, readActions, type Action } from './api/actionStatus'
 import type { RunScope } from './api/artifacts'
 import { HistoryTime } from './EventInspector'
+import Icon from './Icon'
+import { mentionOutcome, publicationBadge } from './publicationReceipts'
 import { RunPanel } from './RunArtifacts'
 
 const labels = {
@@ -23,24 +25,44 @@ function Draft({ item }: { item: Action }) {
       <dt>Node</dt><dd><code>{item.node_instance_id}</code></dd>
     </dl>
   </li>
-  if (item.action_kind !== 'draft_change_request') return <li>
-    <h3><code>{item.step}</code> · {item.destination}</h3>
-    <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
-    {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
-      Open {item.action_kind === 'github_issue' ? 'GitHub issue'
-        : item.personal_direct && item.action_kind === 'github' ? 'draft PR' : item.action_kind} #{item.number}</a>}
-    <dl>
-      <dt>Recorded</dt><dd><HistoryTime timestamp={item.observed_at} /></dd>
-      <dt>Approval</dt><dd>{item.personal_direct ? 'Personal direct' : item.approval_id ?? 'Informational message'}</dd>
-      {item.reason && <><dt>Reason</dt><dd><code>{item.reason}</code></dd></>}
-      <dt>Artifact</dt><dd><code>{item.artifact_digest}</code></dd>
-      {item.bound_commit_sha && <><dt>{item.personal_direct ? 'Bound commit' : 'Approved commit'}</dt>
-        <dd><code>{item.bound_commit_sha}</code></dd></>}
-      {item.observed_head_sha && item.observed_head_sha !== item.bound_commit_sha
-        && <><dt>Observed head</dt><dd><code>{item.observed_head_sha}</code></dd></>}
-      {item.number && !item.url && <><dt>External number</dt><dd>{item.number}</dd></>}
-    </dl>
-  </li>
+  if (item.action_kind !== 'draft_change_request') {
+    const publication = item.personal_direct && item.publication_status
+      ? publicationBadge(item.publication_status, item.action_kind) : null
+    const mention = item.personal_direct
+      ? mentionOutcome(item.notification_status, item.notification_detail) : null
+    const extraDetail = item.personal_direct && !mention && item.notification_detail?.trim()
+      ? item.notification_detail : null
+    return <li>
+      <h3><code>{item.step}</code> · {item.destination}</h3>
+      <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
+      {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
+        Open {item.action_kind === 'github_issue' ? 'GitHub issue'
+          : item.personal_direct && item.action_kind === 'github' ? 'draft PR' : item.action_kind} #{item.number}</a>}
+      <dl>
+        <dt>Recorded</dt><dd><HistoryTime timestamp={item.observed_at} /></dd>
+        <dt>Approval</dt><dd>{item.personal_direct ? 'Personal direct' : item.approval_id ?? 'Informational message'}</dd>
+        {publication && <><dt>Publication</dt><dd>
+          <span className="run-state" data-shape={publication.shape}>
+            <Icon name={publication.icon} />{publication.label}
+          </span>
+        </dd></>}
+        {mention && <><dt>Mentions</dt><dd>
+          <span className="run-state" data-shape={mention.shape}>
+            <Icon name={mention.icon} />{mention.label}
+          </span>
+          {mention.detail && <span className="draft-detail"><bdi>{mention.detail}</bdi></span>}
+        </dd></>}
+        {extraDetail && <><dt>Mentions</dt><dd><span className="draft-detail"><bdi>{extraDetail}</bdi></span></dd></>}
+        {item.reason && <><dt>Reason</dt><dd><code>{item.reason}</code></dd></>}
+        <dt>Artifact</dt><dd><code>{item.artifact_digest}</code></dd>
+        {item.bound_commit_sha && <><dt>{item.personal_direct ? 'Bound commit' : 'Approved commit'}</dt>
+          <dd><code>{item.bound_commit_sha}</code></dd></>}
+        {item.observed_head_sha && item.observed_head_sha !== item.bound_commit_sha
+          && <><dt>Observed head</dt><dd><code>{item.observed_head_sha}</code></dd></>}
+        {item.number && !item.url && <><dt>External number</dt><dd>{item.number}</dd></>}
+      </dl>
+    </li>
+  }
   return <li>
     <h3><code>{item.step}</code></h3>
     <strong className="draft-state" data-outcome={item.status}>

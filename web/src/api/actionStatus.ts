@@ -1,3 +1,4 @@
+import { actionPublicationStatuses, notificationStatuses } from '../publicationReceipts'
 import {
   count, identity, pageFields, query, requestInspection, type Page, type Position, type RunScope, type Task,
 } from './artifacts'
@@ -33,7 +34,7 @@ type Publication = Omit<DraftAction, 'approval_id' | 'bound_commit_sha' | 'actio
   dry_run?: false
   personal_direct?: boolean
   reason?: typeof publicationReasons[number] | null
-  publication_status?: typeof publicationStatuses[number] | null
+  publication_status?: typeof actionPublicationStatuses[number] | null
   notification_status?: typeof notificationStatuses[number] | null
   notification_detail?: string | null
 }
@@ -67,9 +68,6 @@ const reasons = [
 ] as const
 const publicationReasons = [...reasons, 'label_not_found', 'unsupported_live_provider', 'target_not_configured',
   'invalid_publication', 'empty_patch', 'verification_failed', 'already_exists', 'publication_uncertain', 'target_refused'] as const
-const publicationStatuses = ['reserved', 'branch_published', 'published', 'reconciled', 'reused', 'skipped',
-  'failed', 'uncertain'] as const
-const notificationStatuses = ['none', 'pending', 'requested', 'delivered', 'failed'] as const
 const publicationFields = [...fields.filter(key => key !== 'reason' && key !== 'error_class'),
   'destination', 'artifact_digest', 'intent_digest']
 const optionalFields = ['dedup_key', 'deduplicated', 'dry_run', 'personal_direct', 'reason', 'publication_status',
@@ -144,7 +142,7 @@ function publicationDetails(row: Record<string, unknown>) {
       || (row.deduplicated === true && key != null && (row.status === 'created' || row.status === 'reconciled')))
     && (reason == null || publicationReasons.some(value => value === reason))
     && (reason !== 'label_not_found' || (row.action_kind === 'github_issue' && row.status === 'refused'))
-    && (row.publication_status == null || publicationStatuses.some(value => value === row.publication_status))
+    && (row.publication_status == null || actionPublicationStatuses.some(value => value === row.publication_status))
     && (row.notification_status == null || notificationStatuses.some(value => value === row.notification_status))
     && (detail == null || (typeof detail === 'string' && Array.from(detail).length <= 256))
 }

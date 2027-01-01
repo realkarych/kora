@@ -9,14 +9,27 @@ const account = { owner: 'reader', approve: false, platform: false, observed_at:
   next_cursor: null, items: [{ name: 'default', transcripts: false }] }
 const item = {
   item_id: '1'.repeat(26), run_id: saved.run_id, node_instance_id: 'node_' + '2'.repeat(26), step: 'publish',
-  kind: 'issue', title: 'Review the weekly report', summary: 'The report covers four changes to the checkout flow.',
-  destination: 'github', external_url: 'https://github.com/example/project/issues/42', external_id: '42',
-  publication_status: 'confirmed', notification_status: 'requested', notification_detail: null,
+  kind: 'github_issue', title: 'Review the weekly report', summary: 'The report covers four changes to the checkout flow.',
+  destination: 'github_issue:project', external_url: 'https://github.com/example/project/issues/42', external_id: '42',
+  publication_status: 'published', notification_status: 'requested', notification_detail: null,
   status: 'unread', created_at: created, acknowledged_at: null,
 }
 const read = { ...item, status: 'read', acknowledged_at: created, notification_status: 'delivered' }
 const failed = { ...read, item_id: '3'.repeat(26), title: 'Build summary', summary: '<img src=x> is plain text.',
-  external_url: 'javascript:alert(1)', notification_status: 'failed', notification_detail: 'GitHub declined the notification.' }
+  external_url: 'javascript:alert(1)', notification_status: 'failed',
+  notification_detail: 'GitHub did not confirm the comment. Publication remains confirmed.' }
+const reusedDraft = {
+  ...read, item_id: '4'.repeat(26), kind: 'github', title: 'GitHub draft #17',
+  summary: 'Head commit ' + 'a'.repeat(40), destination: 'github:project',
+  external_url: 'https://github.com/example/project/pull/17', external_id: '17',
+  publication_status: 'reused', notification_status: 'none', notification_detail: null,
+}
+const reconciledIssue = {
+  ...read, item_id: '5'.repeat(26), title: 'Reconciled issue', summary: 'Recovered after lost response.',
+  external_url: 'https://github.com/example/project/issues/43', external_id: '43',
+  publication_status: 'reconciled', notification_status: 'pending',
+  notification_detail: 'GitHub mention comment queued.',
+}
 const endpoint = origin + root + 'personal-inbox'
 const acknowledgement = endpoint + '/' + item.item_id + '/ack'
 
@@ -44,7 +57,7 @@ export async function personalInboxChecks(output: string) {
       } else if (params.get('status') === 'read') {
         await route.fulfill({ json: { items: [read, failed], next_cursor: null } })
       } else if (params.get('cursor') === 'next') {
-        await route.fulfill({ json: { items: [failed], next_cursor: null } })
+        await route.fulfill({ json: { items: [failed, reusedDraft, reconciledIssue], next_cursor: null } })
       } else {
         await route.fulfill({ json: { items: [acknowledged ? read : item], next_cursor: 'next' } })
       }
@@ -68,18 +81,34 @@ export async function personalInboxChecks(output: string) {
 
     assert.deepEqual(requests, ['status=all&limit=50', 'status=all&limit=50&cursor=next'])
     assert(await page.getByText(item.summary).isVisible())
-    assert(await page.getByText('GitHub notification requested').isVisible())
-    assert(await page.getByText('GitHub notification failed').isVisible())
-    assert.equal(await page.getByText('Publication confirmed').count(), 2)
+    assert(await page.getByText('Comment requested', { exact: true }).isVisible())
+    assert(await page.getByText('Comment unconfirmed', { exact: true }).isVisible())
+    assert(await page.getByText('Comment pending', { exact: true }).isVisible())
+    assert.equal(await page.getByText('Published', { exact: true }).count(), 2)
+    assert.equal(await page.getByText('Reused existing', { exact: true }).count(), 1)
+    assert.equal(await page.getByText('Reconciled', { exact: true }).count(), 1)
+    assert.equal(await page.locator('.personal-outcomes .run-state[data-shape="unknown"]').count(), 0)
+    assert.equal(await page.locator('.personal-outcomes .run-state[data-shape="success"]').count(), 4)
+    const draftRow = page.locator('.personal-inbox li', { has: page.getByRole('heading', { name: reusedDraft.title }) })
+    assert.equal(await draftRow.locator('.personal-outcomes .run-state').count(), 1)
+    assert.equal(await draftRow.locator('.personal-detail').count(), 0)
+    assert.equal(await page.getByText(/GitHub notification/iu).count(), 0)
+    assert.equal(await page.getByText(/No GitHub notification/iu).count(), 0)
     assert.equal(await page.locator('.personal-inbox img').count(), 0)
-    assert.equal(await page.locator('.personal-inbox a').count(), 1)
-    const link = page.getByRole('link', { name: /github.com/u })
+    assert.equal(await page.locator('.personal-inbox a').count(), 3)
+    const link = page.getByRole('link', { name: /github.com/u }).first()
     assert.equal(await link.getAttribute('href'), item.external_url)
     assert.equal(await link.getAttribute('target'), '_blank')
     assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
     await checkKeyboardFocus(page.getByRole('heading', { name: failed.title }))
     await appearance(page, output, 'personal-inbox')
     await checkNativeSelect(status, 44)
+    const previousViewport = page.viewportSize()
+    await page.setViewportSize({ width: 375, height: 812 })
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)
+    assert.equal(overflow, false)
+    assert(await page.getByText('Comment unconfirmed', { exact: true }).isVisible())
+    if (previousViewport) await page.setViewportSize(previousViewport)
 
     const posted = page.waitForRequest(acknowledgement)
 
@@ -94,13 +123,15 @@ export async function personalInboxChecks(output: string) {
     assert(await status.isDisabled())
 
     release.abort()
-    await page.getByText('GitHub notification delivered').waitFor()
+    await page.getByText('Comment confirmed', { exact: true }).waitFor()
 
     assert.equal(requests.length, 2)
+    assert(await page.getByText(/Recipient delivery is unknown/u).isVisible())
+    assert.equal(await page.getByText(/notification delivered/iu).count(), 0)
     assert(await status.isEnabled())
     assert(await button('Runs').isEnabled())
     assert.equal(await button('Mark read').count(), 0)
-    assert.equal(await page.getByText('Read', { exact: true }).filter({ visible: true }).count(), 2)
+    assert.equal(await page.getByText('Read', { exact: true }).filter({ visible: true }).count(), 4)
 
     await status.selectOption('unread')
     await page.getByText('No unread items.').waitFor()
@@ -207,7 +238,7 @@ export async function personalInboxChecks(output: string) {
       window.dispatchEvent(new Event('focus'))
       return !element.isConnected
     })
-    await page.getByText('GitHub notification delivered').waitFor()
+    await page.getByText('Comment confirmed', { exact: true }).waitFor()
 
     assert(hidden)
     assert.equal(checks, 3)
@@ -234,7 +265,7 @@ export async function personalInboxChecks(output: string) {
 
     assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
     assert.equal(await status.inputValue(), 'read')
-    assert(await page.getByText('GitHub notification delivered').isVisible())
+    assert(await page.getByText('Comment confirmed', { exact: true }).isVisible())
     assert(await page.getByRole('button', { name: 'Refresh Inbox' }).isEnabled())
     assert.deepEqual(diagnostics.events, [{ kind: 'requestfailed', detail: 'net::ERR_ABORTED' }])
   }, true)
