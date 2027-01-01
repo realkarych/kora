@@ -1,10 +1,13 @@
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 from kora.graph import (
     PARAMS,
     Copy,
     Input,
     Project,
+    Review,
     Rotation,
     RotationTarget,
     Runtime,
@@ -19,14 +22,14 @@ from kora.harness import Codex
 from kora.policy import Retry
 
 
-class Finding(BaseModel):
-    evidence: str
-    proven: bool
+class Scope(BaseModel):
+    path: str = Field("", max_length=1024)
+    focus: str = Field("", max_length=1024)
 
 
-class Decision(BaseModel):
-    evidence: str
-    approved: bool
+class Verdict(BaseModel):
+    evidence: str = Field(max_length=2048)
+    verdict: Literal["confirm", "decline"]
 
 
 class Note(BaseModel):
@@ -43,6 +46,15 @@ class Receipt(BaseModel):
 @graph(
     namespace="default",
     runtime=Runtime.LOCAL,
+    params=Scope,
+    review=Review(
+        task="component_hardening",
+        step="refute",
+        field="verdict",
+        outcomes=["confirm", "decline"],
+        refusals=["decline"],
+        baseline="decline",
+    ),
     rotation=Rotation(
         targets=[
             RotationTarget(id="api", params={"path": "src/kora/api"}),
@@ -58,13 +70,15 @@ def component_hardening() -> None:
         repo="project",
         rev="master",
         inputs=[Input("scope", PARAMS)],
-        prompt=(
-            "Audit only scope._rotation.params.path. Compare its actual behavior "
-            "with README.md and the design index. Propose one testable reliability "
-            "fix within this component. Give file-level proof. If uncertain set "
-            "proven to false. Do not edit or publish."
-        ),
-        output_schema=Finding,
+        prompt="""Audit the selected component. Compare the tree with README.md and
+the design index. Find one testable reliability problem, needless complexity,
+duplication or dependency on a demo. Stay within scope._rotation.params.path.
+Use scope.path and scope.focus only to narrow that component. Read source and
+tests. Name the files, the problem and one example that demonstrates it. For a
+redundant test or assertion, name the defect it detects and the retained check
+that catches it. Set verdict to confirm only for a single proven, safe change.
+Otherwise decline and explain why. Do not edit or publish.""",
+        output_schema=Verdict,
         retry=Retry(max_attempts=2),
     )
     refute = node.agent(
@@ -72,27 +86,52 @@ def component_hardening() -> None:
         harness=Codex(),
         repo="project",
         rev="master",
-        inputs=[Input("candidate", audit.summary)],
-        prompt=(
-            "Independently try to refute the finding using the source, tests and "
-            "design. Look for legitimate callers, supported edge cases and "
-            "compatibility obligations. Approve only a proven, safe, minimal "
-            "change. Do not edit or publish."
-        ),
-        output_schema=Decision,
+        inputs=[Input("scope", PARAMS), Input("candidate", audit.summary)],
+        prompt="""Independently try to refute the proposed change on the unchanged
+tree. No patch or new test is expected yet. Stay within
+scope._rotation.params.path. Use scope.path and scope.focus only to narrow
+that component. Check the actual source, tests, fixtures, design, public
+contracts and dynamic callers. Look for a different input, error or retry that
+would change behavior. Record any counterexample in evidence. Before allowing
+any test removal, verify that a retained check catches the same defect.
+Confirm only a real problem with a safe minimal change. Otherwise decline. Do
+not edit or publish.""",
+        output_schema=Verdict,
+    )
+    no_finding = node.transform(
+        "no_finding",
+        inputs=[Input("audit", audit.summary)],
+        op=Project([Copy("reason", "audit.evidence")]),
+        output_schema=Note,
+    )
+    branch(
+        "proposed",
+        inputs=[Input("audit", audit.summary)],
+        when='inputs.audit.verdict == "confirm"',
+        then=refute,
+        otherwise=no_finding,
     )
     edit = node.agent(
         "edit",
         harness=Codex(),
         repo="project",
         rev="master",
-        inputs=[Input("finding", audit.summary), Input("proof", refute.summary)],
-        prompt=(
-            "Implement the one proven hardening fix with a regression test. "
-            "Preserve public contracts. Leave the tree unchanged if unsure. Set "
-            "approved only for an actual patch. Do not commit or publish."
-        ),
-        output_schema=Decision,
+        inputs=[
+            Input("scope", PARAMS),
+            Input("finding", audit.summary),
+            Input("proof", refute.summary),
+        ],
+        prompt="""Implement just the proven change. Stay within
+scope._rotation.params.path. Use scope.path and scope.focus only to narrow
+that component. Keep production edits inside scope._rotation.params.path.
+Allow only directly related tests in the usual test folder. Read finding and
+proof. Preserve public contracts, supported behavior, documented return and
+output types, and coverage. Keep or add a durable repository test for each
+distinct defect, counterexample and affected behavior. Remove a test or
+assertion only if proof identifies the retained coverage. Keep every other
+valid assertion intact. Confirm only an actual patch. When uncertain, decline
+and leave the tree unchanged. Do not commit or publish.""",
+        output_schema=Verdict,
         outputs=[StructuredOutput("summary"), VcsRef("change")],
     )
     unchanged = node.transform(
@@ -103,8 +142,8 @@ def component_hardening() -> None:
     )
     branch(
         "proven",
-        inputs=[Input("finding", audit.summary), Input("proof", refute.summary)],
-        when="inputs.finding.proven && inputs.proof.approved",
+        inputs=[Input("proof", refute.summary)],
+        when='inputs.proof.verdict == "confirm"',
         then=edit,
         otherwise=unchanged,
     )
@@ -120,7 +159,7 @@ def component_hardening() -> None:
     branch(
         "edited",
         inputs=[Input("edit", edit.summary)],
-        when="inputs.edit.approved",
+        when='inputs.edit.verdict == "confirm"',
         then=check,
         otherwise=no_change,
     )
@@ -129,16 +168,23 @@ def component_hardening() -> None:
         harness=Codex(),
         workspace=edit.change,
         inputs=[
+            Input("scope", PARAMS),
             Input("tests_passed", select(check.report, "passed")),
             Input("edit", edit.summary),
             Input("finding", audit.summary),
+            Input("proof", refute.summary),
         ],
-        prompt=(
-            "Review the changed tree against the finding. Reject an empty patch, "
-            "failed verification, lost coverage, regressions or unrelated changes. "
-            "Do not edit or publish."
-        ),
-        output_schema=Decision,
+        prompt="""Review the changed tree against finding, proof, edit and
+tests_passed. Stay within scope._rotation.params.path. Use scope.path and
+scope.focus only to narrow that component. Keep production edits inside
+scope._rotation.params.path. Allow only directly related tests in the usual
+test folder. Decline an empty patch, failed checks, missing proof, unrelated
+edits, lost coverage or unnecessary rewrites of valid assertions. Check that
+repository tests cover each defect and distinct counterexample, supported
+behavior and documented return and output types. Verify that public and
+dynamic uses and fixtures are intact. Confirm only a safe, minimal patch with
+passing tests. Do not edit or publish.""",
+        output_schema=Verdict,
     )
     publish = node.publish(
         "publish",
@@ -163,11 +209,10 @@ def component_hardening() -> None:
     branch(
         "approved",
         inputs=[
-            Input("edit", edit.summary),
             Input("review", review.summary),
             Input("tests_passed", select(check.report, "passed")),
         ],
-        when="inputs.edit.approved && inputs.review.approved && inputs.tests_passed",
+        when='inputs.review.verdict == "confirm" && inputs.tests_passed',
         then=publish,
         otherwise=withheld,
     )
