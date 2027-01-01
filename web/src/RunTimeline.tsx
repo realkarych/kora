@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventDetails, EventKind, HistoryTime } from './EventInspector'
 import { attemptOutcome, eventReason, failureReason, settlement, terminal, waitTimedOut } from './runStates'
+import { stepKind } from './stepEvidence'
 import Icon from './Icon'
 import { shortId } from './identifiers'
 import RunTools from './RunTools'
@@ -583,7 +584,10 @@ export default function RunTimeline({
     if (event.kind !== 'node.failed') return null
     const items = page?.items ?? []
     const reason = failureReason(event, items)
+    const stepReason = eventReason(event)
+    const kind = stepKind(topology.definition, event.node_path)
     const attemptFailure = event.attempt_id ? attemptOutcome(items, event.attempt_id) : null
+    const nonzero = attemptFailure?.state === 'failed' && attemptFailure.reason === 'nonzero_exit'
     let guidance: ReactNode = 'Check the events for this step.'
     if (reason === 'artifact_invalid') {
       guidance = <>The step output failed validation. Check {canReadInputs && 'the run inputs and '}the step’s output schema.</>
@@ -592,6 +596,13 @@ export default function RunTimeline({
         + 'with the combined IDs from the other inputs.'
     } else if (attemptFailure?.state === 'failed' && attemptFailure.reason === 'harness_error') {
       guidance = 'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.'
+    } else if (
+      nonzero && (stepReason == null || stepReason === 'command_failed' || stepReason === 'nonzero_exit')
+    ) {
+      guidance = kind === 'command'
+        ? 'The command exited with a nonzero status. Command output is not recorded in attempt trace. '
+          + 'Review the command profile and code before reproducing manually in isolation using the recorded revision if present.'
+        : 'The step process exited with a nonzero status. Check the step events and any saved records for this step.'
     } else if (waitTimedOut(event, items)) {
       guidance = 'The wait for an event timed out. A late signal cannot resume this step.'
     }

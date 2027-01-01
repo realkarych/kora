@@ -57,6 +57,12 @@ async def test_operating_trace_schema_pages_and_refusals() -> None:
     assert CREDENTIAL.encode() not in stderr
     tools = cast("list[JsonObject]", cast("JsonObject", listed["result"])["tools"])
     (trace,) = (tool for tool in tools if tool["name"] == TOOL)
+    description = str(trace["description"])
+    assert "nonzero_exit" in description
+    assert "node_kind" in description
+    assert "command steps do not record output in attempt trace" in description
+    assert "review the command profile and code" in description
+    assert "manual reproduction in isolation" in description
     schema = cast("JsonObject", trace["inputSchema"])
     assert schema["required"] == ["namespace", "run_id", "attempt_id"]
     assert schema["additionalProperties"] is False

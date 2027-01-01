@@ -5,7 +5,9 @@ import shlex
 import pytest
 
 from kora.__main__ import main
+from kora.cli.output import failure_message
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.node import ErrorClass, ExecutionFailureReason
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.client.test_trace_sdk import (
@@ -310,3 +312,156 @@ async def test_trace_explains_a_failed_branch_without_an_attempt(
     assert "choose failed without an attempt" in text
     assert "cel_bound_exceeded" in text
     assert ("Attempt status: succeeded" in text) is has_attempt
+
+
+def test_failure_message_distinguishes_nonzero_exit_from_generic_command_failed() -> (
+    None
+):
+    nonzero = failure_message(ExecutionFailureReason.NONZERO_EXIT)
+    generic = failure_message(ErrorClass.COMMAND_FAILED)
+
+    assert "failure_reason: nonzero_exit" in nonzero
+    assert "The step process exited with a nonzero status." in nonzero
+    assert "Command steps do not record output in attempt trace." in nonzero
+    assert "The command exited" not in nonzero
+    assert "command profile" not in nonzero
+    assert "kora events" not in nonzero
+    assert "kora artifacts" not in nonzero
+    assert generic == "  failure_reason: command_failed"
+
+
+@pytest.mark.asyncio
+async def test_trace_outline_explains_command_nonzero_exit_only_when_confirmed() -> (
+    None
+):
+    command_outline: JsonObject = {
+        **OUTLINE,
+        "node_path": "verify",
+        "node_kind": "command",
+        "status": "failed",
+        "error_class": "command_failed",
+        "request_state": "unavailable",
+        "harness": None,
+        "model": None,
+        "sections": {
+            name: {
+                "availability": "unavailable",
+                "source_bytes": None,
+                "retained_bytes": None,
+                "digest": None,
+            }
+            for name in ("prompt", "validation", "raw_output", "turns")
+        },
+        "validation_diagnosis": None,
+        "next_recommended_view": None,
+    }
+    agent_outline: JsonObject = {
+        **OUTLINE,
+        "node_path": "review",
+        "node_kind": "agent",
+        "status": "failed",
+        "error_class": "harness_error",
+        "request_state": "unknown",
+        "validation_diagnosis": None,
+        "next_recommended_view": None,
+    }
+    confirmed = events(
+        ("run.failed", None),
+        ("node.failed", ATTEMPT),
+        ("attempt.failed", ATTEMPT),
+    )
+    confirmed_rows = confirmed["items"]
+    assert isinstance(confirmed_rows, list)
+    assert isinstance(confirmed_rows[1], dict)
+    assert isinstance(confirmed_rows[2], dict)
+    confirmed_rows[1].update(node_path="verify", reason="command_failed")
+    confirmed_rows[2].update(node_path="verify", reason="nonzero_exit")
+
+    agent_nonzero = events(
+        ("run.failed", None),
+        ("node.failed", ATTEMPT),
+        ("attempt.failed", ATTEMPT),
+    )
+    agent_rows = agent_nonzero["items"]
+    assert isinstance(agent_rows, list)
+    assert isinstance(agent_rows[1], dict)
+    assert isinstance(agent_rows[2], dict)
+    agent_rows[1].update(node_path="review", reason="harness_error")
+    agent_rows[2].update(node_path="review", reason="nonzero_exit")
+
+    mismatch = events(
+        ("run.failed", None),
+        ("node.failed", ATTEMPT),
+        ("attempt.failed", ATTEMPT),
+    )
+    mismatch_rows = mismatch["items"]
+    assert isinstance(mismatch_rows, list)
+    assert isinstance(mismatch_rows[1], dict)
+    assert isinstance(mismatch_rows[2], dict)
+    mismatch_rows[1].update(node_path="verify", reason="worker_shutdown")
+    mismatch_rows[2].update(node_path="verify", reason="nonzero_exit")
+
+    older = "att_" + "5" * 26
+    stale = events(
+        ("run.failed", None),
+        ("node.failed", ATTEMPT),
+        ("attempt.failed", ATTEMPT),
+        ("attempt.failed", older),
+    )
+    stale_rows = stale["items"]
+    assert isinstance(stale_rows, list)
+    assert isinstance(stale_rows[1], dict)
+    assert isinstance(stale_rows[2], dict)
+    assert isinstance(stale_rows[3], dict)
+    stale_rows[1].update(node_path="verify", reason="command_failed")
+    stale_rows[2].update(node_path="verify", reason="command_failed")
+    stale_rows[3].update(node_path="verify", reason="nonzero_exit")
+
+    async with trace_peer(
+        confirmed,
+        command_outline,
+        agent_nonzero,
+        agent_outline,
+        mismatch,
+        command_outline,
+        stale,
+        command_outline,
+        command_outline,
+    ) as (url, _):
+        env = environment(url)
+        with_reason = await kora(COMMAND, env)
+        with_agent = await kora(COMMAND, env)
+        with_mismatch = await kora(COMMAND, env)
+        with_stale = await kora(COMMAND, env)
+        direct = await kora([*COMMAND, "--attempt", ATTEMPT], env)
+
+    confirmed_text = with_reason.stdout.decode()
+    agent_text = with_agent.stdout.decode()
+    mismatch_text = with_mismatch.stdout.decode()
+    stale_text = with_stale.stdout.decode()
+    direct_text = direct.stdout.decode()
+    assert (
+        with_reason.code
+        == with_agent.code
+        == with_mismatch.code
+        == with_stale.code
+        == direct.code
+        == 0
+    )
+    assert "verify (command)" in confirmed_text
+    assert "error_class: command_failed" in confirmed_text
+    assert "Command exited with nonzero_exit; output is not recorded" in confirmed_text
+    assert "Check the command profile, review the code" in confirmed_text
+    assert (
+        "reproduce manually in isolation using the recorded revision" in confirmed_text
+    )
+    assert "review (agent)" in agent_text
+    assert "error_class: harness_error" in agent_text
+    assert "command profile" not in agent_text
+    assert "Command output is not recorded" not in agent_text
+    for neutral in (mismatch_text, stale_text, direct_text):
+        assert "verify (command)" in neutral
+        assert "error_class: command_failed" in neutral
+        assert "Command output is not recorded in attempt trace." in neutral
+        assert "nonzero_exit" not in neutral
+        assert "command profile" not in neutral
