@@ -67,7 +67,7 @@ On `master` after v0.1.3, [AI judge](./improve.md#set-up-an-ai-judge) starts off
 
 On `master` after v0.1.3, the Personal judge gets one call of up to 30 seconds. Kora accepts a verdict only if the client reports at most 32,768 tokens in total, including at most 512 output tokens. Each selected step source must fit in 2,048 UTF-8 bytes including its JSON wrapper. Kora checks the quotes and never retries the call automatically.
 
-The server allows up to 35 seconds for a review that calls this judge. The local Console waits up to 40 seconds for a selected Personal judge. CLI and MCP wait up to 40 seconds for `assess` on `127.0.0.1` (HTTP or HTTPS) unless you set `judge=false`; local Personal TLS and loopback Team share that address, while the server still applies each mode's own deadline. Remote HTTPS origins keep the 15-second default. A shorter caller deadline still applies. If your client stops waiting, check the saved review before retrying with the same key.
+The server allows up to 35 seconds for a review that calls this judge. The local Console waits up to 40 seconds when you select a Personal judge. For `assess` on `127.0.0.1` over HTTP or HTTPS, the CLI and MCP default to 40 seconds unless you set `judge=false`. Local Personal and Team services can share this address. The server enforces the judge limits for each service independently. Remote HTTPS requests still default to 15 seconds. In the Python client, an explicit request timeout overrides either default. If your client stops waiting, check the saved review before retrying with the same key.
 
 ## Run kora api in the foreground
 
