@@ -13,13 +13,13 @@ from kora.protocols.common import ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.sqlite.driver import Connection
 from kora.standalone.agent_artifacts import AgentArtifacts
-from tests.api.support import api_capture
+from tests.api.support import api_capture, storage_dir
 from tests.api.test_agent_artifacts import claim, ctx
 from tests.plugins.storage.activity import StorageBarrierActivity
 from tests.plugins.storage.configuration import local_configuration
 from tests.plugins.storage.inspection import InspectedStorage
 
-__all__ = ["api_capture", "claim", "ctx"]
+__all__ = ["api_capture", "claim", "ctx", "storage_dir"]
 
 PAYLOAD = b'{"prompt":"work"}'
 
@@ -75,9 +75,9 @@ class LoseSealReply:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("settled", [False, True], ids=["registered", "settled"])
 async def test_lost_seal_reply_and_receipt_before_retirement_block_release(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, settled: bool
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, settled: bool
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     provider = InspectedStorage(local_configuration(root))
     activity = LoseSealReply(provider, settled)
     context = replace(ctx, activity=activity)
@@ -100,9 +100,9 @@ async def test_lost_seal_reply_and_receipt_before_retirement_block_release(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cancel", [False, True], ids=["busy", "cancelled"])
 async def test_unregistered_write_preserves_failure_and_releases_stage(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, cancel: bool
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, cancel: bool
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     provider = InspectedStorage(local_configuration(root))
     activity = InterruptPublication(
         provider, "storage.write_part.admitted", cancel=cancel
@@ -129,9 +129,9 @@ async def test_unregistered_write_preserves_failure_and_releases_stage(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("semantic", ["begin", "part-0", "seal", "retire"])
 async def test_unregistered_promotion_still_requires_every_acknowledged_receipt(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, semantic: str
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, semantic: str
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     provider = InspectedStorage(local_configuration(root))
     activity = InterruptPublication(
         provider, "storage.promote.admitted", delete=semantic
@@ -154,9 +154,9 @@ async def test_unregistered_promotion_still_requires_every_acknowledged_receipt(
 
 @pytest.mark.asyncio
 async def test_busy_destination_releases_every_stage_and_allows_retry(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     original = await store.save_request(ctx, claim, PAYLOAD)
     provider = InspectedStorage(local_configuration(root))
@@ -185,9 +185,9 @@ async def test_busy_destination_releases_every_stage_and_allows_retry(
 
 @pytest.mark.asyncio
 async def test_deduplicated_promotion_needs_no_new_inode(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     store = AgentArtifacts(root)
     original = await store.save_request(ctx, claim, PAYLOAD)
     provider = InspectedStorage(local_configuration(root))
@@ -225,13 +225,13 @@ async def test_deduplicated_promotion_needs_no_new_inode(
     [("storage.promote.registered", 0), ("storage.promote.effect_persisted", 1)],
 )
 async def test_lost_reply_still_requires_the_registered_receipt(
-    tmp_path: Path,
+    storage_dir: Path,
     claim: WorkerClaim,
     ctx: ProtocolContext,
     boundary: str,
     contents: int,
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     provider = InspectedStorage(local_configuration(root))
     activity = InterruptPublication(provider, boundary, cancel=True, delete="promote")
     context = replace(ctx, activity=activity)
@@ -336,13 +336,13 @@ async def test_lost_reply_still_requires_the_registered_receipt(
     ],
 )
 async def test_changed_receipt_blocks_publication_and_compaction(
-    tmp_path: Path,
+    storage_dir: Path,
     claim: WorkerClaim,
     ctx: ProtocolContext,
     change: str,
     remaining: int,
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     provider = InspectedStorage(local_configuration(root))
     barrier = StorageBarrierActivity("storage.retire_stage.admitted", on_exit=True)
     context = replace(ctx, activity=barrier)
@@ -403,9 +403,9 @@ async def test_changed_receipt_blocks_publication_and_compaction(
     ],
 )
 async def test_release_rechecks_the_observed_result_before_advancing_epoch(
-    tmp_path: Path, claim: WorkerClaim, ctx: ProtocolContext, change: str, error: str
+    storage_dir: Path, claim: WorkerClaim, ctx: ProtocolContext, change: str, error: str
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     provider = InspectedStorage(local_configuration(root))
     barrier = StorageBarrierActivity(
         "storage.observe_publication.admitted", on_exit=True
@@ -454,14 +454,14 @@ async def test_release_rechecks_the_observed_result_before_advancing_epoch(
     ],
 )
 async def test_interruption_at_each_publication_commit(
-    tmp_path: Path,
+    storage_dir: Path,
     claim: WorkerClaim,
     ctx: ProtocolContext,
     transition: str,
     committed: int,
     edge: str,
 ) -> None:
-    root = tmp_path / "store"
+    root = storage_dir / "store"
     config = local_configuration(root)
     initial = InspectedStorage(config)
     await initial.aclose()
