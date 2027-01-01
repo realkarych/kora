@@ -159,6 +159,8 @@ export async function checkRunOverview(output: string) {
     assert.equal(await page.locator('.history-list li').count(), 2)
     assert.match(await page.locator('#map-' + step).innerText(), /Succeeded/u)
     assert.match(await page.locator('#map-' + skipped).innerText(), /Skipped/u)
+    assert.equal(await page.locator('.step-overview button[aria-haspopup="dialog"]').count(), 2)
+    assert.equal(await button('Inspect recorded event').count(), 0)
     await page.screenshot({ path: join(output, 'overview-light.png') })
 
     for (const [attempt, event, number] of [[prior, failure, 1], [saved.attempt_id, middle.items[1], 2]] as const) {
@@ -180,6 +182,7 @@ export async function checkRunOverview(output: string) {
     assert.deepEqual(reads, [null, 'middle', 'first', 'first', 'middle'])
 
     await page.locator('#map-' + skipped).press('Enter')
+    assert.equal(await page.locator('.step-overview button[aria-haspopup="dialog"]').count(), 1)
     await button('Inspect recorded event').press('Enter')
     await panel.waitFor()
 
@@ -188,6 +191,7 @@ export async function checkRunOverview(output: string) {
     assert.equal(await panel.locator('.inspected-id').innerText(), middle.items[0]?.node_instance_id)
     await page.keyboard.press('Escape')
     await panel.waitFor({ state: 'detached' })
+    await checkKeyboardFocus(button('Inspect recorded event'))
 
     await page.locator('#map-' + step).press('Enter')
     const chart = page.getByRole('region', { name: 'Run timing' })

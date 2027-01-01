@@ -80,6 +80,7 @@ function Overview({
   for (const event of data?.events ?? []) {
     if (event.attempt_id && !attempts.has(event.attempt_id)) attempts.set(event.attempt_id, event)
   }
+  const listedUpdate = overview && latest?.attempt_id && attempts.get(latest.attempt_id)?.id === latest.id
   const route = incoming.find(edge => edge.kinds.includes('branch'))
   const choice = route && evidence(route.source)?.branch
   const decision = data?.branch
@@ -135,7 +136,7 @@ function Overview({
     <div className="overview-title">
       <NodeKind kind={node.kind} />
       <div><h2 tabIndex={-1} id="step-title" aria-describedby={'map-' + node.id}>{node.id}</h2><span>{kinds[node.kind][0]}</span></div>
-      {latest && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
+      {latest && !listedUpdate && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
         aria-label={overview ? 'Inspect recorded event' : 'Inspect step and attempts'} onClick={() => { inspect(latest, 'map-attempt-action') }}>
         <span>Inspect<span>{overview ? ' recorded event' : ' step and attempts'}</span></span> <Icon name="arrow" size={15} />
       </button>}
