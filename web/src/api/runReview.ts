@@ -469,7 +469,7 @@ export function reconcileMatrixRun(
   const completed = matrix(entry.matrix, benchmarkKey, entry.at)
   const existing = view.matrices.find(report => report.key === benchmarkKey)
   const entryKeys = view.entryKeys.includes(benchmarkKey) ? view.entryKeys : [benchmarkKey, ...view.entryKeys]
-  if (completed.state === 'running' && (settled || (existing !== undefined && existing.state !== 'running'))) {
+  if (settled || (existing !== undefined && existing.state !== 'running')) {
     const running = view.running.filter(id => id !== benchmarkKey)
     return { ...view, entryKeys, expires, running }
   }

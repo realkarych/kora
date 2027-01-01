@@ -10,8 +10,8 @@ type Props = {
   sample: string[]
   profiles: Profile[]
   knownKeys: string[]
-  cancelledKeys: ReadonlySet<string>
-  isStopped: (key: string) => boolean
+  settledKeys: ReadonlySet<string>
+  isSettled: (key: string) => boolean
   markStopped: (key: string, entry: Record<string, unknown>) => void
   markFinished: (entry: Record<string, unknown>) => void
   refresh: () => void
@@ -59,7 +59,7 @@ function Minutes({ cases, repeats, index }: { cases: Example[]; repeats: number;
   </div>
 }
 
-export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, cancelledKeys, isStopped, markStopped, markFinished, refresh, invalidate }: Props) {
+export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, settledKeys, isSettled, markStopped, markFinished, refresh, invalidate }: Props) {
   const [live, setLive] = useState(profiles.length > 0)
   const [plain, setPlain] = useState(true)
   const [count, setCount] = useState(2)
@@ -94,10 +94,10 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
     setStatus({ text: 'Benchmark preview expired. Refresh review and preview again.', key: null })
   }, plan)
 
-  if (retryRun !== null && (knownKeys.includes(retryRun.key) || cancelledKeys.has(retryRun.key))) {
+  if (retryRun !== null && (knownKeys.includes(retryRun.key) || settledKeys.has(retryRun.key))) {
     setRetryRun(null)
     if (status.key === retryRun.key) setStatus({ text: '', key: null })
-  } else if (status.key !== null && cancelledKeys.has(status.key)) {
+  } else if (status.key !== null && settledKeys.has(status.key)) {
     setStatus({ text: '', key: null })
   }
   const trials = cases.length * repeats * (count + Number(plain))
@@ -210,7 +210,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
     } catch (error) {
       if (!request.signal.aborted) {
         const kind = classifyReviewFailure(error, scope.marker, 'POST')
-        if (isStopped(command.key) && kind !== 'expired' && kind !== 'denied' && kind !== 'missing') {
+        if (isSettled(command.key) && kind !== 'expired' && kind !== 'denied' && kind !== 'missing') {
           setRetryRun(null)
           setStatus({ text: '', key: null })
           refresh()
@@ -242,7 +242,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
 
   async function stop() {
     const runRequest = current.current
-    if (!runRequest || !running) return
+    if (!runRequest || !running || isSettled(running)) return
     const target = running
     if (stopKey.current?.benchmark !== target) {
       stopKey.current = { benchmark: target, key: crypto.randomUUID() }
@@ -262,8 +262,16 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
       }
     } catch (error) {
       if (!stopRequest.signal.aborted) {
-        const outcome = handleFailure(error, 'Stop unconfirmed. Refresh review to check progress.', target, isCurrent(runRequest))
-        if (outcome !== 'transient') clearStop(target)
+        const kind = classifyReviewFailure(error, scope.marker, 'POST')
+        if (isSettled(target) && kind !== 'expired' && kind !== 'denied' && kind !== 'missing') {
+          clearStop(target)
+          if (isCurrent(runRequest)) {
+            setStatus(currentStatus => currentStatus.key === target ? { text: '', key: null } : currentStatus)
+          }
+        } else {
+          const outcome = handleFailure(error, 'Stop unconfirmed. Refresh review to check progress.', target, isCurrent(runRequest))
+          if (outcome !== 'transient') clearStop(target)
+        }
       }
     } finally {
       finishRequest(stopRequest)
@@ -328,7 +336,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
     {retryRun && !busy && <button type="button" onClick={() => { void submitRun(retryRun) }}>
       Retry benchmark with same key
     </button>}
-    {running && !cancelledKeys.has(running) && <button type="button" onClick={() => { void stop() }}>Stop benchmark</button>}
+    {running && !settledKeys.has(running) && <button type="button" onClick={() => { void stop() }}>Stop benchmark</button>}
     {plan && info && <>
       <p role="status">{info.trials} trials · {info.models} {info.mode === 'live' ? 'planned model calls' : 'recordings · No live calls'}
         {info.plain > 0 && <> · {info.plain} {plainLabel(info.checker).toLowerCase()}</>} · {info.cost === null ? 'Price unknown' : (live ? 'Estimated USD ' : 'Recorded USD ') + info.cost}

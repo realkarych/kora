@@ -38,7 +38,7 @@ export default function RunReview(scope: Props) {
   const [axes, setAxes] = useState(new Map<string, Axis>())
   const [historyOpen, setHistoryOpen] = useState(false)
   const [openMatrices, setOpenMatrices] = useState(() => new Set<string>())
-  const [cancelledKeys, setCancelledKeys] = useState(() => new Set<string>())
+  const [terminalKeys, setTerminalKeys] = useState(() => new Set<string>())
   const [message, inform] = useState('')
   const [judgeSaved, setJudgeSaved] = useState(false)
   const [assessCompleted, setAssessCompleted] = useState(0)
@@ -73,11 +73,9 @@ export default function RunReview(scope: Props) {
     clearReview(false, 'Evidence expired. Refresh to check what remains available.')
   }
 
-  function syncCancelledKeys() {
-    const keys = [...terminalBenchmarks.current.entries()]
-      .filter(([, record]) => record.cancelled)
-      .map(([key]) => key)
-    setCancelledKeys(previous => {
+  function syncTerminalKeys() {
+    const keys = [...terminalBenchmarks.current.keys()]
+    setTerminalKeys(previous => {
       if (previous.size === keys.length && keys.every(item => previous.has(item))) return previous
       return new Set(keys)
     })
@@ -93,7 +91,7 @@ export default function RunReview(scope: Props) {
 
   function rememberTerminal(key: string, record: TerminalRecord) {
     putTerminal(key, record)
-    syncCancelledKeys()
+    syncTerminalKeys()
   }
 
   function markCancelled(key: string, entry: Record<string, unknown>, expectedKind?: BenchmarkKind) {
@@ -110,6 +108,14 @@ export default function RunReview(scope: Props) {
 
   function applyReview(next: Review) {
     const latestView = currentView.current
+    if (latestView?.operator === true && !next.operator) {
+      restoreHistoryKey.current = null
+      setHistoryOpen(false)
+      setOpenMatrices(previous => previous.size ? new Set() : previous)
+      setAxes(previous => previous.size ? new Map() : previous)
+      setReview(next)
+      return
+    }
     const focusedKey = document.activeElement instanceof Element
       ? document.activeElement.closest('[data-benchmark-key]')?.getAttribute('data-benchmark-key') ?? null
       : null
@@ -166,9 +172,14 @@ export default function RunReview(scope: Props) {
     }
   }
 
+  function isSettled(key: string) {
+    return terminalBenchmarks.current.has(key)
+      || (currentView.current?.matrices.some(report => report.key === key && report.state !== 'running') ?? false)
+  }
+
   function clearCancelled() {
     terminalBenchmarks.current.clear()
-    setCancelledKeys(previous => previous.size ? new Set() : previous)
+    setTerminalKeys(previous => previous.size ? new Set() : previous)
   }
 
   function clearReview(expired = false, notice?: string) {
@@ -350,7 +361,7 @@ export default function RunReview(scope: Props) {
               putTerminal(key, { action: 'stop', cancelled: true, receipt: null, seq: startedAt, expires: next.expires })
             }
           }
-          syncCancelledKeys()
+          syncTerminalKeys()
           if (next.expires !== null && next.expires <= Date.now()) {
             expireReview()
             return
@@ -396,7 +407,7 @@ export default function RunReview(scope: Props) {
           : inPost && action === 'judge_settings' ? 'AI judge settings outcome unknown. Refresh review to check the current settings before retrying.'
           : inPost && action === 'stop' ? 'Stop unconfirmed. Refresh review to check progress.'
           : inPost ? 'Action outcome unknown. The server may have saved an entry. Choose Refresh review before retrying.'
-          : keepView ? 'Refresh failed. Your form entries were kept; choose Refresh review to check current evidence.'
+          : keepView ? 'Refresh failed. Your form entries were kept. Choose Refresh review to check current evidence.'
           : 'Review unavailable. Check your access and retry.')
       }
     } finally {
@@ -415,6 +426,10 @@ export default function RunReview(scope: Props) {
   const latestCompleted = view?.matrices.find(report => report.state === 'finished')?.key ?? null
   const featuredMatrices = view?.matrices.filter(report => report.state !== 'finished' || report.key === latestCompleted) ?? []
   const olderMatrices = view?.matrices.filter(report => report.state === 'finished' && report.key !== latestCompleted) ?? []
+  const settledKeys = new Set([
+    ...terminalKeys,
+    ...(view?.matrices.filter(report => report.state !== 'running').map(report => report.key) ?? []),
+  ])
 
   const title = useRef<HTMLHeadingElement>(null)
   const [opened, open] = useState(false)
@@ -445,8 +460,8 @@ export default function RunReview(scope: Props) {
       {view.operator && <BenchmarkBuilder
         scope={reviewScope}
         sample={view.sample} profiles={view.profiles} knownKeys={view.entryKeys}
-        cancelledKeys={cancelledKeys}
-        isStopped={key => terminalBenchmarks.current.get(key)?.cancelled === true}
+        settledKeys={settledKeys}
+        isSettled={isSettled}
         markStopped={(key, entry) => { markCancelled(key, entry, 'matrix') }}
         markFinished={markFinished}
         refresh={requestRefresh} invalidate={clearReview} />}
@@ -526,7 +541,7 @@ export default function RunReview(scope: Props) {
       {view.operator && plan && <><p>{plan.summary}</p><button type="button" disabled={busy}
           onClick={() => { void load({ action: 'benchmark', cases: plan.cases, soft_usd: plan.soft_usd, plan_digest: plan.plan_digest, accept_unknown_or_over: plan.warning }) }}>
           {plan.warning ? 'Accept cost warning and compare' : 'Compare recordings'}</button></>}
-      {view.operator && view.running.filter(id => !cancelledKeys.has(id)).map(id => <button type="button" key={id} disabled={busy}
+      {view.operator && view.running.filter(id => !terminalKeys.has(id)).map(id => <button type="button" key={id} disabled={busy}
         onClick={() => { void load({ action: 'stop', benchmark_key: id }) }}>Stop comparison {id}</button>)}
       {view.unscored.map(report => <UnscoredComparison key={report.key} report={report} />)}
       {view.comparisons.map(({ key: benchmarkKey, ...row }) => <VariantComparison key={benchmarkKey} {...row} />)}

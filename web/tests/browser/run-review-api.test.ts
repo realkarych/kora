@@ -541,6 +541,13 @@ await test('benchmark evidence validates matrix states, refuses terminal regress
   const afterDelayedCheckpoint = reconcileMatrixRun(stoppedMatrixView, 'm-1', {
     key: 'm-1', action: 'matrix_run', at: origAt, expires_at: '2099-01-02T00:00:00.000000Z', matrix: makeMatrix('running', 0),
   }, 'm-1', true)
+  const finishedFromGet = parseReview(scope, {
+    ...report, can_review: true, evidence_expires_at: '2099-01-05T00:00:00.000000Z',
+    entries: [{ ...entry, at: origAt, action: 'matrix_run', key: 'm-done', matrix: makeMatrix('finished', 2) }],
+  })
+  const afterLateTerminalOverride = reconcileMatrixRun(finishedFromGet, 'm-done', {
+    key: 'm-done', action: 'matrix_run', at: stopAt, expires_at: '2099-01-03T00:00:00.000000Z', matrix: makeMatrix('timeout', 1),
+  }, 'm-done')
   const afterSettledAbsent = reconcileMatrixRun(parseReview(scope, { ...report, can_review: true }), 'm-gone', {
     key: 'm-gone', action: 'matrix_run', at: origAt, matrix: makeMatrix('running', 0),
   }, 'm-gone', true)
@@ -586,6 +593,10 @@ await test('benchmark evidence validates matrix states, refuses terminal regress
   assert.equal(afterDelayedCheckpoint.matrices.find(item => item.key === 'm-1')?.completed, 1)
   assert.equal(afterDelayedCheckpoint.running.includes('m-1'), false)
   assert.equal(afterDelayedCheckpoint.expires, Date.parse('2099-01-02T00:00:00.000000Z'))
+  assert.equal(afterLateTerminalOverride.matrices.find(item => item.key === 'm-done')?.state, 'finished')
+  assert.equal(afterLateTerminalOverride.matrices.find(item => item.key === 'm-done')?.completed, 2)
+  assert.equal(afterLateTerminalOverride.running.includes('m-done'), false)
+  assert.equal(afterLateTerminalOverride.expires, Date.parse('2099-01-03T00:00:00.000000Z'))
   assert.deepEqual(afterSettledAbsent.matrices, [])
   assert.deepEqual(afterSettledAbsent.running, [])
   assert.equal(stoppedUnscoredView.unscored.find(item => item.key === 'u-1')?.state, 'cancelled')

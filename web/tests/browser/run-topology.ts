@@ -3913,6 +3913,117 @@ async function checkBenchmarkEvidenceLifecycle() {
     await page.getByText('Check Operator and transcript access.').waitFor()
     assert.equal(await page.locator('[data-benchmark-key]').count(), 0)
   }, false, true)
+
+  await journey('disabled', async page => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const finishedMatrix = { ...runningMatrix, state: 'finished', completed: 2 }
+    const timeoutMatrix = { ...runningMatrix, state: 'timeout', completed: 1 }
+    const failedMatrix = { ...runningMatrix, state: 'failed', completed: 1 }
+    let getEntries: Record<string, unknown>[] = []
+    let get503 = false
+    let holdPost: { arrived: () => void; release: Promise<void>; outcome: '503' | '409' | 'running' } | null = null
+    let activeKey = ''
+
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', async route => {
+      if (route.request().method() === 'GET') {
+        if (get503) {
+          await route.fulfill({ status: 503, json: { error: { code: 'API001', message: 'busy', retryable: true } } })
+          return
+        }
+        await route.fulfill({ json: reviewEnvelope(getEntries) })
+        return
+      }
+      const { key, operation } = route.request().postDataJSON() as { key: string; operation: Record<string, unknown> }
+      if (operation.action === 'matrix_preview') {
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: origAt, action: 'matrix_preview', key, matrix: {
+            mode: 'recorded', state: 'preview', plan_digest: '1'.repeat(64), baseline: 'baseline', checker: 'ci_decision.v1',
+            repeats: 1, soft_usd: null, publication: false, external_writes: false, production_triggers: false, inbox_waits: 0,
+            trials: 2, with_model: 1, without_model: 1, usd_estimate: '0', known_usd: '0', budget: 'within',
+            limits: operation.limits, variants: [{ variant_id: 'baseline' }],
+            preflight: [{ case_id: 'case-1', repeat: 1, variant_id: 'code', issue: null },
+              { case_id: 'case-1', repeat: 1, variant_id: 'baseline', issue: null }],
+          } } } })
+        return
+      }
+      if (operation.action === 'matrix_run') {
+        activeKey = key
+        const gate = holdPost
+        holdPost = null
+        if (gate) {
+          gate.arrived()
+          await gate.release
+          if (gate.outcome === '503') {
+            await route.fulfill({ status: 503, json: { error: { code: 'API001', message: 'busy', retryable: true } } })
+            return
+          }
+          if (gate.outcome === '409') {
+            await route.fulfill({ status: 409, json: { error: { code: 'API002', message: 'conflict', retryable: false } } })
+            return
+          }
+          await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+            at: origAt, action: 'matrix_run', key, matrix: runningMatrix } } })
+          return
+        }
+      }
+      await route.fulfill({ status: 400, json: { error: { code: 'API003', message: 'unexpected', retryable: false } } })
+    })
+
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+    await page.getByText('Build a Quality vs Cost benchmark').press('Enter')
+    await page.locator('.benchmark-builder input[type="file"]').setInputFiles({
+      name: 'case.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ case_id: 'case-1', run_id: run, version_id: pin.graph_version_id, reproducible: true })),
+    })
+    await page.locator('.benchmark-builder select').nth(1).selectOption('1')
+
+    for (const [terminalState, matrixPayload, expectedText, postOutcome] of [
+      ['finished', finishedMatrix, /finished · 2 of 2 trials/u, '503'],
+      ['timeout', timeoutMatrix, /timeout · 1 of 2 trials/u, 'running'],
+      ['failed', failedMatrix, /failed · 1 of 2 trials/u, '409'],
+    ] as const) {
+      get503 = false
+      await button('Preview benchmark').press('Enter')
+      await button('Check recordings').waitFor()
+      let arrived!: () => void
+      const started = new Promise<void>(resolve => { arrived = resolve })
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      holdPost = { arrived, release: gate, outcome: postOutcome }
+      await button('Check recordings').press('Enter')
+      await started
+
+      getEntries = [{ run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'matrix_run', key: activeKey, matrix: runningMatrix }]
+      await button('Refresh review').press('Enter')
+      await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+      assert(await page.locator('.benchmark-builder').getByText('Checking trials…').isVisible())
+      assert(await button('Stop benchmark').isVisible())
+
+      getEntries = [{ run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'matrix_run', key: activeKey, matrix: matrixPayload }]
+      await button('Refresh review').press('Enter')
+      await page.getByText(expectedText).waitFor()
+      await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+      assert.equal(await page.locator('.benchmark-builder').getByText('Checking trials…').count(), 0)
+      assert.equal(await button('Stop benchmark').count(), 0)
+
+      get503 = true
+      const refresh503 = page.waitForResponse(res => res.request().method() === 'GET' && res.url().endsWith('/review') && res.status() === 503)
+      release()
+      await refresh503
+      await page.locator('.benchmark-builder fieldset:not([disabled])').first().waitFor()
+      assert(await page.getByText(expectedText).isVisible(), terminalState)
+      assert.equal(await page.locator('.benchmark-builder').getByText('Checking trials…').count(), 0)
+      assert.equal(await button('Stop benchmark').count(), 0)
+      assert.equal(await button('Retry benchmark with same key').count(), 0)
+      assert.equal(await page.locator('.benchmark-builder [role="status"]').count(), 0)
+    }
+  }, false, true)
 }
 
 export async function checkBenchmarkHistory() {
@@ -3979,7 +4090,7 @@ export async function checkBenchmarkHistory() {
         run_id: run, version_id: pin.graph_version_id, graph: 'ci_decision', sample: [run],
         elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
         known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [],
-        entries: canReview ? entries : [], causes: [], can_review: canReview, judge_enabled: false,
+        entries, causes: [], can_review: canReview, judge_enabled: false,
       } })
     })
     await page.setViewportSize({ width: 375, height: 812 })
@@ -4081,15 +4192,16 @@ export async function checkBenchmarkHistory() {
       assert(metrics.idLines.length > 0 && metrics.idLines.every(lines => lines === 1))
     }
 
+    await page.getByRole('region', { name: 'Quality vs Cost · bench-9' }).getByLabel('Horizontal axis').selectOption('cost')
+
     canReview = false
     await button('Refresh review').press('Enter')
     await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
-    assert.equal(await page.locator('.benchmark-history').count(), 0)
-
-    canReview = true
-    await button('Refresh review').press('Enter')
     await page.getByRole('region', { name: 'Quality vs Cost · bench-9' }).waitFor()
+    assert.equal(await page.locator('.benchmark-builder').count(), 0)
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
     assert.equal(await page.locator('.benchmark-history-list').count(), 0)
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · bench-9' }).getByLabel('Horizontal axis').inputValue(), 'tokens')
     await summary.focus()
     await page.keyboard.press('Enter')
     await toggle8.waitFor()
@@ -4097,6 +4209,22 @@ export async function checkBenchmarkHistory() {
     await toggle8.focus()
     await page.keyboard.press('Enter')
     assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · bench-8' }).getByLabel('Horizontal axis').inputValue(), 'tokens')
+
+    await page.getByRole('region', { name: 'Quality vs Cost · bench-9' }).getByLabel('Horizontal axis').selectOption('cost')
+    await page.getByRole('region', { name: 'Quality vs Cost · bench-8' }).getByLabel('Horizontal axis').selectOption('latency')
+    await button('Refresh review').press('Enter')
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await toggle8.getAttribute('aria-expanded'), 'true')
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · bench-9' }).getByLabel('Horizontal axis').inputValue(), 'cost')
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · bench-8' }).getByLabel('Horizontal axis').inputValue(), 'latency')
+
+    canReview = true
+    await button('Refresh review').press('Enter')
+    await page.getByRole('region', { name: 'Quality vs Cost · bench-9' }).waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('.benchmark-builder').count(), 1)
+    assert.equal(await toggle8.getAttribute('aria-expanded'), 'true')
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · bench-8' }).getByLabel('Horizontal axis').inputValue(), 'latency')
 
     status = 403
     await button('Refresh review').press('Enter')
