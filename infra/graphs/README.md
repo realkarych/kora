@@ -2,12 +2,45 @@
 
 These graphs can spend model quota and publish live GitHub changes. Use a trusted Personal installation. Review the static settings in each graph before deploying. Compilation, offline preflight and deployment create no schedules.
 
+## Start with one run
+
+| Goal | Start here | What one run can produce |
+| --- | --- | --- |
+| Remove code that no caller needs | [dead_code](dead_code/graph.py) scans the repository. Use `path` or `focus` to narrow the search. | One draft with a tested removal, or an explanation of why the graph stopped. |
+| Strengthen one part of the project | [component_hardening](component_hardening/graph.py) picks the next entry in `rotation`. Replace the example paths with your own. | One draft for the selected component, or an explanation. |
+| Turn recordings into proposals | [video_ideas](video_ideas/graph.py) reads local channel folders. Supply `channels` and optionally `author_context`. | Up to three issues with examples, checks and references to the recordings. An empty selection is valid. |
+
+To see the steps without running a model or setting up a service, start in the repository root and compile a graph locally.
+
+```sh
+kora compile infra/graphs/dead_code/graph.py --format json | jq '.graph.nodes | keys'
+```
+
+In either coding graph, read `audit`, `refute`, `edit`, `verify`, `review` and `publish` in order. The other steps handle decisions and explain early exits. If you change the search prompt, keep the independent check on the original code and the final review on the edited tree.
+
 ## Configure the service
 
 - For [dead code](dead_code/graph.py) and [component hardening](component_hardening/graph.py), register the repository as `project`. Allow the live ref `master` and a trusted `suite` command. Both examples allow 20 minutes for this command. If you change `timeout_seconds` in the graph, set the profile’s `max_timeout_seconds` to at least that value. For example, set `KORA_REPOSITORIES` to `{"project":{"path":"/absolute/path/to/repo","refs":["master"],"commands":{"suite":{"argv":["uv","run","--offline","--locked","pytest"],"max_timeout_seconds":1200}}}}`. Keep local master current or configure the registered upstream. Edit the component IDs and paths to match your project.
 - Configure [Personal publisher bindings](../../docs/src/content/docs/extensions.md) in the private file named by `KORA_PERSONAL_PUBLISHERS`. Use `github:reviews` with the matching base branch for drafts. For [video ideas](video_ideas/graph.py) use `github_issue:tracker` with existing labels `type:enhancement` and `type:design`. Both destinations send receipts to the Personal Inbox. Neither example requests a GitHub mention. Grant direct publishing only to the service. Keep credentials out of agent inputs and use a dedicated account with no publishing tools in the reader's profile.
 - Set `KORA_MEDIA_ROOT` to an absolute directory outside Git. Have a trusted local feed place complete videos in a subdirectory per channel, such as `talks/123.mp4`. Use immutable unique filenames. Kora scans those folders each run. It does not download videos. Put trusted `ffprobe` and `ffmpeg` binaries on the service PATH. The graph uses `MediaMode.FRAMES` with up to four timestamped images and no audio. Check the image hashes in the attempt trace. Keep the reader separate from GitHub publishing credentials.
 - Restart the service after changing settings. Run `kora preflight infra/graphs/video_ideas/graph.py --json` and repeat for the graphs you intend to use. Resolve missing capabilities before deploying. Local checks do not verify remote access.
+
+## Run a code search once
+
+After configuring the service, check the installation and deploy the version you want to run. The shell examples use `jq` to read JSON.
+
+```sh
+kora preflight infra/graphs/dead_code/graph.py --json
+version=$(kora deploy infra/graphs/dead_code/graph.py --json | jq -er '.graph_version_id')
+```
+
+The next command starts a live search and can open a draft. Choose a fresh key for each new run. If the response is lost, repeat the same command with the same key, inputs and version.
+
+```sh
+kora trigger dead_code --graph-version "$version" --idempotency-key cleanup-001 --json
+```
+
+Copy the returned `run_id` into `kora open RUN_ID`. Select a step, inspect its attempt and open the trace. From a terminal, use `kora events RUN_ID --json` for progress, `kora result RUN_ID --json` after success and `kora actions RUN_ID --json` to check for a draft or issue. A successful run can stop at a decision without publishing anything.
 
 ## Deploy and schedule video analysis
 
@@ -18,7 +51,9 @@ version=$(kora deploy infra/graphs/video_ideas/graph.py --json | jq -er '.graph_
 kora extensions install "$version" checked infra/graphs/video_ideas/checked.py --json
 ```
 
-The next command registers an active schedule that can create issues. Choose your channel names, cron and timezone before running it.
+To try one live batch, use `kora trigger video_ideas --graph-version "$version" --param 'channels=["talks"]' --json`. This can create issues and mark videos as seen.
+
+The next command registers a recurring schedule that can create issues. Choose your channel names, cron and timezone before running it.
 
 ```sh
 kora schedule set video_ideas --graph-version "$version" \
