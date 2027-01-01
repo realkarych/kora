@@ -132,25 +132,28 @@ def require_profile(
         raise VideoRefused()
 
 
-def _has_turn(value: object) -> bool:
+def _has_turn(value: object, *, allow_root_thread: bool = False) -> bool:
     if isinstance(value, list):
         return any(_has_turn(entry) for entry in cast(list[object], value))
     if not isinstance(value, dict):
         return False
     data = cast("dict[str, object]", value)
+    forbidden = (
+        {"turnId", "turn", "item"}
+        if allow_root_thread
+        else {"turnId", "turn", "item", "thread"}
+    )
     return (
-        bool(data.keys() & {"turnId", "turn", "item"})
+        bool(data.keys() & forbidden)
         or data.get("turns", []) != []
         or any(_has_turn(entry) for entry in data.values())
     )
 
 
 def _reject_turn(notice: Notification) -> None:
-    params = fields(notice.params)
     if (
         notice.method.startswith(("turn/", "item/"))
         or notice.method in (ERROR_METHOD, USAGE_METHOD, "model/rerouted")
-        or "thread" in params
         or _has_turn(notice.params)
     ):
         raise VideoRefused()
@@ -183,7 +186,7 @@ class VideoStartup:
             or thread.get("sessionId", thread_id) != thread_id
             or thread.get("preview", "") != ""
             or thread.get("status", _IDLE) != _IDLE
-            or _has_turn(response)
+            or _has_turn(response, allow_root_thread=True)
         ):
             raise VideoRefused()
         self._bind(thread_id)

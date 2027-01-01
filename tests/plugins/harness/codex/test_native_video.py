@@ -609,6 +609,7 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
                         "params": {"status": "disabled"},
                     }
                 ),
+                frame({"method": "warning", "params": {"message": "ok"}}),
                 started_notice,
                 mcp_update("codex_apps", "starting", thread_id=INSPECTION),
                 reply(7, inspection),
@@ -765,6 +766,10 @@ async def test_native_video_refuses_unrelated_inputs_before_inspection(
         pytest.param({"sessionId": THREAD_ID}, id="session"),
         pytest.param({"preview": None}, id="preview-null"),
         pytest.param({"preview": 123}, id="preview-number"),
+        pytest.param(
+            {"details": [{"thread": {"preview": "prior conversation"}}]},
+            id="nested-thread",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -1012,6 +1017,17 @@ async def pending_tool(
                 }
             ),
             id="warning-nested-thread",
+        ),
+        pytest.param(
+            frame(
+                {
+                    "method": "warning",
+                    "params": {
+                        "details": [{"thread": {"preview": "prior conversation"}}]
+                    },
+                }
+            ),
+            id="warning-deep-nested-thread",
         ),
         pytest.param(thread_started(id=INSPECTION, turns=HISTORY), id="history"),
         pytest.param(
