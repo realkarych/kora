@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import signal
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -9,6 +10,12 @@ from pathlib import Path
 import pytest
 
 from kora.ir.structured_json import MAX_JSON_BYTES
+from kora.plugins.harness.codex.app_server_rpc import AppServerRpc
+from kora.plugins.harness.codex.app_server_turn import (
+    TurnError,
+    TurnFailure,
+    observe_app_server_turn,
+)
 from kora.plugins.harness.codex.personal import FRAME_BYTES, PersonalTurnError
 from kora.plugins.harness.codex.team import TeamTurnRefused
 from kora.plugins.harness.pi.staged import PI_SUITE_VERSION
@@ -24,7 +31,7 @@ from kora.plugins.runtime.local.team_codex import (
     TeamRequest,
 )
 from kora.protocols.agent_session_snapshot import checked_structured_output
-from kora.protocols.evidence import EvidenceScope
+from kora.protocols.evidence import EvidenceScope, TerminationReceipt
 from kora.protocols.harness import SessionResult
 from kora.protocols.history import GrantHistorySnapshot
 from kora.protocols.identity import GrantBinding
@@ -224,6 +231,33 @@ async def test_pi_never_writes_before_a_current_authorization(fault: str) -> Non
         assert await connection.peer_reader.read() == b""
 
 
+def reserved_closure(storage_dir: Path) -> TeamClosure:
+    binding = grant(1, process=identity_of(os.getpid()))
+    history = GrantHistorySnapshot.model_validate(grant_snapshot([binding]))
+    closure = TeamClosure(
+        registry=storage_dir / "registry",
+        grant=GrantBinding.model_validate(binding),
+        history=history,
+        attempt_id=history.attempt_id,
+        sweep=Sweep(new_operation_id(), {}),
+    )
+    closure.reserve()
+    return closure
+
+
+def child_launch(marker: str, program: str) -> ProcessLaunch:
+    return ProcessLaunch(
+        executable=sys.executable,
+        argv=(sys.executable, "-I", "-c", program),
+        environment=(EnvironmentVariable(name=MARKER, value=marker),),
+        working_directory_resource_id=new_operation_id(),
+        stdin=None,
+        stdout=None,
+        stderr=None,
+        domain=ProcessDomain.DETACHED,
+    )
+
+
 class ExitOnDisconnect(IsolatedTeam):
     def prepare(
         self,
@@ -234,16 +268,7 @@ class ExitOnDisconnect(IsolatedTeam):
         request: TeamRequest,
     ) -> tuple[ProcessLaunch, Exchange]:
         program = "import os,sys; os.write(1,b'R'); os.read(0,1); sys.exit(1)"
-        launch = ProcessLaunch(
-            executable=sys.executable,
-            argv=(sys.executable, "-I", "-c", program),
-            environment=(EnvironmentVariable(name=MARKER, value=marker),),
-            working_directory_resource_id=new_operation_id(),
-            stdin=None,
-            stdout=None,
-            stderr=None,
-            domain=ProcessDomain.DETACHED,
-        )
+        launch = child_launch(marker, program)
 
         async def exchange(gate: GatedProcess) -> SessionResult:
             reader, _ = gate.borrow_stdio()
@@ -272,16 +297,7 @@ async def test_cancellation_survives_a_confirmed_nonzero_exit(
     async def authorize() -> None:
         entered.set()
 
-    binding = grant(1, process=identity_of(os.getpid()))
-    history = GrantHistorySnapshot.model_validate(grant_snapshot([binding]))
-    closure = TeamClosure(
-        registry=storage_dir / "registry",
-        grant=GrantBinding.model_validate(binding),
-        history=history,
-        attempt_id=history.attempt_id,
-        sweep=Sweep(new_operation_id(), {}),
-    )
-    closure.reserve()
+    closure = reserved_closure(storage_dir)
     runtime = ExitOnDisconnect(storage_dir / "child", responses, SystemClock())
 
     async with asyncio.timeout(20), asyncio.TaskGroup() as group:
@@ -310,3 +326,91 @@ async def test_cancellation_survives_a_confirmed_nonzero_exit(
     assert closure.evidence is not None
     assert closure.evidence.runtime is not None
     assert closure.evidence.runtime.scope is EvidenceScope.LEADER_GROUP_ENV_SWEEP
+
+
+class StalledTurnStart(IsolatedTeam):
+    gate: GatedProcess | None = None
+
+    def prepare(
+        self,
+        data: Path,
+        peer: OfflineEndpoint,
+        credential: str,
+        marker: str,
+        request: TeamRequest,
+    ) -> tuple[ProcessLaunch, Exchange]:
+        program = """
+import json, signal, sys
+assert json.loads(sys.stdin.readline())["method"] == "turn/start"
+print(json.dumps({"method": "turn/started"}), flush=True)
+signal.pause()
+"""
+
+        async def exchange(gate: GatedProcess) -> SessionResult:
+            self.gate = gate
+            rpc = AppServerRpc(
+                *gate.borrow_stdio(),
+                clock=asyncio.get_running_loop().time,
+                next_request_id=lambda: 1,
+                max_frame_bytes=FRAME_BYTES,
+                max_messages=8,
+            )
+            await observe_app_server_turn(
+                rpc,
+                thread_id="thread",
+                prompt=request.prompt,
+                deadline=request.deadline,
+                stop=request.stop,
+                before_start_write=request.authorize,
+                observe=lambda _notice: request.stop.set(),
+            )
+            raise AssertionError("unacknowledged turn completed")
+
+        return child_launch(marker, program), exchange
+
+
+@pytest.mark.asyncio
+async def test_team_stop_before_start_retires_the_stalled_child(
+    storage_dir: Path,
+) -> None:
+    stop = asyncio.Event()
+    authorized = asyncio.Event()
+
+    @asynccontextmanager
+    async def responses(credential: str) -> AsyncGenerator[OfflineEndpoint]:
+        yield OfflineEndpoint(8081, asyncio.Event())
+
+    async def authorize() -> None:
+        authorized.set()
+
+    closure = reserved_closure(storage_dir)
+    runtime = StalledTurnStart(storage_dir / "child", responses, SystemClock())
+
+    async with asyncio.timeout(20):
+        with pytest.raises(TurnError) as stopped:
+            await runtime.turn(
+                "Classify",
+                {},
+                deadline=asyncio.get_running_loop().time() + 900,
+                stop=stop,
+                confirm=lambda: True,
+                authorize=authorize,
+                closure=closure,
+            )
+
+    assert authorized.is_set()
+    assert stop.is_set()
+    assert stopped.value.reason is TurnFailure.STOP_BEFORE_START
+    gate = runtime.gate
+    assert gate is not None
+    assert gate.closed
+    assert gate.returncode == -signal.SIGKILL
+    assert gate.registration is not None
+    leader = gate.registration.process
+    assert NativeIdentityReader().read(leader.pid).state is IdentityState.ABSENT
+    assert closure.sweep.confirmed
+    assert closure.evidence is not None
+    assert isinstance(closure.evidence.runtime, TerminationReceipt)
+    assert closure.evidence.runtime.scope is EvidenceScope.LEADER_GROUP_ENV_SWEEP
+    assert not runtime.unresolved
+    assert list(storage_dir.iterdir()) == [closure.registry]
