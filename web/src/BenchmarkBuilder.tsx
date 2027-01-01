@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { effort, matrixLimits, plainLabel, previewMatrix, recordingLimit, type Profile } from './api/benchmark'
 import { classifyReviewFailure, earliestExpiry, exchangeReview, ReviewRefusal, type ReviewFailureKind, type ReviewScope } from './api/runReview'
+import { csrfToken } from './api/currentSession'
 import { isRecord, prefixedId, validJsonUnicode } from './api/runEvents'
 import { useExpiry } from './useExpiry'
 
@@ -12,6 +13,7 @@ type Props = {
   cancelledKeys: ReadonlySet<string>
   isStopped: (key: string) => boolean
   markStopped: (key: string, entry?: Record<string, unknown> | null) => void
+  markFinished: (entry: Record<string, unknown>) => void
   refresh: () => void
   invalidate: (expired: boolean, notice?: string) => void
 }
@@ -57,7 +59,7 @@ function Minutes({ cases, repeats, index }: { cases: Example[]; repeats: number;
   </div>
 }
 
-export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, cancelledKeys, isStopped, markStopped, refresh, invalidate }: Props) {
+export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, cancelledKeys, isStopped, markStopped, markFinished, refresh, invalidate }: Props) {
   const [live, setLive] = useState(profiles.length > 0)
   const [plain, setPlain] = useState(true)
   const [count, setCount] = useState(2)
@@ -69,9 +71,24 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
   const [busy, setBusy] = useState(false)
   const [running, setRunning] = useState('')
   const current = useRef<AbortController | null>(null)
+  const controllers = useRef(new Set<AbortController>())
   const stopKey = useRef<{ benchmark: string; key: string } | null>(null)
   const choices = useId()
-  useLayoutEffect(() => () => { stopKey.current = null; current.current?.abort() }, [])
+  function startRequest() {
+    const request = new AbortController()
+    controllers.current.add(request)
+    return request
+  }
+  function finishRequest(request: AbortController) {
+    controllers.current.delete(request)
+  }
+  function abortAll() {
+    stopKey.current = null
+    current.current = null
+    for (const controller of controllers.current) controller.abort()
+    controllers.current.clear()
+  }
+  useLayoutEffect(() => () => { abortAll() }, [])
   useExpiry(plan?.expires, () => {
     setPlan(active => active === plan ? null : active)
     setStatus({ text: 'Benchmark preview expired. Refresh review and preview again.', key: null })
@@ -96,12 +113,12 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
   function handleFailure(error: unknown, fallback: string, key: string | null = null, active = true): ReviewFailureKind {
     const kind = classifyReviewFailure(error, scope.marker, 'POST')
     if (kind === 'expired') {
-      stopKey.current = null
+      abortAll()
       invalidate(true)
       return kind
     }
     if (kind === 'denied' || kind === 'missing') {
-      stopKey.current = null
+      abortAll()
       invalidate(false, error instanceof ReviewRefusal ? error.message : fallback)
       return kind
     }
@@ -116,7 +133,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
 
   async function preview(form: FormData) {
     if (busy || blocker) return
-    const request = new AbortController()
+    const request = startRequest()
     current.current = request
     setBusy(true)
     setStatus({ text: '', key: null })
@@ -167,13 +184,14 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
         handleFailure(error, error instanceof ReviewRefusal ? error.message : problem)
       }
     } finally {
+      finishRequest(request)
       if (!request.signal.aborted) setBusy(false)
     }
   }
 
   async function submitRun(command: PendingRun) {
     if (busy) return
-    const request = new AbortController()
+    const request = startRequest()
     current.current = request
     stopKey.current = null
     setBusy(true)
@@ -182,8 +200,17 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
     setRunning(command.key)
     setStatus({ text: 'Checking trials…', key: command.key })
     try {
-      await exchangeReview(scope, request.signal, command)
-      if (!request.signal.aborted) { setRetryRun(null); setStatus({ text: '', key: null }); refresh() }
+      const response = await exchangeReview(scope, request.signal, command)
+      if (!request.signal.aborted && scope.marker === csrfToken()) {
+        if (!isRecord(response.entry) || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version
+          || response.entry.action !== 'matrix_run' || response.entry.key !== command.key || !isRecord(response.entry.matrix)) {
+          throw new Error()
+        }
+        markFinished(response.entry)
+        setRetryRun(null)
+        setStatus({ text: '', key: null })
+        refresh()
+      }
     } catch (error) {
       if (!request.signal.aborted) {
         const kind = classifyReviewFailure(error, scope.marker, 'POST')
@@ -197,6 +224,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
         }
       }
     } finally {
+      finishRequest(request)
       if (!request.signal.aborted) {
         stopKey.current = null
         setBusy(false)
@@ -217,31 +245,35 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
   }
 
   async function stop() {
-    const request = current.current
-    if (!request || !running) return
+    const runRequest = current.current
+    if (!runRequest || !running) return
     const target = running
     if (stopKey.current?.benchmark !== target) {
       stopKey.current = { benchmark: target, key: crypto.randomUUID() }
     }
     const command = { key: stopKey.current.key, operation: { action: 'stop', benchmark_key: target } }
+    const stopRequest = startRequest()
     try {
-      const response = await exchangeReview(scope, request.signal, command)
-      if (!request.signal.aborted) {
-        if (!isRecord(response.entry) || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version) {
+      const response = await exchangeReview(scope, stopRequest.signal, command)
+      if (!stopRequest.signal.aborted && scope.marker === csrfToken()) {
+        if (!isRecord(response.entry) || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version
+          || response.entry.action !== 'stop' || response.entry.benchmark_key !== target) {
           throw new Error()
         }
         markStopped(target, response.entry)
         clearStop(target)
-        if (isCurrent(request)) {
+        if (isCurrent(runRequest)) {
           setStatus(currentStatus => currentStatus.key === target ? { text: '', key: null } : currentStatus)
         }
         refresh()
       }
     } catch (error) {
-      if (!request.signal.aborted) {
-        const outcome = handleFailure(error, 'Stop unconfirmed. Refresh review to check progress.', target, isCurrent(request))
+      if (!stopRequest.signal.aborted) {
+        const outcome = handleFailure(error, 'Stop unconfirmed. Refresh review to check progress.', target, isCurrent(runRequest))
         if (outcome !== 'transient') clearStop(target)
       }
+    } finally {
+      finishRequest(stopRequest)
     }
   }
 

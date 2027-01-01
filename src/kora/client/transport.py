@@ -921,7 +921,7 @@ class KoraClient:
         self._token = token
         self._timeout = 15.0 if request_timeout is MISSING else request_timeout
         self._assessment_timeout = (
-            40.0 if request_timeout is MISSING else min(request_timeout, 40.0)
+            40.0 if request_timeout is MISSING else request_timeout
         )
         self._logger = (
             diagnostics.logger(COMPONENT) if diagnostics is not None else None

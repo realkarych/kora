@@ -380,11 +380,11 @@ await test('reconcileReviewReceipt applies confirmed stop progress, assessment, 
   const afterSettings = reconcileReviewReceipt(scope, initial, 'judge_settings',
     { action: 'judge_settings' }, { judge_settings: nextSettings })
   const afterMatrixStop = reconcileReviewReceipt(scope, afterSettings, 'stop',
-    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-1', at: '2026-12-29T10:01:00.000000Z',
-      expires_at: '2099-01-01T00:00:00.000000Z', matrix: cancelledMatrix } })
+    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-1', action: 'stop', benchmark_key: 'm-1',
+      at: '2026-12-29T10:01:00.000000Z', expires_at: '2099-01-01T00:00:00.000000Z', matrix: cancelledMatrix } })
   const afterPairStop = reconcileReviewReceipt(scope, afterMatrixStop, 'stop',
-    { action: 'stop', benchmark_key: 'p-1' }, { entry: { key: 'stop-2', at: '2026-12-29T10:05:00.000000Z',
-      expires_at: '2099-01-02T00:00:00.000000Z', comparison: cancelledPair } })
+    { action: 'stop', benchmark_key: 'p-1' }, { entry: { key: 'stop-2', action: 'stop', benchmark_key: 'p-1',
+      at: '2026-12-29T10:05:00.000000Z', expires_at: '2099-01-02T00:00:00.000000Z', comparison: cancelledPair } })
   const afterAssess = reconcileReviewReceipt(scope, afterPairStop, 'assess',
     { action: 'assess', task_id: 'task-1' }, { entry: { key: 'assess-1', at: '2026-12-29T10:03:00.000000Z', assessment: savedAssess } })
   const afterReject = reconcileReviewReceipt(scope, afterAssess, 'reject',
@@ -395,6 +395,10 @@ await test('reconcileReviewReceipt applies confirmed stop progress, assessment, 
     { action: 'confirm', cause_id: cause.cause_id }, { entry: { key: 'confirm-tie', at: '2026-12-29T10:04:00.000000Z' } })
   const afterRecoveredReject = reconcileReviewReceipt(scope, afterSameTimeConfirm, 'reject',
     { action: 'reject', cause_id: secondCause.cause_id }, { entry: { key: 'reject-2', at: '2026-12-29T10:02:00.000000Z' } })
+  const finishedMatrix = { ...runningMatrix, state: 'finished', completed: 2 }
+  const afterMatrixRun = reconcileReviewReceipt(scope, initial, 'matrix_run',
+    { action: 'matrix_run' }, { entry: { key: 'm-1', action: 'matrix_run',
+      at: '2026-12-29T10:06:00.000000Z', expires_at: '2099-01-01T00:00:00.000000Z', matrix: finishedMatrix } })
 
   assert.deepEqual(afterSettings?.settings, nextSettings)
   assert.ok(afterMatrixStop)
@@ -416,6 +420,22 @@ await test('reconcileReviewReceipt applies confirmed stop progress, assessment, 
   assert.equal(afterStaleReplay?.causes[0]?.status, 'rejected')
   assert.equal(afterSameTimeConfirm?.causes[0]?.status, 'rejected')
   assert.equal(afterRecoveredReject?.causes[1]?.status, 'rejected')
+  assert.ok(afterMatrixRun)
+  assert.deepEqual(afterMatrixRun.running, ['p-1'])
+  assert.equal(afterMatrixRun.expires, Date.parse('2099-01-01T00:00:00.000000Z'))
+  const [completedMatrix] = afterMatrixRun.matrices
+  assert.ok(completedMatrix)
+  assert.equal(completedMatrix.state, 'finished')
+  assert.equal(completedMatrix.completed, 2)
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-b', action: 'stop', benchmark_key: 'm-other',
+      at: '2026-12-29T10:01:00.000000Z', matrix: cancelledMatrix } }))
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-run', action: 'stop', benchmark_key: 'm-1',
+      at: '2026-12-29T10:01:00.000000Z', matrix: runningMatrix } }))
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-wrong', action: 'matrix_run', benchmark_key: 'm-1',
+      at: '2026-12-29T10:01:00.000000Z', matrix: cancelledMatrix } }))
   assert.throws(() => parseReview(scope, {
     ...report, evidence_expires_at: null,
     entries: [{ ...entry, action: 'stop', key: 'expired-entry', expires_at: '2001-02-01T00:00:00.000000Z' }],

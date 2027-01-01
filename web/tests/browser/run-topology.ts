@@ -2137,7 +2137,7 @@ export async function checkReviewRecovery() {
         }
         entries = [...entries, { run_id: run, version_id: pin.graph_version_id, at: recorded, action: 'matrix_run', key, matrix: finishedMatrix }]
         await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
-          at: recorded, action: 'matrix_run', key } } })
+          at: recorded, action: 'matrix_run', key, matrix: finishedMatrix } } })
         return
       }
       const savedEntry = { run_id: run, version_id: pin.graph_version_id, at: recorded, action: 'assess', key,
@@ -3395,6 +3395,189 @@ export async function checkReviewPhases() {
     assert.equal(await page.getByText(/cancelled · 1 of 2 trials/u).count(), 0)
     assert.equal(await button('Compare recordings').count(), 0)
   }, false, true)
+
+  await journey('disabled', async page => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const recorded = '2026-12-29T10:00:00.000000Z'
+    const scores = ['code', 'baseline'].map((variant_id, index) => ({
+      variant_id, version_id: index ? pin.graph_version_id : null, profile: null,
+      pass_rate: 1, first_round_pass: 1, all_round_stability: 1, incomplete: 0,
+      defect_masked: false, pareto: !index, usd_estimate: '0', known_usd: '0',
+      human_minutes: null, tokens: index ? 10 : 0, latency_ms: 10,
+    }))
+    const runningMatrix = { mode: 'recorded', checker: 'ci_decision.v1', baseline: 'baseline',
+      state: 'running', completed: 0, trials: 2, scores, rows: [] }
+    const finishedMatrix = { ...runningMatrix, state: 'finished', completed: 2 }
+    const cancelledMatrix = { ...runningMatrix, state: 'cancelled', completed: 1 }
+    let entries: { key: string; [name: string]: unknown }[] = []
+    let getMode: 'ok' | '503' | '403' = 'ok'
+    let holdRun: { arrived: () => void; release: Promise<void> } | null = null
+    let holdStop: { arrived: () => void; release: Promise<void> } | null = null
+    let holdPreview: { arrived: () => void; release: Promise<void> } | null = null
+    let stopWrongKey = false
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', async route => {
+      if (route.request().method() === 'GET') {
+        const mode = getMode
+        if (mode === '503') {
+          getMode = 'ok'
+          await route.fulfill({ status: 503, json: { error: { code: 'API011', message: 'busy', retryable: true } } })
+          return
+        }
+        if (mode === '403') {
+          await route.fulfill({ status: 403, json: { error: { code: 'API001', message: 'revoked', retryable: false } } })
+          return
+        }
+        await route.fulfill({ json: { run_id: run, version_id: pin.graph_version_id, graph: 'ci_decision', sample: [run],
+          elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+          known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], entries, causes: [],
+          can_review: true, judge_enabled: false } })
+        return
+      }
+      const { key, operation } = route.request().postDataJSON() as { key: string; operation: Record<string, unknown> }
+      if (operation.action === 'preview') {
+        if (holdPreview) {
+          const gate = holdPreview
+          holdPreview = null
+          gate.arrived()
+          await gate.release
+        }
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: recorded, action: 'preview', key, comparison: {
+            checker: 'ci_decision.v1', plan_digest: '4'.repeat(64), trials: 1, without_model: 1, live_calls: 0,
+            mode: 'recorded', usd_estimate: '0', budget: 'within', state: 'preview', scores: [], cases: [],
+          } } } })
+        return
+      }
+      if (operation.action === 'matrix_preview') {
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: recorded, action: 'matrix_preview', key, matrix: {
+            mode: 'recorded', repeats: 1, plain: true, soft_usd: null, baseline: 'baseline',
+            checker: 'ci_decision.v1', state: 'preview', plan_digest: 'c'.repeat(64),
+            publication: false, external_writes: false, production_triggers: false, inbox_waits: 0,
+            trials: 2, with_model: 1, without_model: 1, usd_estimate: '0', known_usd: '0', budget: 'within',
+            limits: operation.limits, variants: [{ variant_id: 'baseline' }],
+            preflight: [{ case_id: 'case-1', repeat: 1, variant_id: 'code', issue: null },
+              { case_id: 'case-1', repeat: 1, variant_id: 'baseline', issue: null }],
+          } } } })
+        return
+      }
+      if (operation.action === 'matrix_run') {
+        entries = [{ run_id: run, version_id: pin.graph_version_id, at: recorded, action: 'matrix_run', key, matrix: runningMatrix }]
+        if (holdRun) {
+          const gate = holdRun
+          holdRun = null
+          gate.arrived()
+          await gate.release
+        }
+        entries = [{ run_id: run, version_id: pin.graph_version_id, at: recorded, action: 'matrix_run', key, matrix: finishedMatrix }]
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: recorded, action: 'matrix_run', key, matrix: finishedMatrix } } })
+        return
+      }
+      if (operation.action === 'stop') {
+        const targetKey = stopWrongKey ? 'other-benchmark' : String(operation.benchmark_key)
+        stopWrongKey = false
+        if (holdStop) {
+          const gate = holdStop
+          holdStop = null
+          gate.arrived()
+          await gate.release
+        }
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: '2026-12-29T10:01:00.000000Z', action: 'stop', key, benchmark_key: targetKey, matrix: cancelledMatrix } } })
+        return
+      }
+      await route.fulfill({ status: 400, json: { error: { code: 'API003', message: 'unexpected', retryable: false } } })
+    })
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+
+    await page.getByText('Compare recorded variants').press('Enter')
+    await page.locator('.process-review textarea[name="cases"]').fill('[{"example":"ex-1","candidate_run_id":"' + run + '"}]')
+    const usdInput = page.locator('.process-review input[name="soft_usd"]')
+    await usdInput.fill('2.50')
+    let previewArrived!: () => void
+    const previewStarted = new Promise<void>(resolve => { previewArrived = resolve })
+    let releasePreview!: () => void
+    const previewGate = new Promise<void>(resolve => { releasePreview = resolve })
+    holdPreview = { arrived: previewArrived, release: previewGate }
+    await button('Preview comparison').press('Enter')
+    await previewStarted
+    assert(await usdInput.isDisabled())
+    releasePreview()
+    await button('Compare recordings').waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert(await usdInput.isEnabled())
+
+    await page.getByText('Build a Quality vs Cost benchmark').press('Enter')
+    await page.locator('.benchmark-builder input[type="file"]').setInputFiles({
+      name: 'case.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ case_id: 'case-1', run_id: run, version_id: pin.graph_version_id, reproducible: true })),
+    })
+    await page.locator('.benchmark-builder select').nth(1).selectOption('1')
+    await button('Preview benchmark').press('Enter')
+    await button('Check recordings').waitFor()
+    let run1Arrived!: () => void
+    const run1Started = new Promise<void>(resolve => { run1Arrived = resolve })
+    let releaseRun1!: () => void
+    const run1Gate = new Promise<void>(resolve => { releaseRun1 = resolve })
+    holdRun = { arrived: run1Arrived, release: run1Gate }
+    await button('Check recordings').press('Enter')
+    await run1Started
+
+    await button('Refresh review').press('Enter')
+    await page.getByRole('button', { name: /Stop comparison/u }).waitFor()
+
+    stopWrongKey = true
+    await button('Stop benchmark').press('Enter')
+    await page.locator('.benchmark-builder').getByText('Stop unconfirmed. Refresh review to check progress.').waitFor()
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 1)
+
+    getMode = '503'
+    releaseRun1()
+    await page.getByText(/finished · 2 of 2 trials/u).waitFor()
+    await page.getByText('Service unavailable. Refresh review and retry.').waitFor()
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
+    await page.locator('.benchmark-builder fieldset:not([disabled])').first().waitFor()
+
+    await button('Preview benchmark').press('Enter')
+    await button('Check recordings').waitFor()
+    let run2Arrived!: () => void
+    const run2Started = new Promise<void>(resolve => { run2Arrived = resolve })
+    let releaseRun2!: () => void
+    const run2Gate = new Promise<void>(resolve => { releaseRun2 = resolve })
+    holdRun = { arrived: run2Arrived, release: run2Gate }
+    await button('Check recordings').press('Enter')
+    await run2Started
+
+    let stopArrived!: () => void
+    const stopStarted = new Promise<void>(resolve => { stopArrived = resolve })
+    let releaseStop!: () => void
+    const stopGate = new Promise<void>(resolve => { releaseStop = resolve })
+    holdStop = { arrived: stopArrived, release: stopGate }
+    await button('Stop benchmark').press('Enter')
+    await stopStarted
+
+    releaseRun2()
+    await page.locator('.benchmark-builder fieldset:not([disabled])').first().waitFor()
+    await button('Preview benchmark').press('Enter')
+    await button('Check recordings').waitFor()
+
+    getMode = '403'
+    await button('Refresh review').press('Enter')
+    await page.getByText('Check Operator and transcript access.').waitFor()
+    assert.equal(await page.locator('section.benchmark').count(), 0)
+
+    releaseStop()
+    await page.evaluate(() => new Promise<void>(resolve => { window.setTimeout(resolve, 25) }))
+    assert.equal(await page.locator('section.benchmark').count(), 0)
+    assert(await page.getByText('Check Operator and transcript access.').isVisible())
+  }, false, true)
 }
 
 export async function checkBenchmarkHistory() {
@@ -3643,9 +3826,9 @@ export async function checkBenchmarkHistory() {
         gate.arrived()
         await gate.release
       }
-      entries = [matrixEntry(key, 'finished', 2, clockC, ['bench-c']), ...entries]
-      await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
-        at: clockC, action: 'matrix_run', key } } })
+      const savedMatrix = matrixEntry(key, 'finished', 2, clockC, ['bench-c'])
+      entries = [savedMatrix, ...entries]
+      await route.fulfill({ json: { run_id: run, key, entry: savedMatrix } })
     })
     await page.goto(url)
     await page.locator('#map-manual').waitFor()

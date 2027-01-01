@@ -44,8 +44,8 @@ CHECK: JsonObject = {"action": "assess", "task_id": "T1", "expected": "inspect_t
         (CHECK, False, 15, 15),
         (CHECK, True, 15, 15),
         (CHECK, False, 24, 24),
-        (CHECK, False, 60, 40),
-        (CHECK, True, 60, 40),
+        (CHECK, False, 60, 60),
+        (CHECK, True, 60, 60),
         (None, False, 60, 60),
     ],
 )

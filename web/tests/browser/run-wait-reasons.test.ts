@@ -145,8 +145,13 @@ await test('attempt outcomes surface each attempt reason without borrowing acros
     { ...wait, id: 'event_' + '7'.repeat(26), kind: 'attempt.failed', attempt_id: first, reason: 'artifact_invalid' },
   ]
   const stepFailed: RunEvent = { ...wait, id: 'event_' + '9'.repeat(26), kind: 'node.failed', attempt_id: second, reason: 'worker_shutdown' }
+  const stepHarness: RunEvent = { ...wait, id: 'event_' + '9'.repeat(26), kind: 'node.failed', attempt_id: second, reason: 'harness_error' }
   const stepAndAttempt: RunEvent[] = [
     stepFailed,
+    { ...wait, id: 'event_' + '8'.repeat(26), kind: 'attempt.failed', attempt_id: second, reason: 'nonzero_exit' },
+  ]
+  const harnessMismatch: RunEvent[] = [
+    stepHarness,
     { ...wait, id: 'event_' + '8'.repeat(26), kind: 'attempt.failed', attempt_id: second, reason: 'nonzero_exit' },
   ]
   const stepReasonOnly: RunEvent[] = [stepFailed]
@@ -160,10 +165,11 @@ await test('attempt outcomes surface each attempt reason without borrowing acros
 
   assert.deepEqual(attemptOutcome(pageEvents, second), { state: 'failed', reason: 'harness_error' })
   assert.deepEqual(attemptOutcome(pageEvents, first), { state: 'failed', reason: 'artifact_invalid' })
-  assert.deepEqual(attemptOutcome(isolated, second), { state: 'failed', reason: null })
+  assert.equal(attemptOutcome(isolated, second), null)
   assert.deepEqual(attemptOutcome(stepAndAttempt, second), { state: 'failed', reason: 'nonzero_exit' })
   assert.equal(failureReason(stepFailed, stepAndAttempt), 'worker_shutdown')
-  assert.deepEqual(attemptOutcome(stepReasonOnly, second), { state: 'failed', reason: null })
+  assert.deepEqual(attemptOutcome(harnessMismatch, second), { state: 'failed', reason: 'nonzero_exit' })
+  assert.equal(attemptOutcome(stepReasonOnly, second), null)
   assert.equal(attemptOutcome(pageEvents, active), null)
   assert.equal(attemptOutcome(pageEvents, missing), null)
   assert.match(secondCard, /Failed.*Reason harness_error/u)
@@ -172,7 +178,7 @@ await test('attempt outcomes surface each attempt reason without borrowing acros
   assert.doesNotMatch(firstSummary, new RegExp(first, 'u'))
   assert.match(distinctCard, /Failed.*Reason nonzero_exit/u)
   assert.doesNotMatch(distinctCard, /worker_shutdown/u)
-  assert.doesNotMatch(stepOnlySummary, /worker_shutdown/u)
+  assert.equal(stepOnlySummary, '')
   assert.equal(unsettled, '')
   assert.equal(absent, '')
 })

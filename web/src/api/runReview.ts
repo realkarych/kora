@@ -284,6 +284,10 @@ export function earliestExpiry(current: number | null, entry?: Record<string, un
   return current === null ? next : Math.min(current, next)
 }
 
+export function isExpired(expires: number | null | undefined) {
+  return expires != null && expires <= Date.now()
+}
+
 function isDecisionOlder(
   candidate: { at: string; reject: boolean },
   current: { at: string; reject: boolean },
@@ -295,6 +299,11 @@ function isDecisionOlder(
 }
 
 export function reconcileStop(view: Review, benchmarkKey: string, entry?: Record<string, unknown> | null): Review {
+  if (entry != null) {
+    if (!isRecord(entry) || entry.action !== 'stop' || entry.benchmark_key !== benchmarkKey) throw new Error()
+    if (entry.matrix != null && (!isRecord(entry.matrix) || entry.matrix.state !== 'cancelled')) throw new Error()
+    if (entry.comparison != null && (!isRecord(entry.comparison) || entry.comparison.state !== 'cancelled')) throw new Error()
+  }
   const expires = earliestExpiry(view.expires, entry)
   const running = view.running.filter(id => id !== benchmarkKey)
   const matrices = isRecord(entry) && isRecord(entry.matrix)
@@ -364,6 +373,18 @@ export function reconcileReviewReceipt(
   const entryKeys = key && !alreadyKnown ? [key, ...view.entryKeys] : view.entryKeys
   if (action === 'stop' && isRecord(operation) && typeof operation.benchmark_key === 'string') {
     return { ...reconcileStop(view, operation.benchmark_key, response.entry), entryKeys, expires }
+  }
+  if (action === 'matrix_run') {
+    if (response.entry.action !== 'matrix_run' || !key || !entryAt || !isRecord(response.entry.matrix)) throw new Error()
+    const completed = matrix(response.entry.matrix, key, entryAt)
+    const running = completed.state === 'running'
+      ? (view.running.includes(key) ? view.running : [key, ...view.running])
+      : view.running.filter(id => id !== key)
+    const existing = view.matrices.some(report => report.key === key)
+    const matrices = existing
+      ? view.matrices.map(report => report.key === key ? completed : report)
+      : [completed, ...view.matrices]
+    return { ...view, entryKeys, expires, running, matrices }
   }
   if (action === 'assess' && response.entry.assessment) {
     const saved = assessment(scope.run, response.entry.assessment)

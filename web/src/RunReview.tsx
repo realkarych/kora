@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { classifyReviewFailure, earliestExpiry, exchangeReview, parseReview, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
+import { classifyReviewFailure, earliestExpiry, exchangeReview, isExpired, parseReview, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
 import { csrfToken } from './api/currentSession'
 import { plainLabel, recordingLimit, type Matrix } from './api/benchmark'
 import { isRecord } from './api/runEvents'
@@ -74,15 +74,14 @@ export default function RunReview(scope: Props) {
   }
 
   function markCancelled(key: string, entry: Record<string, unknown> | null = null) {
+    if (!currentView.current || !currentView.current.operator || scope.marker !== csrfToken()) return
     const entryExpires = earliestExpiry(null, entry)
-    const reconciled = currentView.current ? reconcileStop(currentView.current, key, entry) : null
-    const now = Date.now()
-    if ((reconciled?.expires !== null && reconciled?.expires !== undefined && reconciled.expires <= now)
-      || (entryExpires !== null && entryExpires <= now)) {
+    const reconciled = reconcileStop(currentView.current, key, entry)
+    if (isExpired(reconciled.expires) || isExpired(entryExpires)) {
       expireReview()
       return
     }
-    if (reconciled) setReview(reconciled)
+    setReview(reconciled)
     const seq = ++requestSeq.current
     const existing = stoppedKeys.current.get(key)
     if (entry !== null || !existing) {
@@ -95,6 +94,50 @@ export default function RunReview(scope: Props) {
       if (oldest !== undefined && oldest !== key) stoppedKeys.current.delete(oldest)
     }
     syncCancelledKeys()
+  }
+
+  function applyReview(next: Review) {
+    const latestView = currentView.current
+    const focusedKey = document.activeElement instanceof Element
+      ? document.activeElement.closest('[data-benchmark-key]')?.getAttribute('data-benchmark-key') ?? null
+      : null
+    const previousLatest = latestView?.matrices.find(report => report.state === 'finished')?.key ?? null
+    const nextLatest = next.matrices.find(report => report.state === 'finished')?.key ?? null
+    const visible = new Set(next.matrices.map(item => item.key))
+    const hasOlder = next.matrices.filter(item => item.state === 'finished').length > 1
+    const wasFeatured = focusedKey !== null && latestView !== null
+      && latestView.matrices.some(report => report.key === focusedKey
+        && (report.state !== 'finished' || report.key === previousLatest))
+    const movedFocused = wasFeatured && focusedKey !== nextLatest
+      && next.matrices.some(item => item.key === focusedKey && item.state === 'finished')
+    if (!hasOlder) {
+      restoreHistoryKey.current = null
+      setHistoryOpen(false)
+    } else if (movedFocused) {
+      restoreHistoryKey.current = focusedKey
+      setHistoryOpen(true)
+    }
+    setOpenMatrices(previous => {
+      const retained = new Set([...previous].filter(key => visible.has(key)))
+      if (movedFocused) retained.add(focusedKey)
+      return retained.size === previous.size && !movedFocused ? previous : retained
+    })
+    setAxes(previous => {
+      const retained = new Map([...previous].filter(([key]) => visible.has(key)))
+      return retained.size === previous.size ? previous : retained
+    })
+    setReview(next)
+  }
+
+  function markFinished(entry: Record<string, unknown>) {
+    if (!currentView.current || !currentView.current.operator || scope.marker !== csrfToken()) return
+    const reconciled = reconcileReviewReceipt(reviewScope, currentView.current, 'matrix_run', { action: 'matrix_run' }, { entry })
+    if (!reconciled) return
+    if (isExpired(reconciled.expires)) {
+      expireReview()
+      return
+    }
+    applyReview(reconciled)
   }
 
   function clearCancelled() {
@@ -225,11 +268,6 @@ export default function RunReview(scope: Props) {
       const data = await exchangeReview(reviewScope, request.signal)
       if (!request.signal.aborted) {
         let next = parseReview(scope, data)
-        const latestView = currentView.current
-        const focusedKey = document.activeElement instanceof Element
-          ? document.activeElement.closest('[data-benchmark-key]')?.getAttribute('data-benchmark-key') ?? null
-          : null
-        const previousLatest = latestView?.matrices.find(report => report.state === 'finished')?.key ?? null
         let reconciled = false
         for (const [pendingSlot, pending] of pendingKeys.current) {
           if (next.entryKeys.includes(pending.id)) {
@@ -286,31 +324,7 @@ export default function RunReview(scope: Props) {
             return
           }
         }
-        const nextLatest = next.matrices.find(report => report.state === 'finished')?.key ?? null
-        const visible = new Set(next.matrices.map(item => item.key))
-        const hasOlder = next.matrices.filter(item => item.state === 'finished').length > 1
-        const wasFeatured = focusedKey !== null && latestView !== null
-          && latestView.matrices.some(report => report.key === focusedKey
-            && (report.state !== 'finished' || report.key === previousLatest))
-        const movedFocused = wasFeatured && focusedKey !== nextLatest
-          && next.matrices.some(item => item.key === focusedKey && item.state === 'finished')
-        if (!hasOlder) {
-          restoreHistoryKey.current = null
-          setHistoryOpen(false)
-        } else if (movedFocused) {
-          restoreHistoryKey.current = focusedKey
-          setHistoryOpen(true)
-        }
-        setOpenMatrices(previous => {
-          const retained = new Set([...previous].filter(key => visible.has(key)))
-          if (movedFocused) retained.add(focusedKey)
-          return retained.size === previous.size && !movedFocused ? previous : retained
-        })
-        setAxes(previous => {
-          const retained = new Map([...previous].filter(([key]) => visible.has(key)))
-          return retained.size === previous.size ? previous : retained
-        })
-        setReview(next)
+        applyReview(next)
       }
     } catch (error) {
       if (!request.signal.aborted) {
@@ -402,6 +416,7 @@ export default function RunReview(scope: Props) {
         cancelledKeys={cancelledKeys}
         isStopped={key => stoppedKeys.current.has(key)}
         markStopped={markCancelled}
+        markFinished={markFinished}
         refresh={requestRefresh} invalidate={clearReview} />}
       {featuredMatrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
         setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />)}
@@ -472,7 +487,7 @@ export default function RunReview(scope: Props) {
         }}>
           <label>Reviewed pairs from Git · example and candidate_run_id<textarea required name="cases" maxLength={60000}
             disabled={busy} onChange={() => { setPlan(null) }} /></label>
-          <label>Optional USD threshold<input name="soft_usd" inputMode="decimal" onChange={() => { setPlan(null) }} /></label>
+          <label>Optional USD threshold<input name="soft_usd" inputMode="decimal" disabled={busy} onChange={() => { setPlan(null) }} /></label>
           <button disabled={busy}>Preview comparison</button>
         </form>
       </details>}

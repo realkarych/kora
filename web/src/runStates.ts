@@ -75,11 +75,9 @@ export function waitTimedOut(event: RunEvent, events: RunEvent[]) {
 export type AttemptOutcomeState = 'succeeded' | 'failed' | 'cancelled' | 'lost'
 
 export function attemptOutcome(events: RunEvent[], attempt: string): { state: AttemptOutcomeState; reason: string | null } | null {
-  const matches = events.filter(event => event.attempt_id === attempt)
-  const attemptEnd = matches.find(event => event.kind.startsWith('attempt.') && settlement(event))
-  const end = attemptEnd ?? matches.find(settlement)
+  const end = events.find(event => event.attempt_id === attempt && event.kind.startsWith('attempt.') && settlement(event))
   if (!end) return null
   const suffix = end.kind.slice(end.kind.indexOf('.') + 1)
   if (suffix !== 'succeeded' && suffix !== 'failed' && suffix !== 'cancelled' && suffix !== 'lost') return null
-  return { state: suffix, reason: attemptEnd ? eventReason(attemptEnd) ?? null : null }
+  return { state: suffix, reason: eventReason(end) ?? null }
 }

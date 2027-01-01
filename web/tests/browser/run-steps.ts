@@ -238,6 +238,35 @@ async function inspectAttemptOutcomes(page: Page, show: (events: typeof latest) 
     await dialog.waitFor({ state: 'detached' })
   }
   assert.equal(reads.length, before)
+
+  const stepHarness = { ...row(9, 'node.failed', node, retry), at: '2026-12-16T09:00:01.123456Z', reason: 'harness_error' }
+  const attemptExit = { ...row(8, 'attempt.failed', node, retry), at: '2026-12-16T09:00:00.123456Z', reason: 'nonzero_exit' }
+  show([stepHarness, attemptExit, ready])
+  const reloadedMismatch = page.waitForResponse(response => response.url().includes('/events'))
+  await page.getByRole('button', { name: 'Reload latest' }).click()
+  await reloadedMismatch
+  await page.locator('.history-list').getByText('nonzero_exit').waitFor()
+  await opener.press('Enter')
+  await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
+
+  assert.equal(await dialog.locator('.step-actions p').innerText(), 'Check the events for this step.')
+  assert.match(await dialog.getByRole('button', { name: /Inspect attempt/u }).innerText(), /Failed[\s\S]*Reason nonzero_exit/u)
+  assert.doesNotMatch(await dialog.getByRole('button', { name: /Inspect attempt/u }).innerText(), /harness_error/u)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+
+  show([stepHarness, ready])
+  const reloadedStepOnly = page.waitForResponse(response => response.url().includes('/events'))
+  await page.getByRole('button', { name: 'Reload latest' }).click()
+  await reloadedStepOnly
+  await page.locator('.history-list').getByText('nonzero_exit').waitFor({ state: 'detached' })
+  await opener.press('Enter')
+  await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
+
+  assert.equal(await dialog.locator('.attempt-outcome').count(), 0)
+  assert.equal(await dialog.locator('.step-actions p').innerText(), 'Check the events for this step.')
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
 }
 
 async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
