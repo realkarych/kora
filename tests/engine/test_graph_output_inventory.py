@@ -221,6 +221,33 @@ def test_inventory_limits_repeated_type_work_even_with_small_contracts() -> None
     assert writes == reads == [8, 7]
 
 
+def test_shared_sources_still_charge_the_entire_comparison_copy() -> None:
+    arguments = inventory_arguments(skeleton_ir())
+    binding = publication_binding()
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    source = len(arguments[0]) + canonical_size(arguments[1])
+    paths = sum(canonical_size(entry["path"]) for entry in saved)
+    exact = 3 * source + 2 * paths + 2 * len(text) + VIEW_BYTES
+
+    built = build_graph_output_inventory(
+        *arguments, binding=binding, max_encoded_bytes=exact
+    )
+    restored = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=exact)
+    with pytest.raises(OutputInventoryExceeded) as short:
+        build_graph_output_inventory(
+            *arguments, binding=binding, max_encoded_bytes=exact - 1
+        )
+    with pytest.raises(GraphValueRejected) as read:
+        read_graph_output_inventory(*arguments, saved, max_encoded_bytes=exact - 1)
+
+    assert len(saved) == 4
+    assert (len(saved) + 1) * source + paths < exact
+    assert built == restored == text
+    assert short.value.reason is read.value.reason is GraphValueFailure.BUDGET
+    assert type(read.value) is GraphValueRejected
+
+
 @pytest.mark.parametrize("value", [{"n": 1 << 20_000}, {"v": [1, 2, 3]}, {"a": {}}])
 def test_budget_failure_origin_survives_nested_encoding(value: JsonObject) -> None:
     limit = 6 if "n" not in value else 100
