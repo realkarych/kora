@@ -59,14 +59,18 @@ async def test_single_dispatcher_checks_exact_closed_grant_once(
                 )
             ]
         ((sql, parameters),) = statements
+        encoded: str | None = None
         if database.dialect is Dialect.SQLITE:
             plan = await reader.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, parameters)
             encoded = str(plan.all())
-            assert "SEARCH attempt_dispatcher USING INDEX" in encoded
-            assert "SCAN attempt_dispatcher" not in encoded
-            assert parameters.count(limits.dispatcher_row) == 1
-            assert parameters.count(2 * HEARTBEAT_VALUE_BYTES) == len(fields)
 
+    assert database.units_in_flight() == 0
+    if database.dialect is Dialect.SQLITE:
+        assert encoded is not None
+        assert "SEARCH attempt_dispatcher USING INDEX" in encoded
+        assert "SCAN attempt_dispatcher" not in encoded
+        assert parameters.count(limits.dispatcher_row) == 1
+        assert parameters.count(2 * HEARTBEAT_VALUE_BYTES) == len(fields)
     assert len(missed_queries) == len(misses)
     assert misses == [(), (), ()]
     assert found == batch
