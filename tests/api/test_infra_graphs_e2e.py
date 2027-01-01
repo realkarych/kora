@@ -147,7 +147,7 @@ def project(root: Path) -> PersonalRepositories:
                 "project": {
                     "path": str(repo),
                     "refs": ["master"],
-                    "commands": {"suite": profile},
+                    "commands": {"verify_change": profile},
                 }
             }
         ),
@@ -181,6 +181,8 @@ def test_coding_recipes_publish_the_reviewed_change_and_full_report(
             "output": "summary",
         }
     )
+    assert child(nodes, "verify", "config")["cmd"] == ["kora-profile", "verify_change"]
+    assert child(nodes, "verify", "config")["timeout_seconds"] == 1200
     assert publish["change"] == {"type": "VcsRef", "from": "edit", "output": "change"}
     assert review["tests_passed"] == child(nodes, "approved", "inputs", "tests_passed")
     assert review["tests_passed"] == {
@@ -459,7 +461,7 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
                 "project": {
                     "path": str(repo),
                     "refs": ["master"],
-                    "commands": {"suite": suite_profile},
+                    "commands": {"verify_change": suite_profile},
                 }
             }
         ),

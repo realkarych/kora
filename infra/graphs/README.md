@@ -20,7 +20,16 @@ In either coding graph, read `audit`, `refute`, `edit`, `verify`, `review` and `
 
 ## Configure the service
 
-- For [dead code](dead_code/graph.py) and [component hardening](component_hardening/graph.py), register the repository as `project`. Allow the live ref `master` and a trusted `suite` command. Both examples allow 20 minutes for this command. If you change `timeout_seconds` in the graph, set the profile’s `max_timeout_seconds` to at least that value. For example, set `KORA_REPOSITORIES` to `{"project":{"path":"/absolute/path/to/repo","refs":["master"],"commands":{"suite":{"argv":["uv","run","--offline","--locked","pytest"],"max_timeout_seconds":1200}}}}`. Keep local master current or configure the registered upstream. Edit the component IDs and paths to match your project.
+Use the same Personal directory in the service and client shells. For a standard local installation, leave `KORA_URL`, `KORA_TOKEN`, `KORA_CA_BUNDLE` and `KORA_MCP_TOKEN` unset and select the directory explicitly. Replace the path if you started Personal elsewhere.
+
+```sh
+export KORA_STATE_DIR="$HOME/.local/share/kora/personal"
+```
+
+Configure only what your chosen graph needs.
+
+- For [dead code](dead_code/graph.py) and [component hardening](component_hardening/graph.py), register the repository as `project`. Allow the live ref `master` and a trusted `verify_change` command. Both examples give the tests 20 minutes. For example, set `KORA_REPOSITORIES` to `{"project":{"path":"/absolute/path/to/repo","refs":["master"],"commands":{"verify_change":{"argv":["uv","run","--offline","--locked","pytest"],"max_timeout_seconds":1200}}}}`. Keep local master current or configure the registered upstream. Edit the component IDs and paths to match your project.
+- If you already use the earlier `suite` profile, keep its original command and timeout. Add `verify_change` alongside it. Kora checks the original command profile when you read saved results. Changing or removing it can make them unreadable.
 - Configure [Personal publisher bindings](../../docs/src/content/docs/extensions.md) in the private file named by `KORA_PERSONAL_PUBLISHERS`. Use `github:reviews` with the matching base branch for drafts. For [video ideas](video_ideas/graph.py) use `github_issue:tracker` with existing labels `type:enhancement` and `type:design`. Both destinations send receipts to the Personal Inbox. Neither example requests a GitHub mention. Grant direct publishing only to the service. Keep credentials out of agent inputs and use a dedicated account with no publishing tools in the reader's profile.
 - Set `KORA_MEDIA_ROOT` to an absolute directory outside Git. Have a trusted local feed place complete videos in a subdirectory per channel, such as `talks/123.mp4`. Use immutable unique filenames. Kora scans those folders each run. It does not download videos. Put trusted `ffprobe` and `ffmpeg` binaries on the service PATH. The graph uses `MediaMode.FRAMES` with up to four timestamped images and no audio. Check the image hashes in the attempt trace. Keep the reader separate from GitHub publishing credentials.
 - Restart the service after changing settings. Run `kora preflight infra/graphs/video_ideas/graph.py --json` and repeat for the graphs you intend to use. Resolve missing capabilities before deploying. Local checks do not verify remote access.
@@ -61,7 +70,7 @@ kora schedule set video_ideas --graph-version "$version" \
   --param 'channels=["talks","demos"]' --json
 ```
 
-The graph selects up to ten unseen paths in sorted order and reads two at a time. Both the frame reader and the curator use `Codex(tools=False)`. To use Pi, import `Pi` from `kora.harness` and specify a model available to your subscription, for example `Pi(model="gpt-6.2-sol", tools=False)`. The curator runs once when there are observations. It uses the supplied observations and optional `author_context` to combine related proposals and discard known work. It can return up to three ideas.
+The graph selects up to ten unseen paths in sorted order. It allows up to two concurrent reads. The built-in Personal worker runs one at a time. Both the frame reader and the curator use `Codex(tools=False)`. To use Pi, import `Pi` from `kora.harness` and specify a model available to your subscription, for example `Pi(model="gpt-6.2-sol", tools=False)`. The curator runs once when there are observations. It uses the supplied observations and optional `author_context` to combine related proposals and discard known work. It can return up to three ideas.
 
 To supply context, pass a second parameter like `--param 'author_context={"project":"A local task runner","ideas":[{"idea":"Show elapsed time","status":"resolved","source":"release notes"}]}'`. Describe your project in up to 800 characters. Supply up to eight entries with status `existing`, `resolved` or `rejected`. Each `idea` and optional `source` can contain up to 160 characters. Use only information you can share with the model. Neither model step queries GitHub.
 
@@ -81,7 +90,7 @@ kora trigger component_hardening --graph-version "$code_version" \
   --param 'focus="Check repeated option parsing"' --json
 ```
 
-Both coding graphs pass the run parameters as `scope` to `audit`, `refute`, `edit` and `review`. The prompts ask each agent to honor user filters. In `component_hardening`, they restrict production edits to the selected rotation target and allow related tests in the usual test directory. These instructions do not enforce file access or patch boundaries. Check the diff independently before merging a draft. The `suite` command can enforce fixed path restrictions on the changed tree. It receives no run parameters. Checking the selected target in that command requires a separate trusted source for the target.
+Both coding graphs pass the run parameters as `scope` to `audit`, `refute`, `edit` and `review`. The prompts ask each agent to honor user filters. In `component_hardening`, they restrict production edits to the selected rotation target and allow related tests in the usual test directory. These instructions do not enforce file access or patch boundaries. Check the diff independently before merging a draft. The `verify_change` command can enforce fixed path restrictions on the changed tree. It receives no run parameters. Checking the selected target in that command requires a separate trusted source for the target.
 
 `audit` proposes one change and `refute` checks it against the unchanged tree. Both must name the retained coverage for a proposed test removal. After an approved edit, `review` checks the changed tree against the proposal, the independent evidence and the suite’s `passed` flag. Publication requires a passing suite and approval from `review`. The publisher checks the full report against the proposed change. A clean audit produces no draft. An unapproved edit skips `verify`, `review` and publication and returns a `no_change` note.
 

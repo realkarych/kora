@@ -136,7 +136,7 @@ and leave the tree unchanged. Do not commit or publish.""",
         otherwise=unchanged,
     )
     check = node.command(
-        "verify", profile="suite", workspace=edit.change, timeout_seconds=1200
+        "verify", profile="verify_change", workspace=edit.change, timeout_seconds=1200
     )
     no_change = node.transform(
         "no_change",
