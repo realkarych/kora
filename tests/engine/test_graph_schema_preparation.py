@@ -26,6 +26,8 @@ from kora.ir.structured_schema_input import (
     PreparedStructuredSchemaInput,
     StructuredSchemaPreparationRefusal,
 )
+from tests.engine.graph_inventory_cases import inventory_arguments
+from tests.engine.graph_output_cases import LIMIT, output_document
 from tests.engine.graph_schema_cases import (
     declaration,
     input_size,
@@ -34,6 +36,7 @@ from tests.engine.graph_schema_cases import (
 )
 from tests.ir.structured_schema_cases import normalized_input, reachable_container_ids
 from tests.ir.support import deep_data
+from tests.support.output_bindings import publication_binding
 
 
 def test_graph_schema_preparation_selects_exact_closure() -> None:
@@ -484,6 +487,18 @@ def test_checked_inventory_sources_hash_equality_and_forgery() -> None:
     second, _ = check_inventory_sources(ir, text)
     candidate = schema_candidate({"type": "string"})
     size = input_size(ir, records, candidate)
+    wait_raw = output_document("wait_event")
+    wait_ir, wait_saved = inventory_arguments(wait_raw)
+    wait_checked, wait_records = check_inventory_sources(
+        wait_ir, array_text(wait_saved, TextBudget(LIMIT))
+    )
+    wait_inputs = DecodedOutputInputs(
+        wait_raw,
+        wait_records,
+        ["graph", "nodes", "producer", "outputs", "event"],
+        LIMIT,
+    )
+    policy = publication_binding().policy()
 
     class ForgedSources(CheckedInventorySources):
         def __init__(self) -> None:
@@ -492,6 +507,7 @@ def test_checked_inventory_sources_hash_equality_and_forgery() -> None:
     forged = ForgedSources()
 
     checked_schema({"type": "string"}, {}, checked=first)
+    derived = derive_output(wait_inputs, policy, checked=wait_checked)
     with pytest.raises(AttributeError):
         first.__init__(ir, text, issuer=object())
     with pytest.raises(TypeError):
@@ -507,19 +523,11 @@ def test_checked_inventory_sources_hash_equality_and_forgery() -> None:
     with pytest.raises(GraphValueRejected) as forged_schema:
         checked_schema({"type": "string"}, {}, checked=forged)
     with pytest.raises(GraphValueRejected) as forged_derive:
-        derive_output(
-            DecodedOutputInputs(
-                {},
-                cast(list[JsonObject], records),
-                ["graph", "nodes", "a", "outputs", "b"],
-                100,
-            ),
-            {},
-            checked=forged,
-        )
+        derive_output(wait_inputs, policy, checked=forged)
 
     assert first == second
     assert hash(first) == hash(second)
+    assert derived
     assert forged_prepare.value.reason is GraphValueFailure.INVALID
     assert forged_inline.value.reason is GraphValueFailure.INVALID
     assert forged_schema.value.reason is GraphValueFailure.INVALID
