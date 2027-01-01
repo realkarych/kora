@@ -13,6 +13,7 @@ from kora.graph import (
     branch,
     graph,
     node,
+    select,
 )
 from kora.harness import Codex
 from kora.policy import Retry
@@ -26,10 +27,6 @@ class Finding(BaseModel):
 class Decision(BaseModel):
     evidence: str
     approved: bool
-
-
-class Tests(BaseModel):
-    passed: bool
 
 
 class Note(BaseModel):
@@ -132,7 +129,7 @@ def component_hardening() -> None:
         harness=Codex(),
         workspace=edit.change,
         inputs=[
-            Input("tests", check.report),
+            Input("tests_passed", select(check.report, "passed")),
             Input("edit", edit.summary),
             Input("finding", audit.summary),
         ],
@@ -163,20 +160,14 @@ def component_hardening() -> None:
         op=Project([Copy("reason", "review.evidence")]),
         output_schema=Note,
     )
-    verified = node.transform(
-        "verified",
-        inputs=[Input("report", check.report)],
-        op=Project([Copy("passed", "report.passed")]),
-        output_schema=Tests,
-    )
     branch(
         "approved",
         inputs=[
             Input("edit", edit.summary),
             Input("review", review.summary),
-            Input("check", verified.output),
+            Input("tests_passed", select(check.report, "passed")),
         ],
-        when="inputs.edit.approved && inputs.review.approved && inputs.check.passed",
+        when="inputs.edit.approved && inputs.review.approved && inputs.tests_passed",
         then=publish,
         otherwise=withheld,
     )
