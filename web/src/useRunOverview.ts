@@ -11,8 +11,8 @@ import { topologyEnabled } from './useTopology'
 const eventLimit = topologyEnabled ? 100 : 20
 const pageLimit = 10
 
-type Scope = Pick<RunScope, 'namespace' | 'run' | 'marker' | 'expire'> & { onAccessLost: () => void }
-type Session = Scope & { onDenied: (id: string | null) => void }
+export type EventScope = Pick<RunScope, 'namespace' | 'run' | 'marker' | 'expire'> & { onAccessLost: () => void }
+type Session = EventScope & { onDenied: (id: string | null) => void }
 type Continuation = { cursor: string; before: string }
 type Snapshot = {
   earlier: boolean
@@ -110,7 +110,7 @@ type State = {
   stale?: boolean
 }
 
-export function useRunOverview(scope: Scope, page: ListRunEventsResponse | undefined, historical: boolean,
+export function useRunOverview(scope: EventScope, page: ListRunEventsResponse | undefined, historical: boolean,
   denied: (id: string | null) => void) {
   const [state, show] = useState<State>()
   const active = useRef<AbortController | null>(null)

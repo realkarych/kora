@@ -3,11 +3,14 @@ import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { AttemptHistory, HistoryTime } from './EventInspector'
 import './eventId.css'
-import { attemptOutcome, eventReason, failureReason, settlement, terminal, waitTimedOut } from './runStates'
+import { settlement, terminal } from './runStates'
+import { ResultLink, StepFailure } from './StepActions'
 import { stepKind } from './stepEvidence'
 import EventRow from './EventRow'
 import { checkedSelection, exactEvent, type Inspection } from './runInspection'
-import { readEventPage, useRunOverview } from './useRunOverview'
+import { useRunOverview } from './useRunOverview'
+import { useHistoryFocus } from './useHistoryFocus'
+import { useHistoryRefresh, useHistoryRequests, type HistoryAction } from './useHistoryRequests'
 import Icon from './Icon'
 import { shortId } from './identifiers'
 import RunTools from './RunTools'
@@ -28,7 +31,7 @@ import ActionStatus from './ActionStatus'
 import './artifacts.css'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
-import { inView, restoreFocus, type GraphPosition, type RunNavigation } from './runNavigation'
+import { restoreFocus, type GraphPosition, type RunNavigation } from './runNavigation'
 import { historyFailure } from './historyFailure'
 import { csrfToken } from './api/currentSession'
 
@@ -58,23 +61,6 @@ function Notice({ failure, canPoll }: { failure: Failure; canPoll: boolean }) {
   </>
 }
 
-function ResultLink({ inspector, jump }: { inspector: boolean; jump: () => void }) {
-  const [visible, update] = useState(false)
-  const [focused, focus] = useState(false)
-  useLayoutEffect(() => {
-    const heading = document.getElementById('run-result')
-    if (!heading || inspector) return
-    const observer = new IntersectionObserver(([entry]) => { update(!!entry?.isIntersecting && entry.intersectionRatio === 1) },
-      { rootMargin: '0px 0px -64px 0px', threshold: 1 })
-    observer.observe(heading)
-    return () => { observer.disconnect() }
-  }, [inspector])
-  return (!visible || focused) && <button className="graph-link" type="button" onClick={jump}
-    onFocus={() => { focus(true) }} onBlur={() => { focus(false) }}>
-    View run result <Icon name="arrow" size={15} />
-  </button>
-}
-
 type TimelineProps = Scope & {
   access: ResultAccess
   unlisted: boolean
@@ -99,8 +85,6 @@ export default function RunTimeline({
   revokeReview, denyTranscripts, navigation, visit, graphRuns, newRun,
 }: TimelineProps) {
   const [view, setView] = useState<View>({ kind: 'loading' })
-  const [polling, setPolling] = useState(false)
-  const poll = useRef<AbortController | null>(null)
   const [observedEnd, setObservedEnd] = useState<ReturnType<typeof terminal>>()
   const [revision, revise] = useState(0)
   const [usage, setUsage] = useState(false)
@@ -116,19 +100,22 @@ export default function RunTimeline({
   const [origin, follow] = useState<Origin | null>(null)
   const returning = useRef<Origin | null>(null)
   const moving = useRef<{ previous: string | null; revalidating: boolean } | null>(null)
-  const owned = useRef<AbortController | null>(null)
   const requested = useRef<string | null>(null)
-  const earlier = useRef<HTMLButtonElement>(null)
-  const latest = useRef<HTMLButtonElement>(null)
-
-  const retryButton = useRef<HTMLButtonElement>(null)
-  const heading = useRef<HTMLHeadingElement>(null)
   const [tabs, setTabs] = useState<HTMLDivElement | null>(null)
   const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
   const tools = useRef<HTMLDivElement>(null)
-  const restore = useRef<'history' | 'cancellation' | 'step' | null>(null)
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
+  const onAccessLost = useCallback(() => {
+    flushSync(() => {
+      if (marker !== csrfToken()) expire()
+      else denyTrace(true)
+    })
+  }, [marker, expire])
+
+  const scope = { namespace, run, marker, expire, onAccessLost }
+  const requests = useHistoryRequests(scope)
+  const { polling, begin, abort, stopPoll } = requests
   const displayed = 'displayed' in view ? view.displayed : undefined
   if (unlisted && displayed) {
     setObservedEnd(undefined)
@@ -140,13 +127,11 @@ export default function RunTimeline({
   useLayoutEffect(() => {
     if (view.kind === 'unlisted') {
       navigation.clear()
-      owned.current?.abort()
-      owned.current = null
+      abort()
       moving.current = null
       returning.current = null
       restoring.current = null
       requested.current = null
-      restore.current = 'history'
     }
     if (!displayed) return
     navigation.display({ cursor: displayed.cursor, selection, graph: () => graph.current?.() })
@@ -156,56 +141,17 @@ export default function RunTimeline({
       if (!position.selection || selection) window.scrollTo(0, position.offset)
     }
     return () => { navigation.display(null) }
-  }, [displayed, view.kind, navigation, selection, suspended])
+  }, [displayed, view.kind, navigation, selection, suspended, abort])
 
-  useLayoutEffect(() => {
-    if (view.kind === 'loading' || !restore.current) return
-    const mode = restore.current
-    restore.current = null
-    if (suspended || document.querySelector('dialog[open]')) return
-    if (mode === 'cancellation') {
-      if (document.activeElement === document.body) restoreFocus(document.getElementById('check-cleanup') ?? heading.current)
-      return
-    }
-    if (mode === 'step') {
-      const active = document.activeElement
-      if (!active || active === document.body || active.id === 'step-title' || active.closest('.step-paging')) {
-        restoreFocus(document.getElementById('step-title') ?? heading.current)
-      }
-      return
-    }
-    const target = view.kind === 'ready' ? heading.current : retryButton.current ?? latest.current ?? heading.current
-    target?.focus()
-  }, [view, suspended])
-
-  const stopPoll = useCallback(() => {
-    if (!poll.current) return
-    poll.current.abort()
-    if (owned.current === poll.current) owned.current = null
-    poll.current = null
-    setPolling(false)
-  }, [])
-
-  const onAccessLost = useCallback(() => {
-    flushSync(() => {
-      if (marker !== csrfToken()) expire()
-      else denyTrace(true)
-    })
-  }, [marker, expire])
+  const { earlier, latest, retryButton, heading, focusHistory, trackFocus } = useHistoryFocus(view, suspended)
 
   const load = useCallback(async (
     cursor: string | null,
-    action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' | 'poll' | 'result' | Inspection = 'read',
+    action: HistoryAction = 'read',
     fromStep = false,
   ) => {
-    if (action !== 'poll') stopPoll()
-    if (action === 'result' && owned.current) {
-      owned.current.abort()
-      owned.current = null
-    }
-    if (owned.current !== null) return
-    const admitted = csrfToken()
-    if (admitted !== marker) { expire(); return }
+    const request = begin(action)
+    if (!request) return
     const revalidate = action === 'focus'
     if (revalidate) {
       setInputsDenied(false)
@@ -225,39 +171,13 @@ export default function RunTimeline({
     const quiet = !fromStep && cursor === null && (action === 'cost' || action === 'read' || action === 'result'
       || (action === 'traverse' && !returning.current))
     if (!revalidate && action !== 'poll') select(null)
-    const request = new AbortController()
-    owned.current = request
-    let keepStepFocus = fromStep
-    const movedFocus = (event: FocusEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('.step-paging')) keepStepFocus = false
-    }
-    const cleanupFocus = () => {
-      if (fromStep) document.removeEventListener('focusin', movedFocus, true)
-    }
-    if (fromStep) document.addEventListener('focusin', movedFocus, true)
-    const stepFocusEligible = () => {
-      const active = document.activeElement
-      return keepStepFocus && (!active || active === document.body || active.id === 'step-title' || !!active.closest('.step-paging'))
-    }
-    if (action === 'poll') {
-      poll.current = request
-      setPolling(true)
-    } else setView(previous => ({ kind: 'loading', revalidating: revalidate, quiet,
+    const focus = trackFocus(fromStep, request.signal)
+    if (action !== 'poll') setView(previous => ({ kind: 'loading', revalidating: revalidate, quiet,
       displayed: 'displayed' in previous ? previous.displayed : undefined,
       reload: previous.kind === 'ready' || previous.reload,
       retry: previous.kind !== 'ready' && previous.retry }))
-    const timer = quiet || action === 'poll' ? undefined : window.setTimeout(() => {
-      if (owned.current === request) setView(view => view.kind === 'loading' && !view.displayed
-        ? { ...view, label: 'Loading events…' } : view)
-    }, 1000)
-    request.signal.addEventListener('abort', () => {
-      window.clearTimeout(timer)
-      cleanupFocus()
-    }, { once: true })
-    const finishPoll = () => {
-      if (poll.current !== request) return
-      poll.current = null
-      setPolling(false)
+    const delayed = quiet || action === 'poll' ? undefined : () => {
+      setView(view => view.kind === 'loading' && !view.displayed ? { ...view, label: 'Loading events…' } : view)
     }
     const fail = (failure: Failure) => {
       restoring.current = null
@@ -267,56 +187,38 @@ export default function RunTimeline({
         returning.current = null
         follow(null)
       }
-      const active = document.activeElement
-      const lostOpener = typeof action === 'object' && (!active || active === document.body || active.id === action.exact?.opener)
-      if (lostOpener || (active && (active === earlier.current || active === latest.current || active === retryButton.current
-        || active.closest('.history-layout, .open-run, .run-destination, .run-cost')))
-        || stepFocusEligible()) {
-        restore.current = 'history'
-      }
+      focus.failed(typeof action === 'object' ? action : undefined)
       setView(failure)
     }
     const onDenied = (requestId: string | null) => {
-      if (owned.current !== request || request.signal.aborted) return
-      cleanupFocus()
-      if (admitted !== csrfToken()) { expire(); return }
+      focus.release()
       moving.current = null
       navigation.clear()
-      flushSync(() => {
-        finishPoll()
-        select(null)
-        fail(historyFailure({ kind: 'denied', requestId }))
-        refreshed()
-      })
+      select(null)
+      fail(historyFailure({ kind: 'denied', requestId }))
+      refreshed()
     }
-    const read = await readEventPage({ namespace, run, marker, expire, onDenied, onAccessLost },
-      request.signal, cursor, action === 'initial')
+    const read = await request.read(cursor, onDenied, delayed)
+    focus.release()
+    if (!request.finish()) return
     const { result } = read
-    window.clearTimeout(timer)
-    cleanupFocus()
-    if (request.signal.aborted || owned.current !== request) return
-    owned.current = null
-    finishPoll()
     moving.current = null
-    const authorized = admitted === csrfToken()
+    const authorized = marker === csrfToken()
     if (result.kind !== 'page' || !authorized) select(null)
     if (!authorized) { expire(); return }
 
     if (result.kind === 'denied' || (result.kind === 'api-error' && result.status === 403)) {
-      if (stepFocusEligible()) restore.current = 'history'
+      focus.denied()
       setView(historyFailure(result))
       return
     }
     if (result.kind === 'page') {
       cursor = read.cursor
       requested.current = cursor
-      const active = document.activeElement
-      restore.current = active && active === retryButton.current ? 'history' : stepFocusEligible() ? 'step' : null
       const finished = read.latestEnd ?? terminal(result.page.items)
-      if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
+      focus.ready(!!finished, result.page.next_cursor === null)
       if (finished) setObservedEnd(finished)
       if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
-      if (result.page.next_cursor === null && active && active === earlier.current) latest.current?.focus()
       const target = returning.current
       if (target) {
         returning.current = null
@@ -324,7 +226,7 @@ export default function RunTimeline({
         const confirmed = checkedSelection(result.page, target.selection)
         select(confirmed)
         if (confirmed) restoring.current = target
-        else restore.current = 'history'
+        else focusHistory()
         const missing = target.selection.stepId ? changedStep : missingEvent
         setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
       } else {
@@ -333,7 +235,7 @@ export default function RunTimeline({
         if (requestedEvent) {
           const confirmed = checkedSelection(result.page, requestedEvent)
           select(confirmed ?? 'event-missing')
-          if (!confirmed) restore.current = 'history'
+          if (!confirmed) focusHistory()
         } else select(current => {
           if (typeof current === 'string') return current
           const before: Inspection | null = position?.selection ?? current
@@ -350,19 +252,7 @@ export default function RunTimeline({
     }
     if (revalidate) refreshed()
     return result.kind === 'page' ? result.page.items : undefined
-  }, [namespace, run, marker, expire, refreshed, navigation, stopPoll, onAccessLost])
-
-  useLayoutEffect(() => {
-    let current = true
-    const abort = () => { owned.current?.abort(); owned.current = null }
-    const focus = () => {
-      abort()
-      flushSync(() => { void load(requested.current, 'focus') })
-    }
-    queueMicrotask(() => { if (current) void load(null, 'initial') })
-    window.addEventListener('focus', focus)
-    return () => { current = false; abort(); window.removeEventListener('focus', focus) }
-  }, [load])
+  }, [begin, marker, expire, refreshed, navigation, focusHistory, trackFocus])
 
   const busy = view.kind === 'loading'
   const page = displayed?.page
@@ -376,25 +266,7 @@ export default function RunTimeline({
   const canPoll = !finished && !unlisted && !suspended && access !== 'checking' && access !== 'unavailable'
   const live = canPoll && !!page && !historical && !busy && !stale
 
-  useLayoutEffect(() => {
-    if (!live) return
-    let timer: number | undefined
-    const schedule = () => {
-      window.clearTimeout(timer)
-      if (document.visibilityState === 'visible') {
-        timer = window.setTimeout(() => {
-          if (document.visibilityState === 'visible') void load(null, 'poll')
-        }, 2500)
-      } else stopPoll()
-    }
-    schedule()
-    document.addEventListener('visibilitychange', schedule)
-    return () => {
-      window.clearTimeout(timer)
-      document.removeEventListener('visibilitychange', schedule)
-      stopPoll()
-    }
-  }, [live, page, load, stopPoll])
+  useHistoryRefresh(live ? page : undefined, requested, load, requests)
 
   const syncResult = useCallback(() => load(null, 'result'), [load])
   const freshness = (attempt = false) => page && (stale || historical) && <div className="history-freshness" data-stale={stale}>
@@ -421,12 +293,11 @@ export default function RunTimeline({
     const { previous, revalidating } = moving.current
     requested.current = previous
     moving.current = null
-    owned.current?.abort()
-    owned.current = null
+    abort()
     setView(current => current.kind === 'loading' && current.displayed
       ? { kind: 'ready', displayed: current.displayed, stale: revalidating } : current)
     if (revalidating) refreshed()
-  }, [refreshed])
+  }, [abort, refreshed])
 
   function startFollowing() {
     if (marker !== csrfToken()) { expire(); return }
@@ -452,7 +323,6 @@ export default function RunTimeline({
     denyTrace(true)
     revokeReview()
   }, [revokeReview])
-  const scope = { namespace, run, marker, expire, onAccessLost }
   const permitted = !suspended && access !== 'checking' && access !== 'unavailable'
   const inspectable = permitted && (view.kind === 'ready' || quiet) && !stale
   const paging = busy && !!page && !view.revalidating && !quiet
@@ -462,7 +332,7 @@ export default function RunTimeline({
     if (topology.definition && heading.current?.matches(':focus-visible')) {
       heading.current.scrollIntoView({ block: 'nearest' })
     }
-  }, [topology.definition])
+  }, [topology.definition, heading])
   useLayoutEffect(() => {
     if (initialGraph && graph.current) setInitialGraph(undefined)
   }, [initialGraph, topology.definition])
@@ -483,13 +353,12 @@ export default function RunTimeline({
     compareInputs: (item: Detail) => compare && <RunInputs scope={scope} page={page} compare={item} deny={denyInputs} /> }
   function denyHistory(failure: Parameters<typeof historyFailure>[0]) {
     stopPoll()
-    owned.current?.abort()
-    owned.current = null
+    abort()
     navigation.clear()
     setObservedEnd(undefined)
     select(null)
     requested.current = null
-    restore.current = 'history'
+    focusHistory()
     setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
       message: 'Access to this run was denied. Check your namespace access in Your session.' })
     refreshed()
@@ -561,39 +430,8 @@ export default function RunTimeline({
       return <ResultLink inspector={inspector} jump={() => { jump('Result') }} />
     }
     if (event.kind !== 'node.failed') return null
-    const items = page?.items ?? []
-    const reason = failureReason(event, items)
-    const stepReason = eventReason(event)
-    const kind = stepKind(topology.definition, event.node_path)
-    const attemptFailure = event.attempt_id ? attemptOutcome(items, event.attempt_id) : null
-    const nonzero = attemptFailure?.state === 'failed' && attemptFailure.reason === 'nonzero_exit'
-    let guidance: ReactNode = 'Check the events for this step.'
-    let checkExternalActions = false
-    if (reason === 'artifact_invalid') {
-      guidance = <>The step output failed validation. Check {canReadInputs && 'the run inputs and '}the step’s output schema.</>
-    } else if (reason === 'missing_message_id') {
-      guidance = 'A required ID is missing. For Merge, compare the IDs in the input named by coverage '
-        + 'with the combined IDs from the other inputs.'
-    } else if (attemptFailure?.state === 'failed' && attemptFailure.reason === 'harness_error') {
-      guidance = 'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.'
-    } else if (
-      nonzero && (stepReason == null || stepReason === 'command_failed' || stepReason === 'nonzero_exit')
-    ) {
-      guidance = kind === 'command'
-        ? 'The command exited with a nonzero status. Command output is not recorded in attempt trace. '
-          + 'Review the command profile and code before reproducing manually in isolation using the recorded revision if present.'
-        : 'The step process exited with a nonzero status. Check the step events and any saved records for this step.'
-    } else if (waitTimedOut(event, items)) {
-      guidance = 'The wait for an event timed out. A late signal cannot resume this step.'
-    } else if (kind === 'command' && reason === 'command_failed') {
-      checkExternalActions = true
-    }
-    return <div className="step-actions">
-      <p>{guidance}</p>
-      {canReadInputs && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Inputs') }}>Run inputs</button>}
-      {inspector && artifacts && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Artifacts') }}>Run artifacts</button>}
-      {checkExternalActions && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Actions') }}>Check external actions</button>}
-    </div>
+    return <StepFailure event={event} items={page?.items ?? []} kind={stepKind(topology.definition, event.node_path)}
+      canReadInputs={canReadInputs} artifacts={inspector && artifacts} jump={jump} />
   }
 
   function inspectNode(event: RunEvent, stepId?: string) {
