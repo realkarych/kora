@@ -103,7 +103,9 @@ async def _compatible_graph(
         document = GraphDocument.model_validate(checked.values.ir)
     except (GraphValueRejected, UnicodeDecodeError, ValidationError):
         return None
-    if not profile.compatible(document, recorded_routes=recorded_routes):
+    if not profile.compatible(document) and not (
+        recorded_routes and profile.compatible(document, recorded_routes=True)
+    ):
         return None
     return pin, document
 

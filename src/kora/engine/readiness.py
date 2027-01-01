@@ -258,7 +258,6 @@ def graph_readiness(
     *,
     replay_skipped: frozenset[str] = frozenset(),
     recorded: frozenset[str] = frozenset(),
-    unattempted: frozenset[str] = frozenset(),
     recorded_routes: bool = False,
 ) -> PreparedReadiness:
     personal_dag = isinstance(graph, Graph) and supported_dag(
@@ -281,7 +280,7 @@ def graph_readiness(
         is_builtin(node, "scatter") for node in graph.nodes.values()
     ):
         mapped = mapped_nodes(graph)
-        inherited = mapped_controls(graph, mapped)
+        inherited = {} if recorded_routes else mapped_controls(graph, mapped)
         for name, node in graph.nodes.items():
             slots = mapped.get(name)
             batch = None
@@ -298,17 +297,7 @@ def graph_readiness(
                 continue
             elif slots is None:
                 continue
-            aliases = inherited.get(name, ())
-            if name in recorded or (
-                name in unattempted
-                and (
-                    slots is not None
-                    or any(
-                        entry.producer in unattempted for entry in prepared[name].inputs
-                    )
-                )
-            ):
-                aliases = ()
+            aliases = () if name in recorded else inherited.get(name, ())
             predecessors = dict.fromkeys(prepared[name].predecessors)
             predecessors.update(dict.fromkeys(target_owners[path] for path in aliases))
             prepared[name] = replace(

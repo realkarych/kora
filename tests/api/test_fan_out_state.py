@@ -22,6 +22,7 @@ from kora.db.tables import (
     wait,
 )
 from kora.engine.fan_out import unseen
+from kora.engine.staging_maintenance import StagingMaintenance
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.transforms import InvalidTransform, transform
@@ -410,13 +411,14 @@ async def test_reopen_branch_controlled_fan_out_with_old_admission_wait(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("early_skip", [False, True])
+@pytest.mark.parametrize("scenario", ["pending", "early_skip", "gate_error"])
 async def test_reopen_fan_out_with_old_skip_order(
     storage_dir: Path,
     api_capture: Capture,
     preparer: DeploymentPreparer,
-    early_skip: bool,
+    scenario: str,
 ) -> None:
+    early_skip = scenario != "pending"
     prefix = MAPPED.split("    mapped =")[0]
     graph = (
         prefix.replace("Runtime, graph,", "Runtime, branch, graph,")
@@ -436,6 +438,17 @@ async def test_reopen_fan_out_with_old_skip_order(
            when="size(inputs.rows.items) == 0", then=mapped, otherwise=kept)
 """
     )
+    if scenario == "gate_error":
+        graph = (
+            graph.replace(
+                "size(inputs.rows.items) == 0", "inputs.rows.items[9].id == 'a'"
+            )
+            + """
+    independent = node.rank(
+        "independent", items=select(gate_input.output, "items"), limit=2
+    )
+"""
+        )
     rows: list[JsonValue] = [{"id": "a"}]
     if early_skip:
         rows.append({"id": "b"})
@@ -461,18 +474,57 @@ async def test_reopen_fan_out_with_old_skip_order(
                 .returning(cols.node_path)
             )
             assert set(nodes) == set(restored)
+        service = LocalService(
+            db, storage_dir / "unused", SystemClock(), api_capture.diagnostics
+        )
+        limits = service.profile.limits
+        maintenance = StagingMaintenance(
+            db,
+            limits.expiry,
+            limits.snapshot.sources.attempt_row,
+            service.clock.now,
+            service.identifiers,
+            "local",
+            personal_codex=True,
+        )
 
+        progress = await maintenance.settle_marked(
+            flow.run_id[4:],
+            deadline=asyncio.get_running_loop().time() + 10,
+            stopped=lambda: False,
+        )
+        async with db.read_snapshot() as reader:
+            kept = await reader.scalar(
+                select(cols.status).where(
+                    cols.run_id == flow.run_id[4:],
+                    cols.node_path == "kept",
+                )
+            )
     async with flow.serve() as (client, db):
         states = await flow.finished(db)
-        result = (await client.get_run_result("default", flow.run_id)).response
+        if scenario == "gate_error":
+            outcome = (await flow.conflict(client))["reason"]
+        else:
+            outcome = (
+                await client.get_run_result("default", flow.run_id)
+            ).response.status
         async with db.read_snapshot() as reader:
             seen = await reader.scalar(select(graph_state_entry.c.entry_key))
 
-    assert result.status == "succeeded"
     assert seen is None
-    assert states["kept"] == ("succeeded", 1)
-    for name in (*members, "mapped"):
+    assert progress is not early_skip
+    assert kept == "pending"
+    for name in members:
         assert states[name] == ("skipped", 0)
+    if scenario == "gate_error":
+        assert outcome == "run_failed"
+        assert states["gate"] == ("failed", 0)
+        assert states["mapped"] == ("upstream_failed", 0)
+        assert states["independent"] == ("succeeded", 1)
+    else:
+        assert outcome == "succeeded"
+        assert states["kept"] == ("succeeded", 1)
+        assert states["mapped"] == ("skipped", 0)
 
 
 @pytest.mark.asyncio
