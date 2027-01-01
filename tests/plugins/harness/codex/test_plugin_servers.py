@@ -93,9 +93,12 @@ async def test_plugin_registrations_cannot_grant_tools_or_shadow_owner(
 ) -> None:
     workspace = replace(WORKSPACE, mcp=mcp)
     granted = PLUGIN if origin == "plugin" else None
-    expected = {"plugins.sample@local.mcp_servers.extension.enabled": False}
+    expected = {
+        "features.apps": False,
+        "plugins.sample@local.mcp_servers.extension.enabled": False,
+    }
     if not mcp:
-        expected.update({"features.apps": False, "mcp_servers.shared.enabled": False})
+        expected["mcp_servers.shared.enabled"] = False
     if not granted:
         expected["plugins.sample@local.mcp_servers.shared.enabled"] = False
     shared = {
@@ -460,6 +463,7 @@ async def test_user_origin_required_mcp_survives_same_named_plugin_server() -> N
         result = await task
 
         assert start["config"] == {
+            "features.apps": False,
             f"plugins.{PLUGIN}.mcp_servers.extension.enabled": False,
             f"plugins.{PLUGIN}.mcp_servers.shared.enabled": False,
         }
@@ -512,7 +516,10 @@ async def test_user_command_with_plugin_args_is_rejected_as_mixed_provenance(
             await connection.send(reply(4, {"data": [row], "nextCursor": None}))
             result = await task
 
-            assert start["config"] == {"mcp_servers.mixed.enabled": False}
+            assert start["config"] == {
+                "features.apps": False,
+                "mcp_servers.mixed.enabled": False,
+            }
             assert result.thread_id == THREAD_ID
 
 

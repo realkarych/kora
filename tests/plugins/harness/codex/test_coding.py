@@ -487,7 +487,7 @@ async def startup(
         "environments": [LOCAL],
         "config": {
             **{f"mcp_servers.{name}.enabled": False for name in disabled},
-            **({} if coding.mcp else {"features.apps": False}),
+            "features.apps": False,
         },
         "dynamicTools": [],
         "selectedCapabilityRoots": [],
