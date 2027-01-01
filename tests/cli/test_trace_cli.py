@@ -523,3 +523,216 @@ async def test_trace_outline_neutral_on_cross_page_conflict_and_retry() -> None:
         f"GET {EVENTS} HTTP/1.1",
         f"GET {PATH}?view=outline HTTP/1.1",
     ]
+
+
+def _span(
+    span_id: str,
+    *,
+    kind: str = "attempt",
+    parent_span_id: str | None = None,
+    status: str = "ok",
+    duration_ms: int | None = 42,
+    started_at: str | None = "2026-12-18T09:00:00.000000Z",
+    ended_at: str | None = "2026-12-18T09:00:00.042000Z",
+) -> JsonObject:
+    return {
+        "span_id": span_id,
+        "parent_span_id": parent_span_id,
+        "kind": kind,
+        "name": "verify",
+        "status": status,
+        "started_at": started_at,
+        "ended_at": ended_at,
+        "duration_ms": duration_ms,
+    }
+
+
+EMPTY_SECTIONS: dict[str, JsonValue] = {
+    name: {
+        "availability": "unavailable",
+        "source_bytes": None,
+        "retained_bytes": None,
+        "digest": None,
+    }
+    for name in ("prompt", "validation", "raw_output", "turns")
+}
+
+PLAIN_COMMAND_OUTLINE: JsonObject = {
+    **COMMAND_OUTLINE,
+    "status": "succeeded",
+    "error_class": None,
+    "harness_wrapper_note": None,
+    "instruction_digest": None,
+    "schema_digest": None,
+    "sections": EMPTY_SECTIONS,
+    "turn_count": None,
+    "tool_call_count": None,
+    "spans": [],
+}
+
+
+@pytest.mark.asyncio
+async def test_plain_command_outline_shows_duration_and_preserves_json_and_hints() -> (
+    None
+):
+    succeeded: JsonObject = {
+        **PLAIN_COMMAND_OUTLINE,
+        "spans": [
+            _span("root", duration_ms=0),
+            _span("child", kind="validation", parent_span_id="root", duration_ms=15),
+        ],
+    }
+    cancelled: JsonObject = {
+        **PLAIN_COMMAND_OUTLINE,
+        "status": "cancelled",
+        "spans": [_span("root", status="cancelled", duration_ms=18)],
+    }
+    failed_nonzero: JsonObject = {
+        **PLAIN_COMMAND_OUTLINE,
+        "status": "failed",
+        "error_class": "command_failed",
+        "spans": [_span("root", status="error", duration_ms=73)],
+    }
+    confirmed = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit"),
+    )
+
+    async with trace_peer(
+        succeeded,
+        succeeded,
+        cancelled,
+        confirmed,
+        failed_nonzero,
+        failed_nonzero,
+    ) as (url, _):
+        env = environment(url)
+        ok_text = await kora([*COMMAND, "--attempt", ATTEMPT], env)
+        ok_json = await kora([*COMMAND, "--attempt", ATTEMPT, "--json"], env)
+        cancelled_text = await kora([*COMMAND, "--attempt", ATTEMPT], env)
+        nonzero_text = await kora(COMMAND, env)
+        neutral_failed = await kora([*COMMAND, "--attempt", ATTEMPT], env)
+
+    for result in (ok_text, ok_json, cancelled_text, nonzero_text, neutral_failed):
+        assert result.code == 0
+    assert json.loads(ok_json.stdout) == succeeded
+    ok_out = ok_text.stdout.decode()
+    assert "Attempt duration: 0 ms" in ok_out
+    assert (
+        "Command output is not recorded in attempt trace. "
+        "Check saved artifacts if any are available." in ok_out
+    )
+    assert "unavailable" not in ok_out
+    cancel_out = cancelled_text.stdout.decode()
+    assert "Attempt status: cancelled" in cancel_out
+    assert "Attempt duration: 18 ms" in cancel_out
+    assert "Check saved artifacts if any are available." in cancel_out
+    assert "unavailable" not in cancel_out
+    nonzero_out = nonzero_text.stdout.decode()
+    assert "Attempt duration: 73 ms" in nonzero_out
+    assert "Command exited with nonzero_exit; output is not recorded" in nonzero_out
+    assert "Check saved artifacts" not in nonzero_out
+    assert "unavailable" not in nonzero_out
+    failed_out = neutral_failed.stdout.decode()
+    assert "Attempt duration: 73 ms" in failed_out
+    assert (
+        "Command output is not recorded in attempt trace. "
+        "Check kora events for the recorded failure reason." in failed_out
+    )
+    assert "Check saved artifacts" not in failed_out
+    assert "unavailable" not in failed_out
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "spans",
+    [
+        [],
+        [_span("root", duration_ms=None)],
+        [_span("child", parent_span_id="parent", duration_ms=25)],
+        [_span("other", kind="validation", duration_ms=25)],
+        [_span("first", duration_ms=10), _span("second", duration_ms=20)],
+        [_span("first", duration_ms=10), _span("second", duration_ms=None)],
+    ],
+)
+async def test_plain_command_outline_reports_unrecorded_or_ambiguous_duration(
+    spans: list[JsonObject],
+) -> None:
+    body: JsonObject = {**PLAIN_COMMAND_OUTLINE, "spans": list(spans)}
+
+    async with trace_peer(body) as (url, paths):
+        result = await kora([*COMMAND, "--attempt", ATTEMPT], environment(url))
+
+    text = result.stdout.decode()
+    assert result.code == 0
+    assert paths == [f"GET {PATH}?view=outline HTTP/1.1"]
+    assert "Attempt duration: not recorded" in text
+    assert " ms" not in text
+    assert "unavailable" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"node_kind": "agent"},
+        {"node_kind": "unknown"},
+        {"request_state": "unknown"},
+        {"harness": "codex"},
+        {"model": "example"},
+        {"instruction_digest": "a" * 64},
+        {"schema_digest": "b" * 64},
+        {"harness_wrapper_note": "Wrapper note."},
+        {"turn_count": 1},
+        {"tool_call_count": 2},
+        {"next_recommended_view": "prompt"},
+        {
+            "sections": {
+                **EMPTY_SECTIONS,
+                "validation": {
+                    "availability": "present",
+                    "source_bytes": None,
+                    "retained_bytes": None,
+                    "digest": None,
+                },
+            },
+            "validation_diagnosis": OUTLINE["validation_diagnosis"],
+        },
+        {
+            "sections": {
+                **EMPTY_SECTIONS,
+                "raw_output": {
+                    "availability": "expired",
+                    "source_bytes": None,
+                    "retained_bytes": None,
+                    "digest": None,
+                },
+            }
+        },
+        {
+            "sections": {
+                **EMPTY_SECTIONS,
+                "prompt": {
+                    "availability": "unavailable",
+                    "source_bytes": 12,
+                    "retained_bytes": None,
+                    "digest": None,
+                },
+            }
+        },
+    ],
+)
+async def test_non_empty_or_non_command_outline_keeps_full_text_sections(
+    patch: JsonObject,
+) -> None:
+    body: JsonObject = {**PLAIN_COMMAND_OUTLINE, **patch}
+
+    async with trace_peer(body) as (url, _):
+        result = await kora([*COMMAND, "--attempt", ATTEMPT], environment(url))
+
+    text = result.stdout.decode()
+    assert result.code == 0
+    assert "request_state:" in text
+    assert "prompt:" in text
+    assert "Attempt duration:" not in text
