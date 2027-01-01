@@ -205,7 +205,7 @@ export default function RunTimeline({
   const [tabs, setTabs] = useState<HTMLDivElement | null>(null)
   const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
   const tools = useRef<HTMLDivElement>(null)
-  const restore = useRef<'history' | 'cancellation' | null>(null)
+  const restore = useRef<'history' | 'cancellation' | 'step' | null>(null)
   const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
 
   const displayed = 'displayed' in view ? view.displayed : undefined
@@ -239,11 +239,18 @@ export default function RunTimeline({
 
   useLayoutEffect(() => {
     if (view.kind === 'loading' || !restore.current) return
-    const fromCancellation = restore.current === 'cancellation'
+    const mode = restore.current
     restore.current = null
     if (suspended || document.querySelector('dialog[open]')) return
-    if (fromCancellation) {
+    if (mode === 'cancellation') {
       if (document.activeElement === document.body) restoreFocus(document.getElementById('check-cleanup') ?? heading.current)
+      return
+    }
+    if (mode === 'step') {
+      const active = document.activeElement
+      if (!active || active === document.body || active.id === 'step-title' || active.closest('.step-paging')) {
+        restoreFocus(document.getElementById('step-title') ?? heading.current)
+      }
       return
     }
     const target = view.kind === 'ready' ? heading.current : retryButton.current ?? latest.current ?? heading.current
@@ -265,7 +272,11 @@ export default function RunTimeline({
     })
   }, [marker, expire])
 
-  const load = useCallback(async (cursor: string | null, action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' | 'poll' | 'result' = 'read') => {
+  const load = useCallback(async (
+    cursor: string | null,
+    action: 'read' | 'initial' | 'focus' | 'traverse' | 'cost' | 'poll' | 'result' = 'read',
+    fromStep = false,
+  ) => {
     if (action !== 'poll') stopPoll()
     if (action === 'result' && owned.current) {
       owned.current.abort()
@@ -295,6 +306,18 @@ export default function RunTimeline({
     if (!revalidate && action !== 'poll') select(null)
     const request = new AbortController()
     owned.current = request
+    let keepStepFocus = fromStep
+    const movedFocus = (event: FocusEvent) => {
+      if (!(event.target instanceof Element) || !event.target.closest('.step-paging')) keepStepFocus = false
+    }
+    const cleanupFocus = () => {
+      if (fromStep) document.removeEventListener('focusin', movedFocus, true)
+    }
+    if (fromStep) document.addEventListener('focusin', movedFocus, true)
+    const stepFocusEligible = () => {
+      const active = document.activeElement
+      return keepStepFocus && (!active || active === document.body || active.id === 'step-title' || !!active.closest('.step-paging'))
+    }
     if (action === 'poll') {
       poll.current = request
       setPolling(true)
@@ -306,7 +329,10 @@ export default function RunTimeline({
       if (owned.current === request) setView(view => view.kind === 'loading' && !view.displayed
         ? { ...view, label: 'Loading events…' } : view)
     }, 1000)
-    request.signal.addEventListener('abort', () => { window.clearTimeout(timer) }, { once: true })
+    request.signal.addEventListener('abort', () => {
+      window.clearTimeout(timer)
+      cleanupFocus()
+    }, { once: true })
     const finishPoll = () => {
       if (poll.current !== request) return
       poll.current = null
@@ -321,14 +347,16 @@ export default function RunTimeline({
         follow(null)
       }
       const active = document.activeElement
-      if (active && (active === earlier.current || active === latest.current || active === retryButton.current
-        || active.closest('.history-layout, .open-run, .run-destination, .run-cost'))) {
+      if ((active && (active === earlier.current || active === latest.current || active === retryButton.current
+        || active.closest('.history-layout, .open-run, .run-destination, .run-cost')))
+        || stepFocusEligible()) {
         restore.current = 'history'
       }
       setView(failure)
     }
     const onDenied = (requestId: string | null) => {
       if (owned.current !== request || request.signal.aborted) return
+      cleanupFocus()
       if (admitted !== csrfToken()) { expire(); return }
       moving.current = null
       navigation.clear()
@@ -342,6 +370,7 @@ export default function RunTimeline({
     const result = await readBrowserRunEvents({ namespace, run, cursor: requested.current, limit: eventLimit, signal: request.signal },
       { marker, expire, onDenied, onAccessLost })
     window.clearTimeout(timer)
+    cleanupFocus()
     if (request.signal.aborted || owned.current !== request) return
     owned.current = null
     finishPoll()
@@ -351,12 +380,13 @@ export default function RunTimeline({
     if (!authorized) { expire(); return }
 
     if (result.kind === 'denied' || (result.kind === 'api-error' && result.status === 403)) {
+      if (stepFocusEligible()) restore.current = 'history'
       setView(historyFailure(result))
       return
     }
     if (result.kind === 'page') {
       const active = document.activeElement
-      restore.current = active && active === retryButton.current ? 'history' : null
+      restore.current = active && active === retryButton.current ? 'history' : stepFocusEligible() ? 'step' : null
       const finished = terminal(result.page.items)
       if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
       if (finished) setObservedEnd(finished)
@@ -631,6 +661,7 @@ export default function RunTimeline({
 
   const commands = !source && !origin && page && inspectable
   const more = !source && !origin && page && !suspended
+  const stepPaging = !source && !origin && !selection && (inspectable || (permitted && paging))
   return <>
     <div className="run-graph run-header">
       <RunIdentity run={run} page={page} historical={historical} observedEnd={observedEnd}
@@ -685,7 +716,9 @@ export default function RunTimeline({
       {page && topology.definition && <RunGraph tabs={tabs} key={page.graph_version_id} definition={topology.definition}
         ref={graph} version={page.graph_version_id} initial={initialGraph?.version === page.graph_version_id ? initialGraph : undefined}
         events={page.items} finished={finished} historical={historical} partial={historical || !!cursor}
-        queues={queues} paging={paging} inspect={inspectNode} stepActions={stepActions}
+        queues={queues} paging={paging} busy={busy} inspect={inspectNode} stepActions={stepActions}
+        earlierPage={stepPaging && cursor != null ? () => { if (!busy) void load(cursor, 'read', true) } : undefined}
+        latestPage={stepPaging && historical ? () => { if (!busy) { returning.current = null; void load(null, 'read', true) } } : undefined}
         filtered={filtered} filter={filter} />}
       <div className="run-report">
         {page && !source && !origin && inspectable && !historical && !unlisted &&
