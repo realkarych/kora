@@ -1,10 +1,11 @@
 from pathlib import Path
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import Insert, event, func, select, update
 
 from kora.db.connection import Database
 from kora.db.graph_resource_owner_reads import AcquiredGraphResourceOwners
+from kora.db.tables import event as run_event
 from kora.db.tables import fan_out_item, node_instance
 from kora.engine.admission_preparation import checked_admission_graph
 from kora.engine.fan_out import create_items
@@ -38,14 +39,7 @@ from kora.graph import (
 class Row(BaseModel):
     id: str
 
-@subgraph
-def copy() -> Export:
-    row = node.transform(
-        "row", inputs=[Input("data", PARAMS)],
-        op=Project([Copy("id", "data.id")]), output_schema=Row,
-    )
-    return Export("result", row.output)
-
+{bodies}
 @subgraph
 def check() -> Export:
     seed = node.transform(
@@ -62,21 +56,42 @@ def check() -> Export:
 
 @graph(namespace="default", runtime=Runtime.LOCAL)
 def combined() -> None:
-    mapped = node.fan_out("fan_0", items=select(PARAMS, "items"), body=copy,
-                          max_items={limit})
+{mappings}
     checked = node.subgraph("sub_one", body=check, max_attempts=2)
 """
 
+BODY = """@subgraph
+def copy_{i}() -> Export:
+    row = node.transform(
+        "row", inputs=[Input("data", PARAMS)],
+        op=Project([Copy("id", "data.id")]), output_schema=Row,
+    )
+    return Export("result", row.output)
+"""
+
+MAPPING = """    mapped_{i} = node.fan_out("fan_{i}", items=select(PARAMS, "items"),
+                            body=copy_{i}, max_items={limit})"""
+
 
 async def _after_scatter(
-    database: Database, tmp_path: Path, limit: int, count: int
+    database: Database,
+    tmp_path: Path,
+    limit: int,
+    count: int,
+    *,
+    owners: int = 1,
+    timeout: str | None = None,
 ) -> tuple[PromotionCase, SubgraphPlan]:
     path = tmp_path / "combined.py"
-    path.write_text(SOURCE.format(limit=limit))
+    bodies = "\n".join(BODY.format(i=i) for i in range(owners))
+    mappings = "\n".join(MAPPING.format(i=i, limit=limit) for i in range(owners))
+    path.write_text(SOURCE.format(bodies=bodies, mappings=mappings))
     compiled = compile_graph(path)
     assert isinstance(compiled, CompiledGraph)
     raw = compiled.document
     child(raw, "graph").pop("triggers")
+    if timeout is not None:
+        child(raw, "runtime")["limits"] = {"timeout": timeout}
     async with database.transaction() as writer:
         seed = Seeder(writer)
         namespace = await seed.namespace("default")
@@ -111,8 +126,9 @@ async def _after_scatter(
         )
     assert await case.promote(database) is PromotionOutcome.APPLIED
     plan = SubgraphPlan.prepare(case.run_id, snapshot, LIMITS, b"{}")
-    batch = next(node.batch for node in plan.root.nodes if node.path == "fan_0__batch")
-    assert batch is not None
+    batches = {n.path: n.batch for n in plan.root.nodes if n.batch is not None}
+    assert set(batches) == {f"fan_{i}__batch" for i in range(owners)}
+    items = canonical_bytes({f"item{i}": {"id": str(i)} for i in range(count)})
     async with database.transaction() as writer:
         context = await expiry_context(writer, case)
         node = node_instance.c
@@ -120,20 +136,18 @@ async def _after_scatter(
             update(node_instance)
             .where(
                 node.run_id == case.run_id,
-                node.node_path.in_(("fan_0__batch", "sub_one")),
+                node.node_path.in_((*batches, "sub_one")),
             )
             .values(status="succeeded")
         )
-        owner = await writer.scalar(
-            select(node.id).where(node.run_id == case.run_id, node.node_path == "fan_0")
-        )
-        assert isinstance(owner, str)
-        await create_items(
-            context,
-            owner,
-            batch,
-            canonical_bytes({f"item{i}": {"id": str(i)} for i in range(count)}),
-        )
+        for batch in batches.values():
+            owner = await writer.scalar(
+                select(node.id).where(
+                    node.run_id == case.run_id, node.node_path == batch["wrapper"]
+                )
+            )
+            assert isinstance(owner, str)
+            await create_items(context, owner, batch, items)
     return case, plan
 
 
@@ -255,3 +269,68 @@ async def test_mapped_sweep_rolls_back_and_yields_to_cancellation(
     assert tuple(item) == ("skipped", 0)
     assert database.writer_is_free()
     assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_run_expiry_stops_a_mapped_sweep(
+    database: Database, tmp_path: Path
+) -> None:
+    case, plan = await _after_scatter(database, tmp_path, 5, 1, timeout="2s")
+
+    def advance_after_event(conn: object, statement: object, *args: object) -> None:
+        if isinstance(statement, Insert) and statement.table is run_event:
+            case.clock.advance(1)
+
+    async with database.transaction() as writer:
+        context = await expiry_context(writer, case)
+        event.listen(writer.sync_connection, "after_execute", advance_after_event)
+        try:
+            first = await advance_subgraphs(context, plan)
+        finally:
+            event.remove(writer.sync_connection, "after_execute", advance_after_event)
+    expired, _, _ = await case.snapshot(database)
+    case.clock.advance(-2)
+    async with database.transaction() as writer:
+        stopped = await advance_subgraphs(await expiry_context(writer, case), plan)
+    saved, rows, events = await case.snapshot(database)
+
+    assert first == stopped == Work(True)
+    assert expired["status"] == "running"
+    assert expired["deadline_expired_at"] is not None
+    assert expired["needs_scheduling"] is True
+    assert saved["status"] == "failed"
+    assert {row["node_path"] for row in rows if row["status"] == "skipped"} == {
+        "fan_0__item1",
+        "fan_0__item2",
+    }
+    assert sum(row["kind"] == "node.skipped" for row in events) == 2
+    assert sum(row["status"] == "cancelled" for row in rows) == 4
+    assert all(row["attempt_count"] == 0 for row in rows)
+
+
+@pytest.mark.asyncio
+async def test_mapped_sweep_stops_at_the_next_fan_out(
+    database: Database, tmp_path: Path
+) -> None:
+    case, plan = await _after_scatter(database, tmp_path, 2, 0, owners=2)
+    order = [node.path for node in plan.root.nodes]
+    assert order.index("fan_0__item1") + 1 == order.index("fan_1__item0")
+
+    async with database.transaction() as writer:
+        first = await advance_subgraphs(await expiry_context(writer, case), plan)
+    _, midway, _ = await case.snapshot(database)
+    async with database.transaction() as writer:
+        second = await advance_subgraphs(await expiry_context(writer, case), plan)
+    _, rows, events = await case.snapshot(database)
+
+    assert first == second == Work(True)
+    assert {row["node_path"] for row in midway if row["status"] == "skipped"} == {
+        "fan_0__item0",
+        "fan_0__item1",
+    }
+    assert {row["node_path"] for row in rows if row["status"] == "pending"} == {
+        "fan_0",
+        "fan_1",
+    }
+    assert sum(row["kind"] == "node.skipped" for row in events) == 4
+    assert all(row["attempt_count"] == 0 for row in rows)
