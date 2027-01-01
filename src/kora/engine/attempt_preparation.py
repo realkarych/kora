@@ -194,7 +194,7 @@ def prepare_attempt_admission(
             prepare_claim_timeout(material.run_timeout),
             prepare_claim_timeout(material.attempt_timeout),
             material.published_inputs,
-            material.gate,
+            material.gates,
             material.body_timeout,
             draft=general and bool(artifacts),
             signal=material.extension

@@ -1,10 +1,11 @@
 import asyncio
 import json
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
@@ -16,9 +17,12 @@ from kora.db.tables import (
     attempt_dispatcher,
     fan_out_item,
     graph_state_entry,
+    node_instance,
     run_inputs,
+    wait,
 )
 from kora.engine.fan_out import unseen
+from kora.engine.staging_maintenance import StagingMaintenance
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.transforms import InvalidTransform, transform
@@ -318,6 +322,209 @@ def workflow() -> None:
         max_parallel=1, state_key="processed",
     )
 """
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selected", [False, True])
+async def test_reopen_branch_controlled_fan_out_with_old_admission_wait(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    selected: bool,
+) -> None:
+    graph = (
+        MAPPED.replace("Runtime, graph,", "Runtime, branch, graph,")
+        + """
+    gate_input = node.rank("decision", items=select(seed.summary, "items"), limit=2)
+    kept = node.rank("kept", items=select(seed.summary, "items"), limit=2)
+    branch("gate", inputs=[Input("rows", gate_input.output)],
+           when="size(inputs.rows.items) > 1", then=mapped, otherwise=kept)
+"""
+    )
+    rows: list[JsonValue] = [{"id": "a"}]
+    if selected:
+        rows.append({"id": "b"})
+    flow = Workflow(
+        storage_dir,
+        api_capture,
+        preparer,
+        {"seed": [{"items": rows}], "inspect": [{"id": "a"}, {"id": "b"}]},
+    )
+    async with flow.serve(graph, stop_after="seed") as (_, db):
+        await flow.until("seed")
+        async with db.transaction() as writer:
+            key = Seeder(writer).new_id()
+            now = SystemClock().now()
+            owner = (
+                await writer.execute(
+                    update(node_instance)
+                    .where(
+                        node_instance.c.run_id == flow.run_id[4:],
+                        node_instance.c.node_path == "mapped__batch",
+                        node_instance.c.status == "pending",
+                    )
+                    .values(status="waiting", updated_at=now)
+                    .returning(node_instance.c.id)
+                )
+            ).scalar_one()
+            await writer.execute(
+                insert(wait).values(
+                    id=key,
+                    node_instance_id=owner,
+                    kind="admission",
+                    status="open",
+                    wake_at=now + timedelta(seconds=1),
+                    reason={
+                        "version": 1,
+                        "observed_at": now.isoformat(timespec="microseconds"),
+                        "kind": "concurrency_limit",
+                        "scope": {"kind": "global", "id": None},
+                        "limit_name": "max_running_attempts",
+                        "limit": 1,
+                        "used": 1,
+                        "source_graph_version_id": None,
+                    },
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+    async with flow.serve() as (client, db):
+        states = await flow.finished(db)
+        result = (await client.get_run_result("default", flow.run_id)).response
+        async with db.read_snapshot() as reader:
+            closed = await reader.scalar(select(wait.c.status).where(wait.c.id == key))
+            seen = list(
+                await reader.scalars(
+                    select(graph_state_entry.c.entry_key).order_by(
+                        graph_state_entry.c.entry_key
+                    )
+                )
+            )
+
+    assert result.status == "succeeded"
+    assert closed == ("satisfied" if selected else "cancelled")
+    assert seen == (["a", "b"] if selected else [])
+    expected = ("succeeded", 1) if selected else ("skipped", 0)
+    for name in ("mapped__batch", "mapped__item0", "mapped__item1", "mapped"):
+        assert states[name] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["pending", "early_skip", "gate_error"])
+async def test_reopen_fan_out_with_old_skip_order(
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    scenario: str,
+) -> None:
+    early_skip = scenario != "pending"
+    prefix = MAPPED.split("    mapped =")[0]
+    graph = (
+        prefix.replace("Runtime, graph,", "Runtime, branch, graph,")
+        + """
+    rows = node.rank("rows", items=select(seed.summary, "items"), limit=2)
+    other = node.rank("other", items=select(seed.summary, "items"), limit=2)
+    branch("first", inputs=[Input("rows", seed.summary)],
+           when="size(inputs.rows.items) > 1", then=other, otherwise=rows)
+    mapped = node.fan_out(
+        "mapped", items=select(rows.output, "items"), body=read, max_items=2,
+        max_parallel=1, state_key="processed",
+    )
+    more = node.rank("more", items=select(seed.summary, "items"), limit=2)
+    gate_input = node.rank("decision", items=select(more.output, "items"), limit=2)
+    kept = node.rank("kept", items=select(seed.summary, "items"), limit=2)
+    branch("gate", inputs=[Input("rows", gate_input.output)],
+           when="size(inputs.rows.items) == 0", then=mapped, otherwise=kept)
+"""
+    )
+    if scenario == "gate_error":
+        graph = (
+            graph.replace(
+                "size(inputs.rows.items) == 0", "inputs.rows.items[9].id == 'a'"
+            )
+            + """
+    independent = node.rank(
+        "independent", items=select(gate_input.output, "items"), limit=2
+    )
+"""
+        )
+    rows: list[JsonValue] = [{"id": "a"}]
+    if early_skip:
+        rows.append({"id": "b"})
+    flow = Workflow(storage_dir, api_capture, preparer, {"seed": [{"items": rows}]})
+    stop = "seed" if early_skip else "decision"
+    members = ("mapped__batch", "mapped__item0", "mapped__item1")
+    restored = members if early_skip else (*members, "mapped")
+    previous = "skipped" if early_skip else "pending"
+    async with flow.serve(graph, stop_after=stop) as (_, db):
+        await flow.until(stop)
+        async with db.transaction() as writer:
+            cols = node_instance.c
+            nodes = await writer.scalars(
+                update(node_instance)
+                .where(
+                    cols.run_id == flow.run_id[4:],
+                    cols.node_path.in_(restored),
+                    cols.status == ("pending" if early_skip else "skipped"),
+                    cols.attempt_count == 0,
+                    cols.current_attempt_id.is_(None),
+                )
+                .values(status=previous)
+                .returning(cols.node_path)
+            )
+            assert set(nodes) == set(restored)
+        service = LocalService(
+            db, storage_dir / "unused", SystemClock(), api_capture.diagnostics
+        )
+        limits = service.profile.limits
+        maintenance = StagingMaintenance(
+            db,
+            limits.expiry,
+            limits.snapshot.sources.attempt_row,
+            service.clock.now,
+            service.identifiers,
+            "local",
+            personal_codex=True,
+        )
+
+        progress = await maintenance.settle_marked(
+            flow.run_id[4:],
+            deadline=asyncio.get_running_loop().time() + 10,
+            stopped=lambda: False,
+        )
+        async with db.read_snapshot() as reader:
+            kept = await reader.scalar(
+                select(cols.status).where(
+                    cols.run_id == flow.run_id[4:],
+                    cols.node_path == "kept",
+                )
+            )
+    async with flow.serve() as (client, db):
+        states = await flow.finished(db)
+        if scenario == "gate_error":
+            outcome = (await flow.conflict(client))["reason"]
+        else:
+            outcome = (
+                await client.get_run_result("default", flow.run_id)
+            ).response.status
+        async with db.read_snapshot() as reader:
+            seen = await reader.scalar(select(graph_state_entry.c.entry_key))
+
+    assert seen is None
+    assert progress is not early_skip
+    assert kept == "pending"
+    for name in members:
+        assert states[name] == ("skipped", 0)
+    if scenario == "gate_error":
+        assert outcome == "run_failed"
+        assert states["gate"] == ("failed", 0)
+        assert states["mapped"] == ("upstream_failed", 0)
+        assert states["independent"] == ("succeeded", 1)
+    else:
+        assert outcome == "succeeded"
+        assert states["kept"] == ("succeeded", 1)
+        assert states["mapped"] == ("skipped", 0)
 
 
 @pytest.mark.asyncio

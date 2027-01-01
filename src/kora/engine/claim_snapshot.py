@@ -253,7 +253,7 @@ async def claim_inputs_current(
         connection,
         run_id,
         material.published_inputs,
-        material.gate,
+        material.gates,
         body,
         draft_contract=material.identity.contract_digest if snapshot.draft else None,
     )

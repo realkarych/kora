@@ -12,9 +12,15 @@ from kora.engine.deadline_records import duration_us
 from kora.engine.graph_execution_contract import CheckedExecutionContract
 from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_retry_policies import INTERPRETATION, PERSONAL_RETRIES
-from kora.engine.graph_types import read_document_object
+from kora.engine.graph_types import read_document, read_document_object
 from kora.engine.locks import COMPONENT
-from kora.engine.readiness import ExportSource, branch_groups, branch_targets
+from kora.engine.readiness import (
+    ExportSource,
+    ReadinessInput,
+    branch_groups,
+    branch_sources,
+    branch_targets,
+)
 from kora.engine.run_input_reads import ReadRunInput
 from kora.engine.run_input_values import encode_run_input_value
 from kora.engine.start_records import MAX_PARAMS_BYTES
@@ -28,7 +34,7 @@ from kora.ir.graph_json import (
     scalar_text,
 )
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.personal_dag import personal_extension
+from kora.ir.personal_dag import mapped_controls, mapped_nodes, personal_extension
 from kora.ir.personal_extensions import PersonalExtension
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 from kora.observability.errors import raise_safe
@@ -78,7 +84,7 @@ class PreparedClaimMaterial:
     run_timeout: str | None
     configured_stall_us: int | None
     published_inputs: tuple[PublishedInput, ...]
-    gate: BranchGate | None = None
+    gates: tuple[BranchGate, ...] = ()
     body_timeout: str | None = None
     extension: PersonalExtension | None = None
 
@@ -94,7 +100,7 @@ class SelectedClaimNode:
     resources: list[JsonValue]
     secret_aliases: JsonObject
     published_inputs: tuple[PublishedInput, ...]
-    gate: BranchGate | None = None
+    gates: tuple[BranchGate, ...] = ()
     body_timeout: str | None = None
 
 
@@ -270,18 +276,37 @@ def select_claim_node(
         },
     }
     declared_inputs = cast(JsonObject, selected.get("inputs", {}))
-    gate = None
-    for dependency in cast(list[str], selected.get("depends_on", [])):
+    gates: list[BranchGate] = []
+    targets = [node_name]
+    definition = None
+    if body is None and "__" in node_name:
+        wrapper, _, _ = node_name.rpartition("__")
+        if wrapper in nodes:
+            definition = read_document(
+                checked.canonical_ir, TextBudget(len(checked.canonical_ir))
+            ).graph
+            controls = mapped_controls(definition, mapped_nodes(definition))
+            targets.extend(controls.get(node_name, ()))
+    dependencies = (
+        (target, owner)
+        for target in targets
+        for owner in cast(
+            list[str], cast(JsonObject, nodes[target]).get("depends_on", [])
+        )
+    )
+    for gate_target, dependency in dependencies:
         owner = nodes.get(dependency)
         if not isinstance(owner, dict):
             raise ClaimWireRejected()
         if owner.get("kind") == "branch":
             owner_config = BranchConfig.model_validate(owner.get("config"))
-            if node_name not in branch_targets(owner_config, ordinary=body is not None):
+            if gate_target not in branch_targets(
+                owner_config, ordinary=body is not None
+            ):
                 continue
             inputs = owner.get("inputs")
             if (
-                gate is not None
+                any(gate.target == gate_target for gate in gates)
                 or not isinstance(inputs, dict)
                 or not inputs
                 or (body and len(inputs) != 1)
@@ -299,32 +324,29 @@ def select_claim_node(
                     cast(str, entry["output"]),
                     producer.get("attempt_invariant") is True,
                 )
-            sources: list[tuple[str, str, str, str]] = []
+            sources: tuple[ReadinessInput, ...] = ()
             simple = (
-                len(inputs) == len(declared_inputs) == 1
+                gate_target == node_name
+                and len(inputs) == len(declared_inputs) == 1
                 and len(branch_groups(owner_config)) == 2
                 and all(len(group) == 1 for group in branch_groups(owner_config))
                 and next(iter(declared_inputs.values())) == inputs[key]
             )
             if body is None and not simple:
-                for port, value in inputs.items():
-                    source = cast(str, cast(JsonObject, value)["from"])
-                    producer = cast(JsonObject, nodes[source])
-                    sources.append(
-                        (
-                            port,
-                            source,
-                            cast(str, producer["kind"]),
-                            cast(str, cast(JsonObject, value)["output"]),
-                        )
-                    )
-            gate = BranchGate(
-                dependency,
-                node_name,
-                key,
-                branch_input,
-                tuple(sources),
-                branch_groups(owner_config) if sources else (),
+                if definition is None:
+                    definition = read_document(
+                        checked.canonical_ir, TextBudget(len(checked.canonical_ir))
+                    ).graph
+                sources = branch_sources(definition, dependency)
+            gates.append(
+                BranchGate(
+                    dependency,
+                    gate_target,
+                    key,
+                    branch_input,
+                    sources,
+                    branch_groups(owner_config) if sources else (),
+                )
             )
     return SelectedClaimNode(
         context,
@@ -336,7 +358,7 @@ def select_claim_node(
         resources,
         cast(JsonObject, cast(JsonObject, raw.get("secrets", {})).get("aliases", {})),
         _published_inputs(declared_inputs, bindings, graph, all_outputs, prefix),
-        gate,
+        tuple(gates),
         cast(str | None, cast(JsonObject, graph.get("limits", {})).get("timeout"))
         if body
         else None,
@@ -494,7 +516,7 @@ def _prepare(
         ),
         configured_stall_us,
         node.published_inputs,
-        node.gate,
+        node.gates,
         node.body_timeout,
         personal_extension(node.config),
     )

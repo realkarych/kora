@@ -13,7 +13,12 @@ from kora.db.dependency_reads import (
 from kora.db.identifiers import IDENTIFIER_LENGTH, is_identifier
 from kora.db.tables import artifact_version, attempt, node_instance
 from kora.db.types import DIGEST_LENGTH
-from kora.engine.readiness import ExportSource, PreparedReadiness, ReadinessNode
+from kora.engine.readiness import (
+    ExportSource,
+    PreparedReadiness,
+    ReadinessInput,
+    ReadinessNode,
+)
 from kora.protocols.worker_claim_wire import ClaimWireRejected
 
 
@@ -160,40 +165,50 @@ class BranchGate:
     target: str
     input_name: str
     branch_input: tuple[str, str, str, bool] | None = None
-    sources: tuple[tuple[str, str, str, str], ...] = ()
+    sources: tuple[ReadinessInput, ...] = ()
     choices: tuple[tuple[str, ...], ...] = ()
 
 
-async def inputs_current(
+async def current_branch_selection(
+    connection: AsyncConnection,
+    run_id: str,
+    owner: str,
+    choices: tuple[tuple[str, ...], ...],
+    sources: tuple[ReadinessInput, ...],
+) -> tuple[str, ...] | None:
+    versions: dict[str, str] = {}
+    for source in sources:
+        if source.producer_kind is None or source.output is None:
+            return None
+        published = await published_input(
+            connection,
+            run_id,
+            source.producer,
+            source.producer_kind,
+            source.output,
+            source.type_name,
+            export=source.export,
+        )
+        if published is None:
+            return None
+        versions[source.name] = published.version_id
+    return await selected_group(connection, run_id, owner, choices, consumed=versions)
+
+
+async def _gate_current(
     connection: AsyncConnection,
     run_id: str,
     inputs: tuple[PublishedInput, ...],
-    gate: BranchGate | None = None,
-    body: BodyIteration | None = None,
-    *,
-    draft_contract: str | None = None,
+    gate: BranchGate,
+    body: BodyIteration | None,
 ) -> bool:
-    if draft_contract is not None:
-        for item in inputs:
-            if not await draft_current(connection, run_id, item, draft_contract):
-                return False
-    if gate is not None and gate.sources:
-        versions: dict[str, str] = {}
-        for port, producer, producer_kind, output in gate.sources:
-            source = await published_input(
-                connection, run_id, producer, producer_kind, output, "StructuredOutput"
-            )
-            if source is None:
-                return False
-            versions[port] = source.version_id
-        group = await selected_group(
-            connection, run_id, gate.owner, gate.choices, consumed=versions
+    if gate.sources:
+        group = await current_branch_selection(
+            connection, run_id, gate.owner, gate.choices, gate.sources
         )
-        if group is None or gate.target not in group:
-            return False
-        gate = None
+        return group is not None and gate.target in group
     branch_inputs = inputs
-    if body is not None and gate is not None:
+    if body is not None:
         if gate.branch_input is None:
             return False
         name, kind, output, invariant = gate.branch_input
@@ -203,7 +218,7 @@ async def inputs_current(
         if published is None:
             return False
         branch_inputs = (published,)
-    if gate is not None and (
+    if (
         len(branch_inputs) != 1
         or await selected_target(
             connection,
@@ -220,6 +235,25 @@ async def inputs_current(
         != gate.target
     ):
         return False
+    return True
+
+
+async def inputs_current(
+    connection: AsyncConnection,
+    run_id: str,
+    inputs: tuple[PublishedInput, ...],
+    gates: tuple[BranchGate, ...] = (),
+    body: BodyIteration | None = None,
+    *,
+    draft_contract: str | None = None,
+) -> bool:
+    if draft_contract is not None:
+        for item in inputs:
+            if not await draft_current(connection, run_id, item, draft_contract):
+                return False
+    for gate in gates:
+        if not await _gate_current(connection, run_id, inputs, gate, body):
+            return False
     for item in inputs:
         if (
             await published_input(

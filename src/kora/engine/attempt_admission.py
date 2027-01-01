@@ -73,7 +73,7 @@ class PreparedAttemptAdmission:
     run_timeout: ClaimTimeout
     attempt_timeout: ClaimTimeout
     published_inputs: tuple[PublishedInput, ...] = ()
-    gate: BranchGate | None = None
+    gates: tuple[BranchGate, ...] = ()
     body_timeout: str | None = None
     draft: bool = False
     signal: Signal | None = None
@@ -292,7 +292,7 @@ async def _dependencies_match(
         context.connection,
         context.run_id,
         prepared.published_inputs,
-        prepared.gate,
+        prepared.gates,
         prepared.binding.body,
         draft_contract=prepared.pin.execution_contract_digest
         if prepared.draft

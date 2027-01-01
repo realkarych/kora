@@ -1680,11 +1680,32 @@ async def _dag_plan(
         and row["attempt_count"] == 0
         and row["current_attempt_id"] is None
     )
-    if parameter is None and dag_issue(graph, replay_skipped=skipped) is not None:
+    previous_routes = (
+        parameter is None and dag_issue(graph, replay_skipped=skipped) is not None
+    )
+    if previous_routes and (
+        not replay
+        or dag_issue(graph, replay_skipped=skipped, recorded_routes=True) is not None
+    ):
         raise AgentRecordsRefused()
     pin = version.pin
     scope = GraphResourceScope(namespace_id, pin.graph_id, pin.version_id)
-    readiness = graph_readiness(scope, pin, graph, replay_skipped=skipped)
+    recorded = frozenset(
+        name
+        for name, row in owners.items()
+        if row["top_level"]
+        and row["status"] == "succeeded"
+        and row["attempt_count"] > 0
+        and row["current_attempt_id"] is not None
+    )
+    readiness = graph_readiness(
+        scope,
+        pin,
+        graph,
+        replay_skipped=skipped,
+        recorded=recorded,
+        recorded_routes=previous_routes,
+    )
     return DagPlan(graph, version, readiness.nodes, owners, parameter)
 
 
@@ -1922,6 +1943,26 @@ async def _check_dag_lineage(
         raise AgentRecordsRefused()
 
 
+async def _declared_skip(
+    connection: AsyncConnection,
+    run_id: str,
+    item: ReadinessNode,
+    nodes: dict[str, ReadinessNode],
+) -> bool:
+    if not item.control_targets:
+        return False
+    declared = tuple(
+        key
+        for key in item.predecessors
+        if nodes[key].kind != "branch" or item.path in nodes[key].targets
+    )
+    original = replace(item, predecessors=declared, control_targets=())
+    decision = await read_dependencies(
+        connection, run_id, original, tuple(nodes[key] for key in declared)
+    )
+    return decision.outcome is DependencyOutcome.SKIPPED
+
+
 async def _dag_records(
     connection: AsyncConnection,
     namespace_id: str,
@@ -2018,12 +2059,16 @@ async def _dag_records(
             decision = await read_dependencies(
                 connection, run_id, item, tuple(nodes[key] for key in item.predecessors)
             )
-            if state == "skipped" and decision.outcome is DependencyOutcome.SKIPPED:
-                continue
-            if (
-                decision.outcome is not DependencyOutcome.SATISFIED
-                or state == "skipped"
-            ):
+            if state == "skipped":
+                if decision.outcome is DependencyOutcome.SKIPPED:
+                    continue
+                if (
+                    decision.outcome is not DependencyOutcome.REFUSED
+                    and await _declared_skip(connection, run_id, item, nodes)
+                ):
+                    continue
+                raise AgentRecordsRefused()
+            if decision.outcome is not DependencyOutcome.SATISFIED:
                 raise AgentRecordsRefused()
         elif (
             any(status[key] != "succeeded" for key in item.predecessors)

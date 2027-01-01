@@ -287,9 +287,9 @@ async def test_same_local_names_require_one_concrete_owner(database: Database) -
     gate = BranchGate("decide", "right", "choice")
 
     async with database.read_transaction() as reader:
-        top_level = await inputs_current(reader, run.run_id, (source,), gate)
+        top_level = await inputs_current(reader, run.run_id, (source,), (gate,))
         wrong = await inputs_current(
-            reader, run.run_id, (source,), replace(gate, target="left")
+            reader, run.run_id, (source,), (replace(gate, target="left"),)
         )
         choices = [await record.choice(reader) for record in (top, route, sibling)]
         foreign = await replace(route, run_id=other.run_id).choice(reader)

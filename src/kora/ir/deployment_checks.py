@@ -410,7 +410,11 @@ class InstallationChecks:
 
 
 def _literal_agent_graph(
-    document: GraphDocument, *, team: bool = False, runtime: str = LOCAL_RUNTIME
+    document: GraphDocument,
+    *,
+    team: bool = False,
+    runtime: str = LOCAL_RUNTIME,
+    recorded_routes: bool = False,
 ) -> bool:
     graph = document.graph
     if (
@@ -427,7 +431,7 @@ def _literal_agent_graph(
     if team and any(node.config.workspace.repo != "local" for _, node in agents):
         return False
     if not team and general_graph(graph):
-        return supported_dag(graph)
+        return supported_dag(graph, recorded_routes=recorded_routes)
     if not team and report_join(graph) is not None:
         return all(literal_parameter(node) is not None for _, node in agents)
     if len(agents) != 1 or (
@@ -472,7 +476,10 @@ def _command_hint(
 
 
 def installation_findings(
-    document: GraphDocument, selection: DeploymentSelection
+    document: GraphDocument,
+    selection: DeploymentSelection,
+    *,
+    recorded_routes: bool = False,
 ) -> DiagnosticCollection:
     checks = InstallationChecks(selection)
     graph = document.graph
@@ -589,8 +596,11 @@ def installation_findings(
         selection.personal
         and (
             selection.harness not in PERSONAL_HARNESSES
-            or (graph.subgraphs is not MISSING and not supported_dag(graph))
-            or not _literal_agent_graph(document)
+            or (
+                graph.subgraphs is not MISSING
+                and not supported_dag(graph, recorded_routes=recorded_routes)
+            )
+            or not _literal_agent_graph(document, recorded_routes=recorded_routes)
         )
         and not checks.personal_policy_refused
     ):

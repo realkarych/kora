@@ -94,7 +94,9 @@ class StagingProfile:
             or self.runtime_name is not None
         )
 
-    def compatible(self, document: GraphDocument) -> bool:
+    def compatible(
+        self, document: GraphDocument, *, recorded_routes: bool = False
+    ) -> bool:
         harness = self.harness
         runtime = self.runtime_name
         if self.checked_reviews:
@@ -122,7 +124,9 @@ class StagingProfile:
             repository_grants=self.repository_grants,
             local_team=self.local_team,
         )
-        return installation_findings(document, selection).valid
+        return installation_findings(
+            document, selection, recorded_routes=recorded_routes
+        ).valid
 
 
 @dataclass(frozen=True, slots=True)

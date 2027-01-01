@@ -1,4 +1,5 @@
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from graphlib import TopologicalSorter
 from itertools import chain
@@ -813,6 +814,41 @@ def mapped_nodes(graph: Graph | Subgraph) -> dict[str, str]:
     return mapped
 
 
+def mapped_controls(
+    graph: Graph | Subgraph, mapped: Mapping[str, str]
+) -> dict[str, tuple[str, ...]]:
+    inherited: dict[str, tuple[str, ...]] = {}
+    for owner in set(mapped.values()):
+        control = graph.nodes[owner].depends_on
+        if control is MISSING:
+            continue
+        batch = f"{owner}__batch"
+        seen: set[str] = set()
+        pending = list(control)
+        while pending:
+            path = pending.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            step = graph.nodes[path]
+            if step.inputs is not MISSING:
+                pending.extend(
+                    ref.from_
+                    for ref in step.inputs.values()
+                    if ref.from_ is not MISSING and ref.from_ != "$params"
+                )
+            if step.depends_on is not MISSING:
+                pending.extend(step.depends_on)
+        if batch not in seen:
+            inherited[batch] = (owner,)
+    for name, owner in mapped.items():
+        targets = (owner, f"{owner}__batch")
+        aliases = tuple(t for t in targets if graph.nodes[t].depends_on is not MISSING)
+        if aliases:
+            inherited[name] = aliases
+    return inherited
+
+
 def _declared_node_count(graph: Graph | Subgraph) -> int:
     mapped = mapped_nodes(graph)
     count = len(graph.nodes) - len(mapped) - len(set(mapped.values()))
@@ -822,7 +858,10 @@ def _declared_node_count(graph: Graph | Subgraph) -> int:
 
 
 def dag_issue(
-    graph: Graph, *, replay_skipped: frozenset[str] = frozenset()
+    graph: Graph,
+    *,
+    replay_skipped: frozenset[str] = frozenset(),
+    recorded_routes: bool = False,
 ) -> DagIssue | None:
     definitions = {} if graph.subgraphs is MISSING else graph.subgraphs
     used: set[str] = set()
@@ -887,7 +926,12 @@ def dag_issue(
             return replace(issue, name=name, body_node=(node.config.body, issue.name))
     if used != definitions.keys() or (graph.subgraphs is not MISSING and not used):
         return DagIssue(min(graph.nodes), "Use each declared subgraph.")
-    return _scope_issue(graph, graph.params, replay_skipped=replay_skipped)
+    return _scope_issue(
+        graph,
+        graph.params,
+        replay_skipped=replay_skipped,
+        recorded_routes=recorded_routes,
+    )
 
 
 def _valid_exit_branch(node: BranchNode, groups: tuple[tuple[str, ...], ...]) -> bool:
@@ -906,6 +950,7 @@ def _scope_issue(
     params: JsonObject | MISSING,
     *,
     replay_skipped: frozenset[str] = frozenset(),
+    recorded_routes: bool = False,
 ) -> DagIssue | None:
     name = min(graph.nodes)
     controlled: dict[str, str] = {}
@@ -948,6 +993,11 @@ def _scope_issue(
                     for ref in node.inputs.values()
                     if ref.from_ is not MISSING and ref.from_ != "$params"
                 )
+        projected: dict[str, tuple[str, ...]] = {}
+        if not recorded_routes and isinstance(graph, Graph):
+            projected = mapped_controls(graph, mapped_nodes(graph))
+            for path_name, aliases in projected.items():
+                edges[path_name].update(controlled[t] for t in aliases)
         if cycle := cyclic_vertices(edges):
             name = min(cycle)
             inputs = graph.nodes[name].inputs
@@ -958,13 +1008,17 @@ def _scope_issue(
                         path = ("inputs", port, "from")
                         break
             return DagIssue(name, "Remove the cyclic dependency.", path, CYCLE_HINT)
-        return _route_issue(graph, edges, controlled)
+        return _route_issue(graph, edges, controlled, projected, recorded_routes)
     except InvalidTransform as error:
         return DagIssue(name, str(error))
 
 
 def _route_issue(
-    graph: Graph | Subgraph, edges: dict[str, set[str]], controlled: dict[str, str]
+    graph: Graph | Subgraph,
+    edges: dict[str, set[str]],
+    controlled: dict[str, str],
+    projected: Mapping[str, tuple[str, ...]],
+    recorded_routes: bool,
 ) -> DagIssue | None:
     routes: list[tuple[set[str], set[str]]] = [(set(), set())]
     data_nodes: set[str] = set()
@@ -982,6 +1036,8 @@ def _route_issue(
             and ref.from_ != "$params"
             and ref.optional is not True
         }
+        if not recorded_routes and is_builtin(node, "collect"):
+            required.add(f"{name}__batch")
         if (
             isinstance(node, CommandNode)
             and node.config.cmd == FEEDBACK_COMMAND
@@ -998,6 +1054,7 @@ def _route_issue(
         for completed, selected in routes:
             if (
                 (name in controlled and name not in selected)
+                or any(alias not in selected for alias in projected.get(name, ()))
                 or not required <= completed
                 or (edges[name] and edges[name].isdisjoint(completed))
             ):
@@ -1066,10 +1123,17 @@ def _route_issue(
 
 
 def supported_dag(
-    graph: Graph, *, replay_skipped: frozenset[str] = frozenset()
+    graph: Graph,
+    *,
+    replay_skipped: frozenset[str] = frozenset(),
+    recorded_routes: bool = False,
 ) -> bool:
     return (
-        general_graph(graph) and dag_issue(graph, replay_skipped=replay_skipped) is None
+        general_graph(graph)
+        and dag_issue(
+            graph, replay_skipped=replay_skipped, recorded_routes=recorded_routes
+        )
+        is None
     )
 
 
