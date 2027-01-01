@@ -96,7 +96,14 @@ function assessment(run: string, value: unknown): Review['assessments'][number] 
   }
   return { ...common, judgment, explanation: null, source: null }
 }
+export type BenchmarkKind = 'matrix' | 'comparison'
+
+type ParsedComparison =
+  | { kind: 'unscored'; state: 'running' | 'cancelled'; unscored: Review['unscored'][number] }
+  | { kind: 'scored'; state: 'running' | 'finished' | 'cancelled'; comparison: Review['comparisons'][number]; finished: Review['finished'][number] | null }
+
 function comparison(value: Record<string, unknown>, key: string): Review['comparisons'][number] {
+  const state = member(value.state, ['running', 'finished', 'cancelled'] as const)
   const score = (arm: string) => {
     const row = rows(value.scores).find(item => isRecord(item) && item.variant === arm)
     if (!isRecord(row)) throw new Error()
@@ -106,7 +113,7 @@ function comparison(value: Record<string, unknown>, key: string): Review['compar
   const outcome = (item: unknown) => member(item, ['pass', 'fail', 'incomplete'])
   const variants = { code: score('code'), graph: score('graph'), candidate: score('candidate') }
   return { key, suite: 'Recorded outputs · Model unverified · ' + key, criterion: text(value.checker), total: rows(value.cases).length,
-    decision: 'Manual release · ' + text(value.state) + ' · ' + text(value.reason).replaceAll('_', ' ')
+    decision: 'Manual release · ' + state + ' · ' + text(value.reason).replaceAll('_', ' ')
       + (value.recommendation ? ' · Review ' + text(value.recommendation) : ''),
     variants, plain: plainLabel(text(value.checker)), effort: { code: variants.code.minutes, graph: variants.graph.minutes, candidate: variants.candidate.minutes },
     cases: rows(value.cases).map(item => {
@@ -114,6 +121,70 @@ function comparison(value: Record<string, unknown>, key: string): Review['compar
       return { id: text(item.case_id) + ' · ' + String(count(item.repeat)), evidence: 'Recording ' + String(count(item.repeat)), code: outcome(item.code), graph: outcome(item.graph),
         candidate: outcome(item.candidate), change: member(item.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'unpaired']) }
     }) }
+}
+
+function parseComparison(value: unknown, key: string): ParsedComparison | null {
+  if (!isRecord(value)) throw new Error()
+  const state = member(value.state, ['running', 'finished', 'cancelled'] as const)
+  if (!rows(value.scores).length) {
+    if (state !== 'running' && state !== 'cancelled') return null
+    return {
+      kind: 'unscored',
+      state,
+      unscored: {
+        key,
+        checker: text(value.checker),
+        trials: count(value.trials),
+        state,
+        reason: state === 'running' ? null : member(value.reason, ['result_unavailable', 'stopped'] as const),
+      },
+    }
+  }
+  const result = comparison(value, key)
+  const finished = state === 'finished' ? {
+    key,
+    digest: text(value.plan_digest),
+    gap: Object.values(result.effort).includes(null) ? 'Graph review needs human minutes for every recording and plain check.'
+      : Object.values(result.variants).some(arm => arm.price.totalUsd === null) ? 'Graph review needs complete prices.'
+      : result.cases.some(row => row.change === 'unpaired' || row.code === 'incomplete') ? 'Graph review needs complete case results.'
+      : null,
+  } : null
+  return { kind: 'scored', state, comparison: result, finished }
+}
+
+function parseStop(entry: Record<string, unknown>, expectedBenchmarkKey?: string, expectedKey?: string) {
+  if (!isRecord(entry) || entry.action !== 'stop'
+    || typeof entry.benchmark_key !== 'string' || !text(entry.benchmark_key)
+    || (expectedBenchmarkKey !== undefined && entry.benchmark_key !== expectedBenchmarkKey)
+    || typeof entry.key !== 'string' || !text(entry.key) || !instant(entry.at)
+    || (expectedKey !== undefined && entry.key !== expectedKey)) {
+    throw new Error()
+  }
+  const hasMatrix = entry.matrix != null
+  const hasComparison = entry.comparison != null
+  if (hasMatrix === hasComparison) throw new Error()
+  if (hasMatrix) {
+    if (!isRecord(entry.matrix) || entry.matrix.state !== 'cancelled') throw new Error()
+    return { kind: 'matrix' as const, benchmarkKey: entry.benchmark_key, matrix: matrix(entry.matrix, entry.benchmark_key, entry.at) }
+  }
+  if (!isRecord(entry.comparison) || entry.comparison.state !== 'cancelled') throw new Error()
+  const parsed = parseComparison(entry.comparison, entry.benchmark_key)
+  if (!parsed) throw new Error()
+  return { kind: 'comparison' as const, benchmarkKey: entry.benchmark_key, comparison: parsed }
+}
+
+export function benchmarkKind(view: Review, benchmarkKey: string): BenchmarkKind | null {
+  if (view.matrices.some(item => item.key === benchmarkKey)) return 'matrix'
+  if (view.comparisons.some(item => item.key === benchmarkKey) || view.unscored.some(item => item.key === benchmarkKey)) {
+    return 'comparison'
+  }
+  return null
+}
+
+function isBenchmarkTerminal(view: Review, benchmarkKey: string) {
+  return view.matrices.some(item => item.key === benchmarkKey && item.state !== 'running')
+    || view.unscored.some(item => item.key === benchmarkKey && item.state !== 'running')
+    || view.comparisons.some(item => item.key === benchmarkKey && !/^Manual release · running · /u.test(item.decision))
 }
 
 function reviewAccess(value: Record<string, unknown>) {
@@ -176,6 +247,8 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
   const unscored: Review['unscored'] = []
   const changes: string[] = []
   const matrices: Matrix[] = []
+  const matrixByKey = new Map<string, { report: Matrix; fromStop: boolean }>()
+  const comparisonByKey = new Map<string, { parsed: ParsedComparison; fromStop: boolean }>()
   const running: string[] = []
   const finished: Review['finished'] = []
   const handoffs: string[] = []
@@ -199,8 +272,18 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     if (entry.action === 'handoff') handoffs.push(text(entry.benchmark_key) + ' · ' + text(entry.reason).replaceAll('_', ' '))
     if (entry.action === 'matrix_run') {
       const report = matrix(entry.matrix, entry.key, entry.at)
-      matrices.push(report)
-      if (report.state === 'running') running.push(report.key)
+      if (comparisonByKey.has(report.key)) throw new Error()
+      const previous = matrixByKey.get(report.key)
+      if (!previous) {
+        matrixByKey.set(report.key, { report, fromStop: false })
+      } else if (previous.fromStop) {
+        matrixByKey.set(report.key, {
+          report: report.state === 'running' ? { ...previous.report, at: report.at } : report,
+          fromStop: false,
+        })
+      } else if (previous.report.state === 'running' && report.state !== 'running') {
+        matrixByKey.set(report.key, { report, fromStop: false })
+      }
     }
     if (entry.assessment) {
       const parsed = assessment(scope.run, entry.assessment)
@@ -209,24 +292,55 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
     if (isRecord(entry.remark)) tasks.add(text(entry.remark.task_id))
     if (isRecord(entry.comparison) && entry.action === 'benchmark') {
-      const state = entry.comparison.state
-      if (state === 'running') running.push(text(entry.key))
-      if (!rows(entry.comparison.scores).length) {
-        if (state === 'running' || state === 'cancelled') unscored.push({
-          key: text(entry.key), checker: text(entry.comparison.checker), trials: count(entry.comparison.trials), state,
-          reason: state === 'running' ? null : member(entry.comparison.reason, ['result_unavailable', 'stopped'] as const),
-        })
-        continue
+      const key = text(entry.key)
+      if (matrixByKey.has(key)) throw new Error()
+      const parsed = parseComparison(entry.comparison, key)
+      if (!parsed) continue
+      const previous = comparisonByKey.get(key)
+      if (!previous) {
+        comparisonByKey.set(key, { parsed, fromStop: false })
+      } else if (previous.fromStop) {
+        if (parsed.state !== 'running') comparisonByKey.set(key, { parsed, fromStop: false })
+      } else if (previous.parsed.state === 'running' && parsed.state !== 'running') {
+        comparisonByKey.set(key, { parsed, fromStop: false })
       }
-      const result = comparison(entry.comparison, text(entry.key))
-      comparisons.push(result)
-      if (state === 'finished') {
-        const gap = Object.values(result.effort).includes(null) ? 'Graph review needs human minutes for every recording and plain check.'
-          : Object.values(result.variants).some(arm => arm.price.totalUsd === null) ? 'Graph review needs complete prices.'
-          : result.cases.some(row => row.change === 'unpaired' || row.code === 'incomplete') ? 'Graph review needs complete case results.'
-          : null
-        finished.push({ key: text(entry.key), digest: text(entry.comparison.plan_digest), gap })
+    }
+    if (entry.action === 'stop') {
+      const stopped = parseStop(entry)
+      if (stopped.kind === 'matrix') {
+        if (comparisonByKey.has(stopped.benchmarkKey)) throw new Error()
+        const previous = matrixByKey.get(stopped.benchmarkKey)
+        if (!previous) {
+          matrixByKey.set(stopped.benchmarkKey, { report: stopped.matrix, fromStop: true })
+        } else if (previous.report.state === 'running') {
+          matrixByKey.set(stopped.benchmarkKey, {
+            report: { ...stopped.matrix, at: previous.report.at },
+            fromStop: false,
+          })
+        }
+      } else {
+        if (matrixByKey.has(stopped.benchmarkKey)) throw new Error()
+        const previous = comparisonByKey.get(stopped.benchmarkKey)
+        if (!previous) {
+          comparisonByKey.set(stopped.benchmarkKey, { parsed: stopped.comparison, fromStop: true })
+        } else if (previous.parsed.state === 'running') {
+          comparisonByKey.set(stopped.benchmarkKey, { parsed: stopped.comparison, fromStop: false })
+        }
       }
+    }
+  }
+  for (const { report } of matrixByKey.values()) {
+    matrices.push(report)
+    if (report.state === 'running') running.push(report.key)
+  }
+  for (const { parsed } of comparisonByKey.values()) {
+    if (parsed.kind === 'unscored') {
+      unscored.push(parsed.unscored)
+      if (parsed.state === 'running') running.push(parsed.unscored.key)
+    } else {
+      comparisons.push(parsed.comparison)
+      if (parsed.state === 'running') running.push(parsed.comparison.key)
+      if (parsed.finished) finished.push(parsed.finished)
     }
   }
   if (expires !== null && expires <= Date.now()) throw new Error()
@@ -303,37 +417,26 @@ export function reconcileStop(
   benchmarkKey: string,
   entry: Record<string, unknown>,
   expectedKey?: string,
+  expectedKind?: BenchmarkKind,
 ): Review {
-  if (!isRecord(entry) || entry.action !== 'stop' || entry.benchmark_key !== benchmarkKey
-    || typeof entry.key !== 'string' || !text(entry.key) || !instant(entry.at)
-    || (expectedKey !== undefined && entry.key !== expectedKey)) {
+  const stopped = parseStop(entry, benchmarkKey, expectedKey)
+  const knownKind = benchmarkKind(view, benchmarkKey)
+  if ((expectedKind !== undefined && stopped.kind !== expectedKind)
+    || (knownKind !== null && stopped.kind !== knownKind)) {
     throw new Error()
   }
-  const hasMatrix = entry.matrix != null
-  const hasComparison = entry.comparison != null
-  if (hasMatrix === hasComparison) throw new Error()
   const expires = earliestExpiry(view.expires, entry)
   const running = view.running.filter(id => id !== benchmarkKey)
-  if (hasMatrix) {
-    if (!isRecord(entry.matrix) || entry.matrix.state !== 'cancelled') throw new Error()
+  if (stopped.kind === 'matrix') {
     const existing = view.matrices.find(report => report.key === benchmarkKey)
-    const at = existing?.at ?? entry.at
-    const stopped = matrix(entry.matrix, benchmarkKey, at)
+    const nextReport = existing?.at ? { ...stopped.matrix, at: existing.at } : stopped.matrix
     const matrices = existing
-      ? view.matrices.map(report => report.key === benchmarkKey ? stopped : report)
-      : [stopped, ...view.matrices]
+      ? view.matrices.map(report => report.key === benchmarkKey ? nextReport : report)
+      : [nextReport, ...view.matrices]
     return { ...view, running, matrices, expires }
   }
-  if (!isRecord(entry.comparison) || entry.comparison.state !== 'cancelled') throw new Error()
-  const report = entry.comparison
-  if (!rows(report.scores).length) {
-    const nextUnscored = {
-      key: benchmarkKey,
-      checker: text(report.checker),
-      trials: count(report.trials),
-      state: 'cancelled' as const,
-      reason: member(report.reason, ['result_unavailable', 'stopped'] as const),
-    }
+  if (stopped.comparison.kind === 'unscored') {
+    const nextUnscored = stopped.comparison.unscored
     const had = view.unscored.some(item => item.key === benchmarkKey)
     const unscored = had
       ? view.unscored.map(item => item.key === benchmarkKey ? nextUnscored : item)
@@ -341,7 +444,7 @@ export function reconcileStop(
     const comparisons = view.comparisons.filter(item => item.key !== benchmarkKey)
     return { ...view, running, unscored, comparisons, expires }
   }
-  const nextScored = comparison(report, benchmarkKey)
+  const nextScored = stopped.comparison.comparison
   const had = view.comparisons.some(item => item.key === benchmarkKey)
   const comparisons = had
     ? view.comparisons.map(item => item.key === benchmarkKey ? nextScored : item)
@@ -355,6 +458,7 @@ export function reconcileMatrixRun(
   benchmarkKey: string,
   entry: Record<string, unknown>,
   expectedKey?: string,
+  settled = false,
 ): Review {
   if (!isRecord(entry) || entry.action !== 'matrix_run' || entry.key !== benchmarkKey
     || !instant(entry.at) || !isRecord(entry.matrix)
@@ -363,14 +467,18 @@ export function reconcileMatrixRun(
   }
   const expires = earliestExpiry(view.expires, entry)
   const completed = matrix(entry.matrix, benchmarkKey, entry.at)
+  const existing = view.matrices.find(report => report.key === benchmarkKey)
+  const entryKeys = view.entryKeys.includes(benchmarkKey) ? view.entryKeys : [benchmarkKey, ...view.entryKeys]
+  if (completed.state === 'running' && (settled || (existing !== undefined && existing.state !== 'running'))) {
+    const running = view.running.filter(id => id !== benchmarkKey)
+    return { ...view, entryKeys, expires, running }
+  }
   const running = completed.state === 'running'
     ? (view.running.includes(benchmarkKey) ? view.running : [benchmarkKey, ...view.running])
     : view.running.filter(id => id !== benchmarkKey)
-  const existing = view.matrices.some(report => report.key === benchmarkKey)
   const matrices = existing
     ? view.matrices.map(report => report.key === benchmarkKey ? completed : report)
     : [completed, ...view.matrices]
-  const entryKeys = view.entryKeys.includes(benchmarkKey) ? view.entryKeys : [benchmarkKey, ...view.entryKeys]
   return { ...view, entryKeys, expires, running, matrices }
 }
 
@@ -420,7 +528,7 @@ export function reconcileReviewReceipt(
     return { ...view, entryKeys, expires, causes, causeDecisionAt }
   }
   if (action === 'benchmark' && key && isRecord(response.entry.comparison) && response.entry.comparison.state === 'running') {
-    const running = view.running.includes(key) ? view.running : [key, ...view.running]
+    const running = isBenchmarkTerminal(view, key) || view.running.includes(key) ? view.running : [key, ...view.running]
     return { ...view, entryKeys, expires, running }
   }
   return { ...view, entryKeys, expires }

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { runnerImport } from 'vite'
 import type * as Api from '../../src/api/runReview.ts'
 
-const { module: { classifyReviewFailure, exchangeReview, parseReview, reconcileReviewReceipt, ReviewRefusal } } = await runnerImport<typeof Api>('./src/api/runReview.ts')
+const { module: { classifyReviewFailure, exchangeReview, parseReview, reconcileMatrixRun, reconcileReviewReceipt, reconcileStop, ReviewRefusal } } = await runnerImport<typeof Api>('./src/api/runReview.ts')
 const scope = { namespace: 'default', run: 'run_' + '1'.repeat(26), version: 'gv_' + '2'.repeat(26),
   marker: 'a'.repeat(64), expire: () => assert.fail(), onAccessLost: () => assert.fail() }
 const report = {
@@ -464,6 +464,159 @@ await test('reconcileReviewReceipt applies confirmed stop progress, assessment, 
   assert.throws(() => parseReview(scope, {
     ...report, evidence_expires_at: null,
     entries: [{ ...entry, action: 'stop', key: 'expired-entry', expires_at: '2001-02-01T00:00:00.000000Z' }],
+  }))
+})
+
+await test('benchmark evidence validates matrix states, refuses terminal regressions, recovers stop-only history and enforces stop target kinds', () => {
+  const scores = ['code', 'baseline'].map((variant_id, index) => ({
+    variant_id, version_id: index ? scope.version : null, profile: null,
+    pass_rate: 1, first_round_pass: 1, all_round_stability: 1, incomplete: 0,
+    defect_masked: false, pareto: !index, usd_estimate: '0', known_usd: '0',
+    human_minutes: null, tokens: index ? 10 : 0, latency_ms: 10,
+  }))
+  const makeMatrix = (state: string, completed = 1) => ({
+    mode: 'recorded', checker: 'ci_decision.v1', baseline: 'baseline',
+    state, completed, trials: 2, scores, rows: [],
+  })
+  const pairScores = ['code', 'graph', 'candidate'].map(variant => ({
+    variant, version: variant === 'code' ? 'plain.v1' : scope.version,
+    passed: 1, human_minutes: '0', usd_estimate: '0', known_usd: '0',
+  }))
+  const cancelledScored = {
+    checker: 'ci_decision.v1', plan_digest: 'b'.repeat(64), trials: 2,
+    scores: pairScores,
+    cases: [{ case_id: 'c1', repeat: 1, code: 'pass', graph: 'pass', candidate: 'pass', change: 'still_passing' }],
+    state: 'cancelled', reason: 'stopped',
+  }
+  const cancelledUnscored = {
+    checker: 'ci_decision.v1', trials: 2, scores: [], cases: [],
+    state: 'cancelled', reason: 'stopped',
+  }
+  const runningScored = { ...cancelledScored, state: 'running', reason: 'partial' }
+  const runningUnscored = { ...cancelledUnscored, state: 'running', reason: 'partial' }
+  const origAt = '2026-12-29T10:00:00.000000Z'
+  const stopAt = '2026-12-29T10:05:00.000000Z'
+
+  const allKnownStates = parseReview(scope, {
+    ...report, can_review: true,
+    entries: (['running', 'finished', 'cancelled', 'failed', 'timeout'] as const).map((state, index) => ({
+      ...entry, at: origAt, action: 'matrix_run', key: 'm-' + String(index), matrix: makeMatrix(state),
+    })),
+  })
+  const stopOnlyView = parseReview(scope, {
+    ...report, can_review: true,
+    entries: [
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-m', benchmark_key: 'm-rot', matrix: makeMatrix('cancelled') },
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-s', benchmark_key: 'p-scored-rot', comparison: cancelledScored },
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-u', benchmark_key: 'p-unscored-rot', comparison: cancelledUnscored },
+    ],
+  })
+  const dedupStopFirst = parseReview(scope, {
+    ...report, can_review: true,
+    entries: [
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-m', benchmark_key: 'm-both', matrix: makeMatrix('cancelled', 1) },
+      { ...entry, at: origAt, action: 'matrix_run', key: 'm-both', matrix: makeMatrix('running', 0) },
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-p', benchmark_key: 'p-both', comparison: cancelledScored },
+      { ...entry, at: origAt, action: 'benchmark', key: 'p-both', comparison: runningScored },
+    ],
+  })
+  const dedupOriginalFirst = parseReview(scope, {
+    ...report, can_review: true,
+    entries: [
+      { ...entry, at: origAt, action: 'matrix_run', key: 'm-both', matrix: makeMatrix('cancelled', 1) },
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-m', benchmark_key: 'm-both', matrix: makeMatrix('cancelled', 1) },
+    ],
+  })
+  const baseWithTargets = parseReview(scope, {
+    ...report, can_review: true, evidence_expires_at: '2099-01-05T00:00:00.000000Z',
+    entries: [
+      { ...entry, at: origAt, action: 'matrix_run', key: 'm-1', matrix: makeMatrix('running', 0) },
+      { ...entry, at: origAt, action: 'benchmark', key: 'p-1', comparison: runningScored },
+      { ...entry, at: origAt, action: 'benchmark', key: 'u-1', comparison: runningUnscored },
+    ],
+  })
+  const stoppedMatrixView = reconcileStop(baseWithTargets, 'm-1', {
+    key: 'stop-1', action: 'stop', benchmark_key: 'm-1', at: stopAt, matrix: makeMatrix('cancelled', 1),
+  }, 'stop-1', 'matrix')
+  const afterDelayedCheckpoint = reconcileMatrixRun(stoppedMatrixView, 'm-1', {
+    key: 'm-1', action: 'matrix_run', at: origAt, expires_at: '2099-01-02T00:00:00.000000Z', matrix: makeMatrix('running', 0),
+  }, 'm-1', true)
+  const afterSettledAbsent = reconcileMatrixRun(parseReview(scope, { ...report, can_review: true }), 'm-gone', {
+    key: 'm-gone', action: 'matrix_run', at: origAt, matrix: makeMatrix('running', 0),
+  }, 'm-gone', true)
+  const stoppedScoredView = reconcileStop(baseWithTargets, 'p-1', {
+    key: 'stop-p1', action: 'stop', benchmark_key: 'p-1', at: stopAt, comparison: cancelledScored,
+  }, 'stop-p1', 'comparison')
+  const stoppedUnscoredView = reconcileStop(stoppedScoredView, 'u-1', {
+    key: 'stop-u1', action: 'stop', benchmark_key: 'u-1', at: stopAt, comparison: cancelledUnscored,
+  }, 'stop-u1', 'comparison')
+  const afterDelayedBenchmark = reconcileReviewReceipt(scope, stoppedScoredView, 'benchmark', { action: 'benchmark' }, {
+    key: 'p-1', entry: { key: 'p-1', action: 'benchmark', at: origAt, comparison: runningScored },
+  })
+
+  assert.deepEqual(allKnownStates.matrices.map(item => item.state), ['running', 'finished', 'cancelled', 'failed', 'timeout'])
+  assert.deepEqual(allKnownStates.running, ['m-0'])
+  for (const invalidState of ['preview', 'done', '']) {
+    assert.throws(() => parseReview(scope, {
+      ...report, can_review: true,
+      entries: [{ ...entry, at: origAt, action: 'matrix_run', key: 'm-bad', matrix: makeMatrix(invalidState) }],
+    }))
+    assert.throws(() => reconcileMatrixRun(baseWithTargets, 'm-1', {
+      key: 'm-1', action: 'matrix_run', at: origAt, matrix: makeMatrix(invalidState),
+    }))
+  }
+  assert.equal(stopOnlyView.matrices.length, 1)
+  assert.equal(stopOnlyView.matrices[0]?.key, 'm-rot')
+  assert.equal(stopOnlyView.matrices[0].state, 'cancelled')
+  assert.equal(stopOnlyView.matrices[0].at, stopAt)
+  assert.equal(stopOnlyView.comparisons.length, 1)
+  assert.equal(stopOnlyView.comparisons[0]?.key, 'p-scored-rot')
+  assert.equal(stopOnlyView.unscored.length, 1)
+  assert.equal(stopOnlyView.unscored[0]?.key, 'p-unscored-rot')
+  assert.deepEqual(stopOnlyView.running, [])
+  assert.equal(dedupStopFirst.matrices.length, 1)
+  assert.equal(dedupStopFirst.matrices[0]?.state, 'cancelled')
+  assert.equal(dedupStopFirst.matrices[0].at, origAt)
+  assert.equal(dedupStopFirst.comparisons.length, 1)
+  assert.match(dedupStopFirst.comparisons[0]?.decision ?? '', /cancelled · stopped/u)
+  assert.deepEqual(dedupStopFirst.running, [])
+  assert.equal(dedupOriginalFirst.matrices.length, 1)
+  assert.equal(dedupOriginalFirst.matrices[0]?.at, origAt)
+  assert.equal(afterDelayedCheckpoint.matrices.find(item => item.key === 'm-1')?.state, 'cancelled')
+  assert.equal(afterDelayedCheckpoint.matrices.find(item => item.key === 'm-1')?.completed, 1)
+  assert.equal(afterDelayedCheckpoint.running.includes('m-1'), false)
+  assert.equal(afterDelayedCheckpoint.expires, Date.parse('2099-01-02T00:00:00.000000Z'))
+  assert.deepEqual(afterSettledAbsent.matrices, [])
+  assert.deepEqual(afterSettledAbsent.running, [])
+  assert.equal(stoppedUnscoredView.unscored.find(item => item.key === 'u-1')?.state, 'cancelled')
+  assert.match(stoppedUnscoredView.comparisons.find(item => item.key === 'p-1')?.decision ?? '', /cancelled · stopped/u)
+  assert.equal(afterDelayedBenchmark?.running.includes('p-1'), false)
+  assert.throws(() => reconcileStop(baseWithTargets, 'm-1', {
+    key: 'stop-wrong-kind', action: 'stop', benchmark_key: 'm-1', at: stopAt, comparison: cancelledScored,
+  }))
+  assert.throws(() => reconcileStop(baseWithTargets, 'm-1', {
+    key: 'stop-wrong-kind-u', action: 'stop', benchmark_key: 'm-1', at: stopAt, comparison: cancelledUnscored,
+  }))
+  assert.throws(() => reconcileStop(baseWithTargets, 'p-1', {
+    key: 'stop-wrong-kind-m', action: 'stop', benchmark_key: 'p-1', at: stopAt, matrix: makeMatrix('cancelled'),
+  }))
+  assert.throws(() => reconcileStop(baseWithTargets, 'u-1', {
+    key: 'stop-wrong-kind-um', action: 'stop', benchmark_key: 'u-1', at: stopAt, matrix: makeMatrix('cancelled'),
+  }))
+  assert.throws(() => reconcileStop(parseReview(scope, { ...report, can_review: true }), 'm-unseen', {
+    key: 'stop-builder-wrong', action: 'stop', benchmark_key: 'm-unseen', at: stopAt, comparison: cancelledScored,
+  }, 'stop-builder-wrong', 'matrix'))
+  assert.throws(() => parseReview(scope, {
+    ...report, can_review: true,
+    entries: [
+      { ...entry, at: stopAt, action: 'stop', key: 'stop-x', benchmark_key: 'm-x', comparison: cancelledScored },
+      { ...entry, at: origAt, action: 'matrix_run', key: 'm-x', matrix: makeMatrix('running') },
+    ],
+  }))
+  assert.throws(() => parseReview(scope, {
+    ...report, can_review: true,
+    entries: [{ ...entry, at: stopAt, action: 'stop', key: 'stop-exp', benchmark_key: 'm-exp',
+      expires_at: '2001-02-01T00:00:00.000000Z', matrix: makeMatrix('cancelled') }],
   }))
 })
 

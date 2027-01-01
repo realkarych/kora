@@ -863,6 +863,7 @@ export async function runTopologyChecks(output: string) {
   await checkJudgeSettings(output)
   await checkReviewRecovery()
   await checkReviewPhases()
+  await checkBenchmarkEvidenceLifecycle()
   await checkBenchmarkHistory()
   await checkStepActionLayout()
   await checkBenchmarkScatter(output)
@@ -3637,6 +3638,280 @@ export async function checkReviewPhases() {
     assert.equal(await stopSettled, 'aborted')
     assert.equal(await page.locator('section.benchmark').count(), 0)
     assert(await page.getByText('Check Operator and transcript access.').isVisible())
+  }, false, true)
+}
+
+async function checkBenchmarkEvidenceLifecycle() {
+  const origAt = '2026-12-29T10:00:00.000000Z'
+  const stopAt = '2026-12-29T10:05:00.000000Z'
+  const matrixScores = ['code', 'baseline'].map((variant_id, index) => ({
+    variant_id, version_id: index ? pin.graph_version_id : null, profile: null,
+    pass_rate: index ? 1 : 0.5, first_round_pass: 1, all_round_stability: 1, incomplete: 0,
+    defect_masked: false, pareto: !index, usd_estimate: '0', known_usd: '0',
+    human_minutes: null, tokens: index ? 10 : 0, latency_ms: 10,
+  }))
+  const runningMatrix = { mode: 'recorded', checker: 'ci_decision.v1', baseline: 'baseline',
+    state: 'running', completed: 0, trials: 2, scores: matrixScores, rows: [] }
+  const cancelledMatrix = { ...runningMatrix, state: 'cancelled', completed: 1 }
+  const pairScores = ['code', 'graph', 'candidate'].map(variant => ({
+    variant, version: variant === 'code' ? 'plain.v1' : pin.graph_version_id,
+    passed: 1, human_minutes: '0', usd_estimate: '0', known_usd: '0',
+  }))
+  const runningScored = { checker: 'ci_decision.v1', plan_digest: 'b'.repeat(64), trials: 2,
+    scores: pairScores,
+    cases: [{ case_id: 'c1', repeat: 1, code: 'pass', graph: 'pass', candidate: 'pass', change: 'still_passing' }],
+    state: 'running', reason: 'partial' }
+  const cancelledScored = { ...runningScored, state: 'cancelled', reason: 'stopped' }
+  const runningUnscored = { checker: 'ci_decision.v1', trials: 2, scores: [], cases: [], state: 'running', reason: 'partial' }
+  const cancelledUnscored = { ...runningUnscored, state: 'cancelled', reason: 'stopped' }
+  const reviewEnvelope = (entries: Record<string, unknown>[], expiresAt: string | null = null) => ({
+    run_id: run, version_id: pin.graph_version_id, graph: 'ci_decision', sample: [run],
+    elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+    known_usd: null, evidence_expires_at: expiresAt, steps: [], pending: [], intervals: [],
+    entries, causes: [], can_review: true, judge_enabled: false,
+  })
+
+  await journey('disabled', async page => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const runKeys: string[] = []
+    const stopKeys: string[] = []
+    let runCall = 0
+    let stopCall = 0
+    let get503 = false
+    let holdRetry: { arrived: () => void; release: Promise<void> } | null = null
+
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', async route => {
+      if (route.request().method() === 'GET') {
+        if (get503) {
+          await route.fulfill({ status: 503, json: { error: { code: 'API001', message: 'busy', retryable: true } } })
+          return
+        }
+        await route.fulfill({ json: reviewEnvelope([]) })
+        return
+      }
+      const { key, operation } = route.request().postDataJSON() as { key: string; operation: Record<string, unknown> }
+      if (operation.action === 'matrix_preview') {
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: origAt, action: 'matrix_preview', key, matrix: {
+            mode: 'recorded', state: 'preview', plan_digest: '1'.repeat(64), baseline: 'baseline', checker: 'ci_decision.v1',
+            repeats: 1, soft_usd: null, publication: false, external_writes: false, production_triggers: false, inbox_waits: 0,
+            trials: 2, with_model: 1, without_model: 1, usd_estimate: '0', known_usd: '0', budget: 'within',
+            limits: operation.limits, variants: [{ variant_id: 'baseline' }],
+            preflight: [{ case_id: 'case-1', repeat: 1, variant_id: 'code', issue: null },
+              { case_id: 'case-1', repeat: 1, variant_id: 'baseline', issue: null }],
+          } } } })
+        return
+      }
+      if (operation.action === 'matrix_run') {
+        runKeys.push(key)
+        runCall += 1
+        if (runCall === 1) {
+          await route.fulfill({ status: 503, json: { error: { code: 'API001', message: 'busy', retryable: true } } })
+          return
+        }
+        if (holdRetry) {
+          const gate = holdRetry
+          holdRetry = null
+          gate.arrived()
+          await gate.release
+        }
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: origAt, action: 'matrix_run', key, matrix: runningMatrix } } })
+        return
+      }
+      if (operation.action === 'stop') {
+        stopKeys.push(key)
+        stopCall += 1
+        const target = String(operation.benchmark_key)
+        if (stopCall === 1) {
+          await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+            at: stopAt, action: 'stop', key, benchmark_key: target, comparison: cancelledScored } } })
+          return
+        }
+        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+          at: stopAt, action: 'stop', key, benchmark_key: target, matrix: cancelledMatrix } } })
+        return
+      }
+      await route.fulfill({ status: 400, json: { error: { code: 'API003', message: 'unexpected', retryable: false } } })
+    })
+
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+    await page.getByText('Build a Quality vs Cost benchmark').press('Enter')
+    await page.locator('.benchmark-builder input[type="file"]').setInputFiles({
+      name: 'case.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ case_id: 'case-1', run_id: run, version_id: pin.graph_version_id, reproducible: true })),
+    })
+    await page.locator('.benchmark-builder select').nth(1).selectOption('1')
+    await button('Preview benchmark').press('Enter')
+    await button('Check recordings').waitFor()
+    await button('Check recordings').press('Enter')
+    await button('Retry benchmark with same key').waitFor()
+
+    let retryArrived!: () => void
+    const retryStarted = new Promise<void>(resolve => { retryArrived = resolve })
+    let releaseRetry!: () => void
+    const retryGate = new Promise<void>(resolve => { releaseRetry = resolve })
+    holdRetry = { arrived: retryArrived, release: retryGate }
+    await button('Retry benchmark with same key').press('Enter')
+    await retryStarted
+
+    await button('Stop benchmark').press('Enter')
+    await page.locator('.benchmark-builder').getByText('Stop unconfirmed. Refresh review to check progress.').waitFor()
+    assert(await button('Stop benchmark').isVisible())
+
+    get503 = true
+    await button('Stop benchmark').press('Enter')
+    await page.getByText(/cancelled · 1 of 2 trials/u).waitFor()
+    await page.getByText('Service unavailable. Refresh review and retry.').waitFor()
+    assert.equal(await button('Stop benchmark').count(), 0)
+
+    const refresh503 = page.waitForResponse(res => res.request().method() === 'GET' && res.url().endsWith('/review') && res.status() === 503)
+    releaseRetry()
+    await refresh503
+    await page.locator('.benchmark-builder fieldset:not([disabled])').first().waitFor()
+
+    assert.equal(runKeys.length, 2)
+    assert.equal(runKeys[0], runKeys[1])
+    assert.equal(stopKeys.length, 2)
+    assert.equal(stopKeys[0], stopKeys[1])
+    assert(await page.getByText(/cancelled · 1 of 2 trials/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: /Stop /u }).count(), 0)
+    assert.equal(await button('Retry benchmark with same key').count(), 0)
+  }, false, true)
+
+  await journey('disabled', async page => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const filler = Array.from({ length: 13 }, (_, index) => ({
+      run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'remark', key: 'rem-' + String(index),
+      remark: { task_id: 'task-1', attempt_id: 'att_' + '1'.repeat(26), reason: 'manual', step: 'route' },
+    }))
+    let entries: Record<string, unknown>[] = [
+      ...filler,
+      { run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'benchmark', key: 'p-scored', comparison: runningScored },
+      { run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'benchmark', key: 'p-unscored', comparison: runningUnscored },
+      { run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'matrix_run', key: 'm-oldest', matrix: runningMatrix },
+    ]
+    let expiresAt: string | null = null
+    let status: 200 | 403 = 200
+    let wrongKindOnce = true
+
+    await page.route(pagePath, route => route.fulfill({ json: history }))
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(origin + root + 'runs/' + run + '/review', async route => {
+      if (route.request().method() === 'GET') {
+        if (status !== 200) {
+          await route.fulfill({ status, json: { error: { code: 'API005', message: 'denied', retryable: false } } })
+          return
+        }
+        await route.fulfill({ json: reviewEnvelope(entries, expiresAt) })
+        return
+      }
+      const { key, operation } = route.request().postDataJSON() as { key: string; operation: Record<string, unknown> }
+      if (operation.action === 'stop') {
+        const target = String(operation.benchmark_key)
+        if (target === 'm-oldest' && wrongKindOnce) {
+          wrongKindOnce = false
+          await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
+            at: stopAt, action: 'stop', key, benchmark_key: target, comparison: cancelledScored } } })
+          return
+        }
+        if (target === 'm-oldest') {
+          const stopEntry = { run_id: run, version_id: pin.graph_version_id, at: stopAt, action: 'stop',
+            key, benchmark_key: target, matrix: cancelledMatrix }
+          entries = [stopEntry, ...entries.filter(item => item.key !== 'm-oldest')]
+          await route.fulfill({ json: { run_id: run, key, entry: stopEntry } })
+          return
+        }
+        if (target === 'p-unscored') {
+          const stopEntry = { run_id: run, version_id: pin.graph_version_id, at: stopAt, action: 'stop',
+            key, benchmark_key: target, comparison: cancelledUnscored }
+          entries = [stopEntry, ...entries.filter(item => item.key !== 'p-unscored')]
+          await route.fulfill({ json: { run_id: run, key, entry: stopEntry } })
+          return
+        }
+        if (target === 'p-scored') {
+          const stopEntry = { run_id: run, version_id: pin.graph_version_id, at: stopAt, action: 'stop',
+            key, benchmark_key: target, comparison: cancelledScored }
+          entries = [stopEntry, ...entries.filter(item => item.key !== 'p-scored')]
+          await route.fulfill({ json: { run_id: run, key, entry: stopEntry } })
+          return
+        }
+      }
+      await route.fulfill({ status: 400, json: { error: { code: 'API003', message: 'unexpected', retryable: false } } })
+    })
+
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+    await button('More').press('Enter')
+    await button('Task waits and process review').press('Enter')
+    await button('Stop comparison m-oldest').waitFor()
+
+    await button('Stop comparison m-oldest').press('Enter')
+    await page.getByText('Stop unconfirmed. Refresh review to check progress.').waitFor()
+    assert(await button('Stop comparison m-oldest').isVisible())
+
+    await button('Stop comparison m-oldest').press('Enter')
+    await page.getByText(/cancelled · 1 of 2 trials/u).waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · m-oldest' }).count(), 1)
+    assert.equal(await button('Stop comparison m-oldest').count(), 0)
+
+    entries = [
+      { run_id: run, version_id: pin.graph_version_id, at: stopAt, action: 'stop', key: 'stop-dup',
+        benchmark_key: 'm-oldest', matrix: cancelledMatrix },
+      ...entries,
+      { run_id: run, version_id: pin.graph_version_id, at: origAt, action: 'matrix_run', key: 'm-oldest',
+        matrix: cancelledMatrix },
+    ]
+    await button('Refresh review').press('Enter')
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · m-oldest' }).count(), 1)
+    assert.equal(await page.getByRole('region', { name: 'Quality vs Cost · m-oldest' }).locator('time').getAttribute('datetime'), origAt)
+
+    await button('Stop comparison p-unscored').press('Enter')
+    await page.getByText('Stopped before the first pair was complete.').waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('region', { name: 'Paired comparison · p-unscored' }).count(), 1)
+    assert.equal(await button('Stop comparison p-unscored').count(), 0)
+
+    await button('Stop comparison p-scored').press('Enter')
+    await page.getByText(/Manual release · cancelled · stopped/u).waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await page.getByText(/Recorded outputs · Model unverified · p-scored/u).count(), 1)
+    assert.equal(await button('Stop comparison p-scored').count(), 0)
+
+    entries = filler
+    await button('Refresh review').press('Enter')
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('[data-benchmark-key]').count(), 0)
+    assert.equal(await page.getByText(/Recorded outputs · Model unverified · p-scored/u).count(), 0)
+
+    entries = [{ run_id: run, version_id: pin.graph_version_id, at: stopAt, action: 'stop',
+      key: 'stop-final', benchmark_key: 'm-after', matrix: cancelledMatrix }]
+    await button('Refresh review').press('Enter')
+    await page.getByRole('region', { name: 'Quality vs Cost · m-after' }).waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+
+    expiresAt = '2001-02-01T00:00:00.000000Z'
+    await button('Refresh review').press('Enter')
+    await page.getByText('Review unavailable. Check your access and retry.').waitFor()
+    assert.equal(await page.locator('[data-benchmark-key]').count(), 0)
+
+    expiresAt = null
+    await button('Refresh review').press('Enter')
+    await page.getByRole('region', { name: 'Quality vs Cost · m-after' }).waitFor()
+    await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+
+    status = 403
+    await button('Refresh review').press('Enter')
+    await page.getByText('Check Operator and transcript access.').waitFor()
+    assert.equal(await page.locator('[data-benchmark-key]').count(), 0)
   }, false, true)
 }
 

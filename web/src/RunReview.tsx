@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { classifyReviewFailure, earliestExpiry, exchangeReview, isExpired, parseReview, reconcileMatrixRun, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
+import { benchmarkKind, classifyReviewFailure, earliestExpiry, exchangeReview, isExpired, parseReview, reconcileMatrixRun, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type BenchmarkKind, type Review, type ReviewScope } from './api/runReview'
 import { csrfToken } from './api/currentSession'
 import { plainLabel, recordingLimit, type Matrix } from './api/benchmark'
 import { isRecord } from './api/runEvents'
@@ -22,6 +22,7 @@ type TerminalRecord = {
   receipt: Record<string, unknown> | null
   seq: number
   expires: number | null
+  expectedKind?: BenchmarkKind
 }
 type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null; expires: number | null }
 
@@ -82,25 +83,29 @@ export default function RunReview(scope: Props) {
     })
   }
 
-  function rememberTerminal(key: string, record: TerminalRecord) {
+  function putTerminal(key: string, record: TerminalRecord) {
     terminalBenchmarks.current.set(key, record)
     if (terminalBenchmarks.current.size > 32) {
       const oldest = terminalBenchmarks.current.keys().next().value
       if (oldest !== undefined && oldest !== key) terminalBenchmarks.current.delete(oldest)
     }
+  }
+
+  function rememberTerminal(key: string, record: TerminalRecord) {
+    putTerminal(key, record)
     syncCancelledKeys()
   }
 
-  function markCancelled(key: string, entry: Record<string, unknown>) {
+  function markCancelled(key: string, entry: Record<string, unknown>, expectedKind?: BenchmarkKind) {
     if (!currentView.current || !currentView.current.operator || scope.marker !== csrfToken()) return
     const entryExpires = earliestExpiry(null, entry)
-    const reconciled = reconcileStop(currentView.current, key, entry)
+    const reconciled = reconcileStop(currentView.current, key, entry, undefined, expectedKind)
     if (isExpired(reconciled.expires) || isExpired(entryExpires)) {
       expireReview()
       return
     }
     setReview(reconciled)
-    rememberTerminal(key, { action: 'stop', cancelled: true, receipt: entry, seq: ++requestSeq.current, expires: entryExpires })
+    rememberTerminal(key, { action: 'stop', cancelled: true, receipt: entry, seq: ++requestSeq.current, expires: entryExpires, expectedKind })
   }
 
   function applyReview(next: Review) {
@@ -141,14 +146,16 @@ export default function RunReview(scope: Props) {
     if (typeof entry.key !== 'string') throw new Error()
     const key = entry.key
     const entryExpires = earliestExpiry(null, entry)
-    const reconciled = reconcileMatrixRun(currentView.current, key, entry)
+    const settled = terminalBenchmarks.current.has(key)
+    const reconciled = reconcileMatrixRun(currentView.current, key, entry, undefined, settled)
     if (isExpired(reconciled.expires) || isExpired(entryExpires)) {
       expireReview()
       return
     }
     applyReview(reconciled)
     const completed = reconciled.matrices.find(report => report.key === key)
-    if (completed && completed.state !== 'running') {
+    const incomingTerminal = isRecord(entry.matrix) && entry.matrix.state !== 'running'
+    if (!settled && incomingTerminal && completed && completed.state !== 'running') {
       rememberTerminal(key, {
         action: 'matrix_run',
         cancelled: completed.state === 'cancelled',
@@ -265,6 +272,8 @@ export default function RunReview(scope: Props) {
             }
           } else {
             if (action === 'preview') throw new Error()
+            const stopKind = action === 'stop' && isRecord(operation) && typeof operation.benchmark_key === 'string' && currentView.current
+              ? benchmarkKind(currentView.current, operation.benchmark_key) ?? undefined : undefined
             const reconciled = reconcileReviewReceipt(reviewScope, currentView.current, action, operation, response)
             pendingKeys.current.delete(slot)
             if (reconciled?.expires !== null && reconciled?.expires !== undefined && reconciled.expires <= Date.now()) {
@@ -273,7 +282,7 @@ export default function RunReview(scope: Props) {
             }
             if (reconciled) setReview(reconciled)
             if (action === 'stop' && isRecord(operation) && typeof operation.benchmark_key === 'string') {
-              markCancelled(operation.benchmark_key, response.entry)
+              markCancelled(operation.benchmark_key, response.entry, stopKind)
             }
             savedEntry = true
             if (action === 'assess') setAssessCompleted(count => count + 1)
@@ -322,23 +331,23 @@ export default function RunReview(scope: Props) {
               if ((stale || !present) && record.receipt !== null) {
                 next = record.action === 'matrix_run'
                   ? reconcileMatrixRun(next, benchKey, record.receipt)
-                  : reconcileStop(next, benchKey, record.receipt)
+                  : reconcileStop(next, benchKey, record.receipt, undefined, record.expectedKind)
               }
             } else if (!hasBenchmarks || !present) {
               terminalBenchmarks.current.delete(benchKey)
             } else if (stale && record.receipt !== null) {
               next = record.action === 'matrix_run'
                 ? reconcileMatrixRun(next, benchKey, record.receipt)
-                : reconcileStop(next, benchKey, record.receipt)
+                : reconcileStop(next, benchKey, record.receipt, undefined, record.expectedKind)
             }
           }
-          for (const report of next.matrices) {
-            if (report.state === 'cancelled' && !terminalBenchmarks.current.has(report.key)) {
-              terminalBenchmarks.current.set(report.key, { action: 'stop', cancelled: true, receipt: null, seq: startedAt, expires: next.expires })
-              if (terminalBenchmarks.current.size > 32) {
-                const oldest = terminalBenchmarks.current.keys().next().value
-                if (oldest !== undefined && oldest !== report.key) terminalBenchmarks.current.delete(oldest)
-              }
+          for (const key of [
+            ...next.matrices.filter(report => report.state === 'cancelled').map(report => report.key),
+            ...next.unscored.filter(report => report.state === 'cancelled').map(report => report.key),
+            ...next.comparisons.filter(report => /^Manual release · cancelled · /u.test(report.decision)).map(report => report.key),
+          ]) {
+            if (!terminalBenchmarks.current.has(key)) {
+              putTerminal(key, { action: 'stop', cancelled: true, receipt: null, seq: startedAt, expires: next.expires })
             }
           }
           syncCancelledKeys()
@@ -438,7 +447,7 @@ export default function RunReview(scope: Props) {
         sample={view.sample} profiles={view.profiles} knownKeys={view.entryKeys}
         cancelledKeys={cancelledKeys}
         isStopped={key => terminalBenchmarks.current.get(key)?.cancelled === true}
-        markStopped={markCancelled}
+        markStopped={(key, entry) => { markCancelled(key, entry, 'matrix') }}
         markFinished={markFinished}
         refresh={requestRefresh} invalidate={clearReview} />}
       {featuredMatrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
