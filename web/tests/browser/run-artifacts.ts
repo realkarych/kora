@@ -857,9 +857,23 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await dialog.getByText(/notification delivered/iu).count(), 0)
   assert.equal(await dialog.getByText(/No GitHub notification/iu).count(), 0)
   const previousViewport = page.viewportSize()
-  await page.setViewportSize({ width: 375, height: 812 })
-  const dialogOverflow = await dialog.evaluate(element => element.scrollWidth > element.clientWidth)
-  assert.equal(dialogOverflow, false)
+  for (const width of [null, 375, 320]) {
+    if (width !== null) await page.setViewportSize({ width, height: 812 })
+    const stateBox = await failedIssueRow.locator('.draft-state').boundingBox()
+    const linkBox = await failedIssueRow.getByRole('link').boundingBox()
+    assert(stateBox && linkBox && linkBox.y - (stateBox.y + stateBox.height) > 0)
+    const headingTops = await failedIssueRow.locator('h3').evaluate(element => {
+      const code = element.querySelector('code')
+      const text = element.lastChild
+      if (!code || !text) return null
+      const range = document.createRange()
+      range.selectNodeContents(text)
+      return { codeTop: code.getBoundingClientRect().top, textTop: range.getBoundingClientRect().top }
+    })
+    assert(headingTops && Math.abs(headingTops.codeTop - headingTops.textTop) < 4)
+    const dialogOverflow = await dialog.evaluate(element => element.scrollWidth > element.clientWidth)
+    assert.equal(dialogOverflow, false)
+  }
   if (previousViewport) await page.setViewportSize(previousViewport)
   const receipt = {
     action_kind: 'dry_run', dry_run: true, run_id: run, node_instance_id: source.node_instance_id,

@@ -165,11 +165,12 @@ body:has(.inspection[open]) { overflow: hidden; }
   font-weight: bold;
 }
 .inspection-body .confirm-cancel:hover { background: var(--danger); text-decoration: underline; }
-.draft-list h3 code { font-size: 15px; line-height: 22px; }
-.draft-list a { display: inline-block; padding-block: 10px; color: var(--accent); text-underline-offset: 3px; }
+.draft-list h3 { overflow-wrap: anywhere; }
+.draft-list h3 code { display: inline; margin: 0; font-size: 15px; line-height: 22px; }
+.draft-list a { display: inline-block; margin-top: 4px; padding-block: 10px; color: var(--accent); text-underline-offset: 3px; }
 .draft-list .run-state { flex-wrap: wrap; max-width: 100%; }
 .draft-detail { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.draft-state { color: var(--positive); }
+.draft-state { display: block; color: var(--positive); }
 .draft-state[data-outcome="refused"], .draft-state[data-outcome="unknown"] { color: var(--attention); }
 .draft-state[data-outcome="pending_dispatch"] { color: var(--muted); }
 
