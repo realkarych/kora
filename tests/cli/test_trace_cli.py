@@ -1,6 +1,7 @@
 import asyncio
 import json
 import shlex
+from dataclasses import dataclass
 
 import pytest
 
@@ -314,6 +315,53 @@ async def test_trace_explains_a_failed_branch_without_an_attempt(
     assert ("Attempt status: succeeded" in text) is has_attempt
 
 
+COMMAND_OUTLINE: JsonObject = {
+    **OUTLINE,
+    "node_path": "verify",
+    "node_kind": "command",
+    "status": "failed",
+    "error_class": "command_failed",
+    "request_state": "unavailable",
+    "harness": None,
+    "model": None,
+    "sections": {
+        name: {
+            "availability": "unavailable",
+            "source_bytes": None,
+            "retained_bytes": None,
+            "digest": None,
+        }
+        for name in ("prompt", "validation", "raw_output", "turns")
+    },
+    "validation_diagnosis": None,
+    "next_recommended_view": None,
+}
+
+
+@dataclass(frozen=True)
+class EventRow:
+    kind: str
+    attempt_id: str | None = None
+    node_path: str | None = None
+    reason: str | None = None
+    node_instance_id: str | None = None
+
+
+def event_page(*specs: EventRow, cursor: str | None = None) -> JsonObject:
+    page = events(*((spec.kind, spec.attempt_id) for spec in specs), cursor=cursor)
+    rows = page["items"]
+    assert isinstance(rows, list)
+    for row, spec in zip(rows, specs, strict=True):
+        assert isinstance(row, dict)
+        if spec.node_instance_id is not None:
+            row["node_instance_id"] = spec.node_instance_id
+        if spec.node_path is not None:
+            row["node_path"] = spec.node_path
+        if spec.reason is not None:
+            row["reason"] = spec.reason
+    return page
+
+
 def test_failure_message_distinguishes_nonzero_exit_from_generic_command_failed() -> (
     None
 ):
@@ -334,27 +382,6 @@ def test_failure_message_distinguishes_nonzero_exit_from_generic_command_failed(
 async def test_trace_outline_explains_command_nonzero_exit_only_when_confirmed() -> (
     None
 ):
-    command_outline: JsonObject = {
-        **OUTLINE,
-        "node_path": "verify",
-        "node_kind": "command",
-        "status": "failed",
-        "error_class": "command_failed",
-        "request_state": "unavailable",
-        "harness": None,
-        "model": None,
-        "sections": {
-            name: {
-                "availability": "unavailable",
-                "source_bytes": None,
-                "retained_bytes": None,
-                "digest": None,
-            }
-            for name in ("prompt", "validation", "raw_output", "turns")
-        },
-        "validation_diagnosis": None,
-        "next_recommended_view": None,
-    }
     agent_outline: JsonObject = {
         **OUTLINE,
         "node_path": "review",
@@ -365,68 +392,39 @@ async def test_trace_outline_explains_command_nonzero_exit_only_when_confirmed()
         "validation_diagnosis": None,
         "next_recommended_view": None,
     }
-    confirmed = events(
-        ("run.failed", None),
-        ("node.failed", ATTEMPT),
-        ("attempt.failed", ATTEMPT),
-    )
-    confirmed_rows = confirmed["items"]
-    assert isinstance(confirmed_rows, list)
-    assert isinstance(confirmed_rows[1], dict)
-    assert isinstance(confirmed_rows[2], dict)
-    confirmed_rows[1].update(node_path="verify", reason="command_failed")
-    confirmed_rows[2].update(node_path="verify", reason="nonzero_exit")
-
-    agent_nonzero = events(
-        ("run.failed", None),
-        ("node.failed", ATTEMPT),
-        ("attempt.failed", ATTEMPT),
-    )
-    agent_rows = agent_nonzero["items"]
-    assert isinstance(agent_rows, list)
-    assert isinstance(agent_rows[1], dict)
-    assert isinstance(agent_rows[2], dict)
-    agent_rows[1].update(node_path="review", reason="harness_error")
-    agent_rows[2].update(node_path="review", reason="nonzero_exit")
-
-    mismatch = events(
-        ("run.failed", None),
-        ("node.failed", ATTEMPT),
-        ("attempt.failed", ATTEMPT),
-    )
-    mismatch_rows = mismatch["items"]
-    assert isinstance(mismatch_rows, list)
-    assert isinstance(mismatch_rows[1], dict)
-    assert isinstance(mismatch_rows[2], dict)
-    mismatch_rows[1].update(node_path="verify", reason="worker_shutdown")
-    mismatch_rows[2].update(node_path="verify", reason="nonzero_exit")
-
     older = "att_" + "5" * 26
-    stale = events(
-        ("run.failed", None),
-        ("node.failed", ATTEMPT),
-        ("attempt.failed", ATTEMPT),
-        ("attempt.failed", older),
+    confirmed = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit"),
     )
-    stale_rows = stale["items"]
-    assert isinstance(stale_rows, list)
-    assert isinstance(stale_rows[1], dict)
-    assert isinstance(stale_rows[2], dict)
-    assert isinstance(stale_rows[3], dict)
-    stale_rows[1].update(node_path="verify", reason="command_failed")
-    stale_rows[2].update(node_path="verify", reason="command_failed")
-    stale_rows[3].update(node_path="verify", reason="nonzero_exit")
+    agent_nonzero = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "review", "harness_error"),
+        EventRow("attempt.failed", ATTEMPT, "review", "nonzero_exit"),
+    )
+    mismatch = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "worker_shutdown"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit"),
+    )
+    stale = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", ATTEMPT, "verify", "command_failed"),
+        EventRow("attempt.failed", older, "verify", "nonzero_exit"),
+    )
 
     async with trace_peer(
         confirmed,
-        command_outline,
+        COMMAND_OUTLINE,
         agent_nonzero,
         agent_outline,
         mismatch,
-        command_outline,
+        COMMAND_OUTLINE,
         stale,
-        command_outline,
-        command_outline,
+        COMMAND_OUTLINE,
+        COMMAND_OUTLINE,
     ) as (url, _):
         env = environment(url)
         with_reason = await kora(COMMAND, env)
@@ -469,96 +467,38 @@ async def test_trace_outline_explains_command_nonzero_exit_only_when_confirmed()
 
 @pytest.mark.asyncio
 async def test_trace_outline_neutral_on_cross_page_conflict_and_retry() -> None:
-    command_outline: JsonObject = {
-        **OUTLINE,
-        "node_path": "verify",
-        "node_kind": "command",
-        "status": "failed",
-        "error_class": "command_failed",
-        "request_state": "unavailable",
-        "harness": None,
-        "model": None,
-        "sections": {
-            name: {
-                "availability": "unavailable",
-                "source_bytes": None,
-                "retained_bytes": None,
-                "digest": None,
-            }
-            for name in ("prompt", "validation", "raw_output", "turns")
-        },
-        "validation_diagnosis": None,
-        "next_recommended_view": None,
-    }
     first_node = "node_" + "1" * 26
     second_node = "node_" + "2" * 26
     older = "att_" + "5" * 26
-
-    conflict_page_1 = events(
-        ("run.failed", None),
-        ("node.failed", None),
-        ("node.failed", None),
+    conflict_page_1 = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", None, "other", "harness_error", first_node),
+        EventRow("node.failed", None, "verify", "worker_shutdown", second_node),
         cursor="page-2",
     )
-    page_1_rows = conflict_page_1["items"]
-    assert isinstance(page_1_rows, list)
-    assert isinstance(page_1_rows[1], dict)
-    assert isinstance(page_1_rows[2], dict)
-    page_1_rows[1].update(
-        node_instance_id=first_node, node_path="other", reason="harness_error"
+    conflict_page_2 = event_page(
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed", second_node),
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit", second_node),
     )
-    page_1_rows[2].update(
-        node_instance_id=second_node, node_path="verify", reason="worker_shutdown"
+    attempt_only_page_2 = event_page(
+        EventRow("attempt.failed", ATTEMPT, "verify", "nonzero_exit", second_node),
     )
-    conflict_page_2 = events(
-        ("node.failed", ATTEMPT),
-        ("attempt.failed", ATTEMPT),
-    )
-    page_2_rows = conflict_page_2["items"]
-    assert isinstance(page_2_rows, list)
-    assert isinstance(page_2_rows[0], dict)
-    assert isinstance(page_2_rows[1], dict)
-    page_2_rows[0].update(
-        node_instance_id=second_node, node_path="verify", reason="command_failed"
-    )
-    page_2_rows[1].update(
-        node_instance_id=second_node, node_path="verify", reason="nonzero_exit"
-    )
-
-    attempt_only_page_2 = events(("attempt.failed", ATTEMPT))
-    attempt_only_rows = attempt_only_page_2["items"]
-    assert isinstance(attempt_only_rows, list)
-    assert isinstance(attempt_only_rows[0], dict)
-    attempt_only_rows[0].update(
-        node_instance_id=second_node, node_path="verify", reason="nonzero_exit"
-    )
-
-    retry_incomplete = events(
-        ("run.failed", None),
-        ("node.failed", ATTEMPT),
-        ("attempt.failed", older),
+    retry_incomplete = event_page(
+        EventRow("run.failed"),
+        EventRow("node.failed", ATTEMPT, "verify", "command_failed", second_node),
+        EventRow("attempt.failed", older, "verify", "nonzero_exit", second_node),
         cursor="unused-page",
-    )
-    retry_rows = retry_incomplete["items"]
-    assert isinstance(retry_rows, list)
-    assert isinstance(retry_rows[1], dict)
-    assert isinstance(retry_rows[2], dict)
-    retry_rows[1].update(
-        node_instance_id=second_node, node_path="verify", reason="command_failed"
-    )
-    retry_rows[2].update(
-        node_instance_id=second_node, node_path="verify", reason="nonzero_exit"
     )
 
     async with trace_peer(
         conflict_page_1,
         conflict_page_2,
-        command_outline,
+        COMMAND_OUTLINE,
         conflict_page_1,
         attempt_only_page_2,
-        command_outline,
+        COMMAND_OUTLINE,
         retry_incomplete,
-        command_outline,
+        COMMAND_OUTLINE,
     ) as (url, paths):
         env = environment(url)
         cross_page_conflict = await kora(COMMAND, env)
