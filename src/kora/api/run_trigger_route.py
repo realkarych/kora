@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from functools import partial
 from weakref import WeakValueDictionary
 
@@ -42,7 +43,6 @@ from kora.engine.start_acceptance import (
     StartResult,
     accept_manual_start,
     acquire_manual_start,
-    prepare_start,
 )
 from kora.engine.start_facts import (
     InstallationRefusal,
@@ -181,6 +181,12 @@ def start_response(
         return definitive_error(ApiErrorCode.FORBIDDEN, request_id=request_id)
     if isinstance(result, StartRefusal):
         return request_rejection(REJECTIONS[result], request_id=request_id)
+    return _acceptance_response(result, namespace, request_id)
+
+
+def _acceptance_response(
+    result: StartAcceptance, namespace: str, request_id: str
+) -> ApiErrorEnvelope | Response:
     outcome = result.outcome
     if outcome in (
         AcceptanceOutcome.STALE,
@@ -207,19 +213,15 @@ def start_response(
     )
 
 
-async def _trigger(
+async def _prepare_trigger(
     services: GraphServices,
-    selection: ManualStartSelection,
-    pending: WeakValueDictionary[tuple[str, str, str], asyncio.Lock],
-    clock: Clock,
     request: Request,
     principal: Principal,
-    names: tuple[str, str],
+    namespace_name: str,
+    graph_name: str,
     body: TriggerRequest | None,
-    browser: BrowserStart | None,
-) -> ApiErrorEnvelope | Response:
+) -> tuple[PreparedManualStartRequest, str] | ApiErrorEnvelope:
     request_id = current_exchange().request_id
-    namespace_name, graph_name = names
     namespace_id = await authorized_namespace(
         services.database, principal, namespace_name, NamespaceOperation.START
     )
@@ -256,65 +258,74 @@ async def _trigger(
         )
     except StartRecordRejected:
         return request_rejection(RequestRejection.PARAMETERS, request_id=request_id)
-    key = services.identifiers.new() if key is None else key
-    deadline = asyncio.get_running_loop().time() + START_READ_SECONDS
-    gate_key = "" if services.selection.personal else key
-    gate = pending.setdefault((namespace_id, graph_id, gate_key), asyncio.Lock())
-    prepare = manual_start_preparation(services, start, key)
-    acquired = False
+    return start, services.identifiers.new() if key is None else key
 
-    async def prepare_once(
-        candidate: StartCandidate, cutoff: float
+
+@dataclass(slots=True, weakref_slot=True)
+class _StartGate:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    generation: int = 0
+
+
+@dataclass(slots=True, repr=False)
+class _PendingStart:
+    gate: _StartGate
+    selection: ManualStartSelection
+    principal: Principal
+    start: PreparedManualStartRequest
+    key: str
+    browser: BrowserStart | None
+    prepare: StartPreparation
+    _acquired: bool = field(default=False, init=False)
+
+    async def _prepare_version(
+        self, generation: int, candidate: StartCandidate, deadline: float
     ) -> StartAcceptance | StartFactsResult | None:
-        nonlocal acquired
-        if not acquired:
-            concurrent = gate.locked()
-            try:
-                async with asyncio.timeout_at(cutoff):
-                    await gate.acquire()
-            except TimeoutError:
-                return StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
-            acquired = True
-            if concurrent:
-                return await prepare_start(
-                    selection,
-                    principal,
-                    start,
-                    key,
-                    prepare,
-                    deadline=cutoff,
-                    browser=browser,
-                )
-        return await prepare(candidate, cutoff)
+        if self._acquired:
+            return await self.prepare(candidate, deadline)
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self.gate.lock.acquire()
+        except TimeoutError:
+            return StartAcceptance(AcceptanceOutcome.READ_EXPIRED)
+        self._acquired = True
+        if generation != self.gate.generation:
+            refreshed = await self.selection.select(
+                self.principal,
+                self.start,
+                self.key,
+                deadline=deadline,
+                browser=self.browser,
+            )
+            if isinstance(refreshed, StartAcceptance):
+                return refreshed
+            candidate = refreshed
+        return await self.prepare(candidate, deadline)
 
-    try:
-        result = await accept_manual_start(
-            selection,
-            principal,
-            start,
-            key,
-            prepare_once,
-            deadline=deadline,
-            identifiers=services.identifiers,
-            clock=clock.now,
-            browser=browser,
-        )
-    finally:
-        if acquired:
-            gate.release()
-    return start_response(
-        result,
-        namespace_name,
-        request_id,
-        show_parameters=permits(principal, namespace_id, NamespaceOperation.READ),
-    )
+    async def accept(self, services: GraphServices, clock: Clock) -> StartResult:
+        try:
+            return await accept_manual_start(
+                self.selection,
+                self.principal,
+                self.start,
+                self.key,
+                partial(self._prepare_version, self.gate.generation),
+                deadline=asyncio.get_running_loop().time() + START_READ_SECONDS,
+                identifiers=services.identifiers,
+                clock=clock.now,
+                browser=self.browser,
+            )
+        finally:
+            if self._acquired:
+                self.gate.generation += 1
+                self.gate.lock.release()
 
 
 def trigger_handler(
     services: GraphServices, clock: Clock, *, team: bool = False
 ) -> TriggerHandler:
     selection = services.start_selection(clock)
-    pending: WeakValueDictionary[tuple[str, str, str], asyncio.Lock] = (
+    pending: WeakValueDictionary[tuple[str, str, str], _StartGate] = (
         WeakValueDictionary()
     )
 
@@ -325,7 +336,8 @@ def trigger_handler(
         body: TriggerRequest | None,
         browser: BrowserStart | None,
     ) -> Response:
-        principal = current_exchange().principal
+        exchange = current_exchange()
+        principal = exchange.principal
         if principal is None:
             raise RuntimeError("A start requires an authenticated principal.")
         if (
@@ -338,20 +350,33 @@ def trigger_handler(
         ):
             return error_response(
                 definitive_error(
-                    ApiErrorCode.FORBIDDEN, request_id=current_exchange().request_id
+                    ApiErrorCode.FORBIDDEN, request_id=exchange.request_id
                 ),
                 method=request.method,
             )
-        result = await _trigger(
-            services,
+        prepared = await _prepare_trigger(services, request, principal, ns, graph, body)
+        if isinstance(prepared, ApiErrorEnvelope):
+            return error_response(prepared, method=request.method)
+        start, key = prepared
+        identity = start.identity
+        gate_key = "" if services.selection.personal else key
+        scope = (identity.namespace_id, identity.graph_id, gate_key)
+        submission = _PendingStart(
+            pending.setdefault(scope, _StartGate()),
             selection,
-            pending,
-            clock,
-            request,
             principal,
-            (ns, graph),
-            body,
+            start,
+            key,
             browser,
+            manual_start_preparation(services, start, key),
+        )
+        result = start_response(
+            await submission.accept(services, clock),
+            ns,
+            exchange.request_id,
+            show_parameters=permits(
+                principal, identity.namespace_id, NamespaceOperation.READ
+            ),
         )
         if isinstance(result, ApiErrorEnvelope):
             return error_response(result, method=request.method)
