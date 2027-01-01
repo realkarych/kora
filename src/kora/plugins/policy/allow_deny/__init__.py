@@ -46,6 +46,7 @@ from kora.plugins.policy.allow_deny.shell import (
     mentions_patch,
     parsed_command,
 )
+from kora.protocols._policy_factory import PolicyFactory
 from kora.protocols.common import PolicyFileEvidence, ProtocolContext
 from kora.protocols.errors import KoraProtocolError
 from kora.protocols.metadata import ProtocolName, ProviderMetadata
@@ -358,6 +359,7 @@ def decided(
 
 class AllowDenyPolicy:
     name: str = "allow_deny"
+    deployment_schema: JsonObject = dict(DEPLOYMENT_SCHEMA)
     config_schema: JsonObject = CONFIG_SCHEMA
 
     def __init__(self, fuel_budget: int = DECISION_FUEL) -> None:
@@ -455,9 +457,13 @@ class DeploymentConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
 
-def create_provider(configuration: JsonObject) -> AllowDenyPolicy:
-    DeploymentConfiguration.model_validate(configuration)
-    return AllowDenyPolicy()
+class _AllowDenyFactory(PolicyFactory):
+    def __call__(self, configuration: JsonObject) -> AllowDenyPolicy:
+        DeploymentConfiguration.model_validate(configuration)
+        return AllowDenyPolicy()
+
+
+create_provider: Final = _AllowDenyFactory(CONFIG_SCHEMA)
 
 
 def provider_metadata() -> ProviderMetadata:

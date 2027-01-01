@@ -576,6 +576,47 @@ def test_installed_provider_schema_matches_metadata(
     assert_undisclosed(process, b"private-schema-marker")
 
 
+def test_installed_allow_deny_conformance(
+    installed_conformance: InstalledTooling, tmp_path: Path
+) -> None:
+    home = private_home(tmp_path / "home")
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+
+    process = installed_conformance.run(
+        *conformance_arguments("policy", "allow_deny", config, "fixtures_allow_deny"),
+        environment={"HOME": str(home)},
+    )
+
+    result = CommandResult.model_validate_json(process.stdout)
+    assert process.code == 0, (process.stdout, process.stderr)
+    assert result.outcome is OriginalOutcome.COMPLETE
+    assert result.completed == result.expected == 13
+    assert_closed(result)
+    assert not list(home.rglob("journal"))
+
+
+def test_installed_allow_deny_rejects_rules_as_deployment_settings(
+    installed_conformance: InstalledTooling, tmp_path: Path
+) -> None:
+    home = private_home(tmp_path / "home")
+    config = tmp_path / "config.json"
+    config.write_text('{"deny":["Bash(private-policy-marker)"]}')
+
+    process = installed_conformance.run(
+        *conformance_arguments("policy", "allow_deny", config, "fixtures_allow_deny"),
+        environment={"HOME": str(home)},
+    )
+
+    result = CommandResult.model_validate_json(process.stdout)
+    assert process.code == 1
+    assert result.outcome is OriginalOutcome.FAILED
+    assert result.reason == "refused"
+    assert result.completed == result.expected == 0
+    assert_closed(result)
+    assert_undisclosed(process, b"private-policy-marker")
+
+
 @pytest.mark.parametrize(
     ("protocol", "plugin", "configuration", "expected"),
     [
