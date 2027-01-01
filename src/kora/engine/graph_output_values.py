@@ -118,6 +118,7 @@ class DecodedOutputInputs:
     records: list[JsonObject]
     path: list[str]
     remaining: int
+    text_budget: Callable[[int], TextBudget] = TextBudget
 
 
 @dataclass(frozen=True, slots=True, repr=False)

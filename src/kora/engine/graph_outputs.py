@@ -89,7 +89,7 @@ def effective_text(
         uris = {"urn:kora:artifact:" + name.replace("/", ":"): name for name in roots}
         references = saved_array(
             root_reference_text(
-                source.inline, None, roots, uris, TextBudget(budget.remaining)
+                source.inline, None, roots, uris, budget.scratch(budget.remaining)
             )
         )
     selected = general_closure(chain, references, by_name)
@@ -158,7 +158,9 @@ def derive_output(
         for record in inputs.records
     }
     source = graph_output_source(inputs.raw, inputs.path, roots, checked=verified)
-    return effective_text(source, inputs.records, TextBudget(inputs.remaining), policy)
+    return effective_text(
+        source, inputs.records, inputs.text_budget(inputs.remaining), policy
+    )
 
 
 def prepared_output(
@@ -194,7 +196,12 @@ def prepared_output(
         )
         if binding is None
         else prepare_installed_graph_schema(
-            ir_text, records, candidate, binding, max_encoded_bytes=max_encoded_bytes
+            ir_text,
+            records,
+            candidate,
+            binding,
+            max_encoded_bytes=max_encoded_bytes,
+            checked=checked,
         )
     )
     if isinstance(prepared, GraphOutputRefusal):
