@@ -33,7 +33,7 @@ SOURCE = """\
 PARTIAL = """\
     mapped = node.fan_out(
         "mapped", items=select(source.summary, "items"), body=read,
-        max_items=3, max_parallel=1, skip_failures=True, include_indices=True,
+        max_items=5, max_parallel=1, skip_failures=True, include_indices=True,
         state_key="processed", commit_on="run_success",
     )
 """
@@ -133,6 +133,7 @@ async def test_partial_collection_resumes_during_independent_retry(
         blocked="source",
     )
     graph = BODIES + WORKFLOW + SOURCE + PARTIAL
+    unused = ("mapped__item3", "mapped__item4")
 
     async with flow.serve(graph, pause_at="inspect") as (_, database):
         try:
@@ -145,6 +146,9 @@ async def test_partial_collection_resumes_during_independent_retry(
     async with flow.serve() as (client, database):
         states = await flow.finished(database)
         items = await _items(database)
+        async with database.read_snapshot() as reader:
+            prefix = fan_out_item.c.child_node_prefix
+            unused_item = await reader.scalar(select(prefix).where(prefix.in_(unused)))
         after = await _marks(database)
         result = (await client.get_run_result("default", flow.run_id)).response
 
@@ -155,6 +159,8 @@ async def test_partial_collection_resumes_during_independent_retry(
     ]
     assert before == []
     assert states["picked@2.accept"] == ("succeeded", 1)
+    assert all(states[path] == ("skipped", 0) for path in unused)
+    assert unused_item is None
     assert [
         claim.node_path for claim in flow.claims if claim.node_path.startswith("mapped")
     ] == [
