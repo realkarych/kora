@@ -377,10 +377,13 @@ async def test_masked_server_startup_always_refuses(
 
 
 @pytest.mark.asyncio
-async def test_explicitly_disabled_plugins_do_not_trigger_discovery() -> None:
-    workspace = replace(WORKSPACE, disabled_features=("plugins",))
+@pytest.mark.parametrize("mcp", [False, True])
+async def test_disabled_plugins_skip_discovery_and_mcp_never_grants_apps(
+    mcp: bool,
+) -> None:
+    workspace = replace(WORKSPACE, disabled_features=("plugins",), mcp=mcp)
     config = configuration(SCRATCH)
-    fields(config["features"])["plugins"] = False
+    fields(config["features"]).update({"plugins": False, "apps": True})
     async with wire() as connection:
         call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
         task = connection.start(

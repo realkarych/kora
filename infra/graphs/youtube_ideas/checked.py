@@ -6,10 +6,18 @@ from typing import cast
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 KEY = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 UNSAFE = re.compile(
-    r"@|[<>\\\[\]^\x60]|(?:^|\s)[#>]|(?:https?|ftp|file):|www\.|mailto:"
-    r"|(?:^|[\s(])(?:\S*/|~)|\b(?:[\w-]+\.)+[a-z]{2,}\b|\d+:\d\d\b",
+    r"@|<[A-Za-z/!?]|--!?>|\x60{3,}|~{3,}|\]\s*[(\[:]|://|www\.|mailto:|\\"
+    r"|(?:^|[\s(\x60])(?:[~.]{0,2}/|#\d+)|\d+:\d\d\b"
+    r"|\b(?:[\w-]+\.)+(?:org|com|net|io|ai|dev|app|ru|me)\b",
     re.IGNORECASE,
 )
+
+
+def timestamp(second: int) -> str:
+    minutes, seconds = divmod(second, 60)
+    hours, minutes = divmod(minutes, 60)
+    prefix = f"{hours}:{minutes:02}" if hours else str(minutes)
+    return f"{prefix}:{seconds:02}"
 
 
 def mapping(value: object) -> dict[str, object]:
@@ -61,7 +69,7 @@ def observations(
             raise ValueError("Invalid viewing result")
         if not rows and duration == 0 and error.strip():
             continue
-        if error or not rows or duration < 1:
+        if error or not rows or not 1 <= duration <= 86400:
             raise ValueError("Incomplete viewing result")
         watched.append({"id": video})
         for index, raw_entry in enumerate(rows, 1):
@@ -70,9 +78,14 @@ def observations(
             if type(second) is not int or not 0 <= second < duration:
                 raise ValueError("Timestamp outside video")
             observation = line(entry.get("observation"), 220)
+            workflow = entry.get("workflow")
+            if type(workflow) is not bool:
+                raise ValueError("Missing workflow classification")
+            if not workflow:
+                continue
             url = f"https://www.youtube.com/watch?v={video}&t={second}s"
             evidence[f"{number}.{index}"] = (
-                f"- [Watch at {second // 60}:{second % 60:02d}]({url}) {observation}"
+                f"- [Watch at {timestamp(second)}]({url}) {observation}"
             )
     return watched, evidence
 
@@ -97,10 +110,12 @@ def issues(
         )
         drafts.setdefault(key, {"key": key, "title": title, "body": body})
         links = citations.setdefault(key, [])
+        seen: set[str] = set()
         for ref in references:
-            if not isinstance(ref, str) or ref not in evidence:
+            if not isinstance(ref, str) or ref not in evidence or ref in seen:
                 raise ValueError("Unknown observation")
-            if evidence[ref] not in links:
+            seen.add(ref)
+            if len(links) < 3 and evidence[ref] not in links:
                 links.append(evidence[ref])
     for key, draft in drafts.items():
         draft["body"] += "\n\n" + "\n".join(citations[key])

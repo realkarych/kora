@@ -16,6 +16,10 @@ def check(
     *,
     video: str = VIDEOS[0],
     second: JsonValue = 121,
+    duration: int = 125,
+    workflow: bool = True,
+    omit_source: bool = False,
+    sampled: bool = True,
     error: str = "",
     observation: str = "Two traces share a timeline.",
     ideas: list[JsonObject] | None = None,
@@ -24,15 +28,23 @@ def check(
         [sys.executable, "-I", "-S", str(SCRIPT)],
         input=encode_step_request(
             {
-                "sources": {"items": [{"id": VIDEOS[0]}, {"id": VIDEOS[1]}]},
+                "sources": {
+                    "items": [{"id": v} for v in VIDEOS[: 1 if omit_source else 2]]
+                },
                 "readings": {
                     "items": [
                         {
                             "id": video,
-                            "duration": 125,
+                            "duration": duration,
                             "evidence": [
-                                {"second": second, "observation": observation}
-                            ],
+                                {
+                                    "second": second,
+                                    "observation": observation,
+                                    "workflow": workflow,
+                                }
+                            ]
+                            if sampled
+                            else [],
                             "error": error,
                         },
                         {
@@ -106,6 +118,7 @@ def test_invalid_playback_position_stops_publication(second: JsonValue) -> None:
         suggestion("3.1"),
         suggestion("https://example.org"),
         suggestion("1.1", sources=[]),
+        suggestion("1.1", sources=["1.1", "1.1"]),
         suggestion("1.1", key="not a stable key"),
         suggestion("1.1", title="Look @alice"),
         suggestion("1.1", example="Attach /Users/canary/video"),
@@ -130,6 +143,11 @@ def test_unverified_input_never_becomes_a_source() -> None:
 
     results = [
         check(video=VIDEOS[1]),
+        check(omit_source=True),
+        check(duration=0, sampled=False),
+        check(duration=10**9),
+        check(sampled=False),
+        check(workflow=False),
         check(error="No visual evidence"),
         check(observation="Watch https://example.org"),
         check(observation="Ping @alice"),
@@ -138,3 +156,26 @@ def test_unverified_input_never_becomes_a_source() -> None:
 
     assert all(result.returncode == 1 for result in results)
     assert not any(result.stdout for result in results)
+
+
+def test_non_demo_frame_proves_viewing_but_cannot_support_an_idea() -> None:
+    observation = "A slide thanks the audience."
+
+    viewed = check(workflow=False, observation=observation, ideas=[])
+    cited = check(workflow=False, observation=observation)
+
+    assert viewed.returncode == 0
+    assert json.loads(viewed.stdout)["watched"] == [{"id": VIDEOS[0]}]
+    assert cited.returncode == 1
+    assert not cited.stdout
+
+
+def test_technical_terms_and_hour_long_talks() -> None:
+    observation = "CI/CD uses read/write on README.md via node.publish in < 1 s."
+
+    result = check(duration=8190, second=4505, observation=observation)
+
+    assert result.returncode == 0
+    body = json.loads(result.stdout)["items"][0]["body"]
+    assert "[Watch at 1:15:05]" in body
+    assert observation in body
