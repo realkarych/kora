@@ -1,0 +1,147 @@
+.run-timing {
+  container-type: inline-size;
+  --timing-columns: minmax(0, 1fr) minmax(0, .85fr) minmax(14rem, 2.4fr) 10rem 16px;
+  color: var(--muted);
+  font: 13px/18px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.timing-header, .timing-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding-block: 12px;
+}
+.timing-header h2, .timing-summary strong, .timing-name strong { color: var(--text); }
+.timing-warning { color: var(--attention); }
+.timing-summary {
+  background: var(--surface);
+  border-block: 1px solid var(--line);
+  padding-inline: 12px;
+}
+.timing-summary svg { margin-right: -8px; color: var(--accent); }
+.timing-summary span:last-child { margin-left: auto; }
+.timing-axis, .run-timing .timing-lane {
+  display: grid;
+  grid-template-columns: var(--timing-columns);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  width: 100%;
+  text-align: left;
+}
+.timing-axis { font-size: 12px; }
+.timing-scale {
+  display: flex;
+  position: relative;
+  justify-content: space-between;
+  gap: 8px;
+  container-type: inline-size;
+}
+.timing-midpoint { position: absolute; left: 50%; transform: translateX(-50%); }
+@container (max-width: 17rem) {
+  .timing-midpoint { display: none; }
+}
+.run-timing .timing-lane:is(:hover, :focus-visible) { background: var(--selected); }
+.run-timing .timing-lane:focus-visible { outline-offset: -2px; }
+.timing-name, .timing-label { display: grid; gap: 2px; }
+.timing-name strong { font-size: 14px; }
+.timing-lane > svg { color: var(--accent); }
+.timing-track {
+  position: relative;
+  height: 100%;
+  min-height: 20px;
+  border-inline: 1px solid var(--line);
+  background: linear-gradient(to right, transparent calc(100% - 1px), var(--line) 0) left / 25% 100%;
+}
+.timing-track > span {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 2px;
+}
+.run-timing [data-phase] {
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  height: 14px;
+}
+.run-timing [data-phase="Queue"] {
+  color: var(--cyan);
+  background: repeating-linear-gradient(120deg, currentColor 0 2px, var(--cyan-bg) 2px 5px);
+}
+.run-timing [data-phase="Execution"] {
+  color: var(--accent);
+  background: currentColor;
+}
+.run-timing [data-phase="Wait"] {
+  color: var(--violet);
+  background: var(--violet-bg);
+  border-style: dashed;
+}
+.timing-track .timing-point {
+  width: 9px;
+  height: 9px;
+  transform: translate(-50%, -50%) rotate(45deg);
+  border: 2px solid currentColor;
+  background: var(--canvas);
+}
+.timing-values { display: grid; gap: 2px; }
+.timing-values > span:not(.visually-hidden) { display: flex; align-items: center; gap: 6px; }
+.timing-values > span > :last-child { margin-left: auto; }
+.timing-values b { color: var(--text); }
+.timing-values i[data-phase] { width: 16px; height: 10px; }
+.run-timing p { margin-bottom: 12px; }
+@container (max-width: 50rem) {
+  .run-timing .timing-lane, .timing-axis {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 16px;
+    gap: 6px 10px;
+  }
+  .timing-axis > :not(.timing-scale) { display: none; }
+  .timing-track, .timing-values, .timing-scale { grid-column: 1 / -1; }
+  .timing-lane > svg { grid-area: 1 / 3; }
+  .timing-values { display: flex; gap: 4px 20px; flex-wrap: wrap; }
+  .timing-summary span:last-child { margin-left: 0; }
+}
+@media (forced-colors: active) {
+  .run-timing [data-phase="Execution"] { border-width: 4px; }
+}
+
+.timing-panel {
+  padding-inline: clamp(12px, 2vw, 20px);
+  border-top: 1px solid var(--line);
+}
+.timing-panel > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: bold;
+  padding-block: 12px;
+}
+.timing-panel > summary span {
+  display: inline-block;
+  margin-inline-start: 8px;
+  font-size: 13px;
+  font-weight: normal;
+  color: var(--muted);
+}
+.timing-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block: 8px;
+}
+.timing-pages span { margin-right: auto; }
+.run-timing .timing-pages button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.timing-name, .timing-label { min-width: 0; overflow-wrap: anywhere; }
+.timing-name code { font-size: 12px; }
+.timing-track { margin-inline: 6px; }
+@container (max-width: 24rem) {
+  .timing-pages span, .timing-header h2 { width: 100%; }
+  .timing-name, .timing-label { grid-column: 1 / 3; }
+  .timing-name { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; }
+  .timing-header { gap: 4px 12px; }
+}

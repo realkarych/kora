@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { checkPhase, failureSite } from './check-phase.ts'
 import { navigationResponse, type ReadResponse } from './navigation-response.ts'
 import { childEnvironment } from './ownership.ts'
+import { Diagnostics } from './page.ts'
 import { parseRunnerMode } from './runner-mode.ts'
 
 async function checkPhaseRecords() {
@@ -41,6 +42,33 @@ async function checkPhaseRecords() {
   assert(lines[3]?.includes('"topology","status":"failed"'))
 }
 
+function checkDiagnosticsSite() {
+  const diagnostics = new Diagnostics()
+  diagnostics.add('private kind', 'private detail')
+  const root = new URL('.', import.meta.url).href
+  const wrapper = `    at Diagnostics.check (${root}page.ts:31:5)`
+  const caller = `    at scenario (${root}live-run.ts:72:9)`
+  const known = new Error()
+  known.stack = `${wrapper}\n${caller}`
+  const unknown = new Error()
+  unknown.stack = `${wrapper}\n    at ${root}private.ts:2:3\n${caller}`
+  const keyboard = new Error()
+  keyboard.stack = `    at checkKeyboardFocus (${root}page.ts:55:3)\n${caller}`
+  let site: ReturnType<typeof failureSite>
+
+  try {
+    diagnostics.check()
+  } catch (error) {
+    assert(error instanceof assert.AssertionError)
+    site = failureSite(error)
+  }
+
+  assert.match(JSON.stringify(site), /^\{"source":"runner-checks","line":[1-9]\d{0,4}\}$/u)
+  assert.deepEqual(failureSite(known), { source: 'live-run', line: 72 })
+  assert.deepEqual(failureSite(unknown), { source: 'page', line: 31 })
+  assert.deepEqual(failureSite(keyboard), { source: 'page', line: 55 })
+}
+
 function checkNavigationResponse() {
   const prefix = 'https://127.0.0.1/console/api/v1/namespaces/default/runs/other/events?'
   const url = prefix + 'limit=20'
@@ -66,6 +94,7 @@ function checkNavigationResponse() {
 
 export async function runnerChecks(): Promise<void> {
   await checkPhaseRecords()
+  checkDiagnosticsSite()
   checkNavigationResponse()
   const invalid = [['--calibrate'], ['--diagnostic'], ['--control=cycle-8'], ['--smoke', '--smoke'], ['--calibrate', '--smoke'], ['--argument-marker-secret']]
   const spawned = [['--argument-marker-secret'], ['--smoke', '--smoke'], ['--smoke', '--calibrate']]
@@ -74,12 +103,14 @@ export async function runnerChecks(): Promise<void> {
   assert.equal(parseRunnerMode(['--smoke']), 'smoke')
   for (const arguments_ of invalid) assert.throws(() => parseRunnerMode(arguments_), { message: 'invalid-browser-mode' })
 
-  const waitReasons = spawnSync(process.execPath, ['--test', fileURLToPath(new URL('./run-wait-reasons.test.ts', import.meta.url))], {
+  const suites = ['./run-wait-reasons.test.ts', './timing-evidence.test.ts']
+    .map(file => fileURLToPath(new URL(file, import.meta.url)))
+  const evidence = spawnSync(process.execPath, ['--test', ...suites], {
     cwd: fileURLToPath(new URL('../..', import.meta.url)),
     env: childEnvironment(), encoding: 'utf8', timeout: 30000, maxBuffer: 262144,
   })
-  assert.equal(waitReasons.error, undefined)
-  assert.equal(waitReasons.status, 0, waitReasons.stderr || waitReasons.stdout)
+  assert.equal(evidence.error, undefined)
+  assert.equal(evidence.status, 0, evidence.stderr || evidence.stdout)
 
   const root = mkdtempSync(join(tmpdir(), 'kora-browser-checks-'))
   try {

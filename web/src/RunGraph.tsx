@@ -4,7 +4,7 @@ import type { GraphDefinition } from './api/graphTopology'
 import { readAuthMode } from './api/currentSession'
 import type { RunEvent } from './api/generated/run-events'
 import GraphCanvas, { NodeKind, NodeStatus, type Overlay } from './GraphCanvas'
-import { HistoryTime, RecordedWait } from './EventInspector'
+import { EventKind, HistoryTime, RecordedWait } from './EventInspector'
 import { CopyId } from './RunIdentity'
 import Icon from './Icon'
 import { edgeKey, graphLayout, type Edge, type Layout, type Position } from './graphLayout'
@@ -22,7 +22,8 @@ type Props = {
   events: RunEvent[]
   finished: boolean
   historical: boolean
-  partial: boolean
+  context: ReactNode
+  overview: boolean
   paging: boolean
   busy: boolean
   queues: ReactNode
@@ -58,7 +59,7 @@ function suggested(layout: Layout, evidence: Overlay) {
   return { selected, priority: best >= focusRank.active ? selected : undefined }
 }
 
-type Details = Pick<Props, 'historical' | 'finished' | 'paging' | 'busy' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions' | 'earlierPage' | 'latestPage'> & {
+type Details = Pick<Props, 'overview' | 'historical' | 'finished' | 'paging' | 'busy' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions' | 'earlierPage' | 'latestPage'> & {
   list: boolean
   item: Position
   layout: Layout
@@ -68,14 +69,18 @@ type Details = Pick<Props, 'historical' | 'finished' | 'paging' | 'busy' | 'insp
 }
 
 function Overview({
-  list, item, layout, evidence, choose, historical, finished, paging, busy, inspect, enter, filter, filtered, queues, stepActions,
+  list, item, layout, evidence, choose, overview, historical, finished, paging, busy, inspect, enter, filter, filtered, queues, stepActions,
   earlierPage, latestPage,
 }: Details) {
   const { node, incoming, outgoing } = item
   const data = evidence(node.id)
   const latest = data?.update
   const instance = data?.events[0]?.node_instance_id
-  const attempts = new Set(data?.events.flatMap(event => event.attempt_id ? [event.attempt_id] : []))
+  const attempts = new Map<string, RunEvent>()
+  for (const event of data?.events ?? []) {
+    if (event.attempt_id && !attempts.has(event.attempt_id)) attempts.set(event.attempt_id, event)
+  }
+  const listedUpdate = overview && latest?.attempt_id && attempts.get(latest.attempt_id)?.id === latest.id
   const route = incoming.find(edge => edge.kinds.includes('branch'))
   const choice = route && evidence(route.source)?.branch
   const decision = data?.branch
@@ -84,7 +89,7 @@ function Overview({
   const reason = latest && failureReason(latest, data.events)
   const wait = waitReason(latest)
   const [authMode] = useState(readAuthMode)
-  const unexplainedWait = !historical && !finished && !data?.review
+  const unexplainedWait = !overview && !historical && !finished && !data?.review
     && (node.kind === 'agent' || node.kind === 'command') && latest?.kind === 'node.waiting'
     && latest.attempt_id === null && !wait
   const waitEvent = unexplainedWait && data?.events.find(event => event.id > latest.id && event.kind.startsWith('wait.'))
@@ -114,8 +119,8 @@ function Overview({
   }, [node.id, list])
   const repeatedTarget = new Set(outgoing.map(edge => edge.target)).size < outgoing.length
   const missingState = data === undefined || (data !== null && !latest)
-  const showEarlier = !!earlierPage && missingState
-  const showLatest = !!latestPage
+  const showEarlier = !overview && !!earlierPage && missingState
+  const showLatest = !overview && !!latestPage
   function relation(edge: Edge, chosen?: boolean) {
     const previous = edge.target === node.id
     const id = previous ? edge.source : edge.target
@@ -131,9 +136,9 @@ function Overview({
     <div className="overview-title">
       <NodeKind kind={node.kind} />
       <div><h2 tabIndex={-1} id="step-title" aria-describedby={'map-' + node.id}>{node.id}</h2><span>{kinds[node.kind][0]}</span></div>
-      {latest && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
-        aria-label="Inspect step and attempts" onClick={() => { inspect(latest, 'map-attempt-action') }}>
-        <span>Inspect<span> step and attempts</span></span> <Icon name="arrow" size={15} />
+      {latest && !listedUpdate && <button className="graph-link" type="button" aria-haspopup="dialog" id="map-attempt-action"
+        aria-label={overview ? 'Inspect recorded event' : 'Inspect step and attempts'} onClick={() => { inspect(latest, 'map-attempt-action') }}>
+        <span>Inspect<span>{overview ? ' recorded event' : ' step and attempts'}</span></span> <Icon name="arrow" size={15} />
       </button>}
       <button type="button" aria-label="Close step details" onClick={() => { choose(null) }}><Icon name="close" /></button>
     </div>
@@ -151,9 +156,12 @@ function Overview({
       {unexplainedWait && !waitEvent && authMode === 'oidc' && node.kind === 'agent' && <p>
         Check Events for unfinished dependencies. If the step is ready, ask the operator to check worker availability.
         The local Team worker handles one attempt at a time.</p>}
-      {historical && <p>Earlier page · recorded state only</p>}
-      {!data && <p>{data === null ? 'Check individual instances in Events.' : 'No update for this step on this page.'}</p>}
-      {data && !latest && <p>No node state was recorded on this page.</p>}
+      {!overview && historical && <p>Earlier page · recorded state only</p>}
+      {!overview && !data && <p>{data === null ? 'Check individual instances in Events.' : 'No update for this step on this page.'}</p>}
+      {overview && !latest && <p>{data === null ? 'Multiple instances. Check individual events.'
+        : 'No node state in this snapshot.'}</p>}
+      {!overview && data && !latest && <p>No node state was recorded on this page.</p>}
+      {(showEarlier || showLatest) && <p>Use Run overview above the graph to find attempts across pages.</p>}
       {(showEarlier || showLatest) && <div className="step-paging">
         {showEarlier && <button type="button" aria-disabled={busy} onClick={() => { if (!busy) earlierPage() }}>
           Earlier event page
@@ -162,7 +170,7 @@ function Overview({
           Latest event page
         </button>}
       </div>}
-      {data?.review && !historical && queues && <>
+      {data?.review && !overview && !historical && queues && <>
         <p>Use this run ID to find the request.</p>
         {queues}
       </>}
@@ -172,7 +180,16 @@ function Overview({
       onClick={() => { inspect(decision, 'map-own-decision') }}>
       View branch decision <Icon name="arrow" size={15} />
     </button>}
-    {latest && stepActions(latest)}
+    {latest && !overview && stepActions(latest)}
+    {overview && attempts.size > 0 && <section className="overview-attempts">
+      <h3>Attempts · newest event first</h3>
+      {Array.from(attempts, ([id, event]) => <button key={id} type="button" id={'overview-' + event.id}
+        aria-haspopup="dialog" aria-label={'Inspect attempt ' + id}
+        onClick={() => { inspect(event, 'overview-' + event.id) }}>
+        <span><EventKind event={event} /> <HistoryTime timestamp={event.at} compact /></span>
+        <code>{id}</code>
+      </button>)}
+    </section>}
     {route && <section>
       <h3>{decided ? 'Chosen by' : data?.state === 'skipped' && decided === false ? 'Skipped by' : 'Branch'}</h3>
       {relation(route)}
@@ -191,9 +208,9 @@ function Overview({
         <code>{instance}</code><CopyId label="Copy instance ID" value={instance} />
         {attempts.size > 0 && <p>{attempts.size} {attempts.size === 1 ? 'attempt' : 'attempts'} shown</p>}
         {reason === 'artifact_invalid' && <code>{reason}</code>}
-        <button type="button" aria-pressed={filtered === instance} onClick={() => {
+        {!overview && <button type="button" aria-pressed={filtered === instance} onClick={() => {
           filter(filtered === instance ? null : instance)
-        }}><Icon name="filter" />{filtered === instance ? 'Show all events' : 'Only this step’s events'}</button>
+        }}><Icon name="filter" />{filtered === instance ? 'Show all events' : 'Only this step’s events'}</button>}
       </details>
     </section>}
     {node.body && <button type="button" onClick={() => { if (node.body) enter(node.body) }}>
@@ -251,7 +268,7 @@ function Search({ layout, choose }: { layout: Layout; choose: (id: string) => vo
 }
 
 export default function RunGraph({
-  tabs, ref, version, initial, definition, events, finished, historical, partial, paging, busy, inspect, filtered, filter, queues, stepActions,
+  tabs, ref, version, initial, definition, events, finished, historical, context, overview, paging, busy, inspect, filtered, filter, queues, stepActions,
   earlierPage, latestPage,
 }: Props) {
   const [choice, change] = useState(initial?.body ?? '')
@@ -374,8 +391,8 @@ export default function RunGraph({
       </div>
       {body.nodes.length > 1 && !list && <span>{body.nodes.length} steps</span>}
     </div>, tabs)}
-    {(partial || choices.size > 1) && <div className="graph-context">
-      {partial && <span>States from this event page</span>}
+    {(context || choices.size > 1) && <div className="graph-context">
+      {context}
       {choices.size > 1 && <select id="graph-scope" disabled={paging} aria-label="Graph body" value={current ? choice : ''} onChange={event => { enter(event.target.value) }}>
         {Array.from(choices, ([key, body]) => <option key={key} value={key}>{body.label}</option>)}
       </select>}
@@ -388,7 +405,7 @@ export default function RunGraph({
         selected={item ? item.node.id : undefined} choose={choose} />
     </div>
     {item && <Overview list={list} item={item} layout={layout} evidence={lookup} choose={choose} enter={enter} inspect={inspect}
-      historical={historical} finished={finished} paging={paging} busy={busy} queues={queues} stepActions={stepActions}
+      overview={overview} historical={historical} finished={finished} paging={paging} busy={busy} queues={queues} stepActions={stepActions}
       earlierPage={earlierPage ? () => { select(item.node.id); earlierPage() } : undefined}
       latestPage={latestPage ? () => { select(item.node.id); latestPage() } : undefined}
       filtered={filtered}
