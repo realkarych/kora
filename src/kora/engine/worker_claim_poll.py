@@ -171,6 +171,22 @@ class ClaimScan:
     legacy: bool = False
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ClaimSweep:
+    generation: int
+    position: str
+    ceiling: str
+
+    def continues(self, cursor: ClaimCursor) -> bool:
+        if cursor.claim_cursor_generation == self.generation:
+            return cursor.claim_cursor == self.position
+        return (
+            cursor.claim_cursor_generation > self.generation
+            and cursor.claim_cursor is not None
+            and cursor.claim_cursor > self.position
+        )
+
+
 class ClaimCursorChanged(ValueError):
     pass
 
@@ -231,7 +247,7 @@ class WorkerClaimPoll:
         self.personal_exit = personal_exit if team is None else None
         self.subgraphs = subgraphs and (team is None or team.local_team)
         self.identifiers = identifiers
-        self._ceilings: OrderedDict[str, tuple[int, str]] = OrderedDict()
+        self._sweeps: OrderedDict[tuple[str, str], ClaimSweep] = OrderedDict()
 
     async def _guard(
         self, connection: AsyncConnection, query: ClaimQuery, principal: Principal
@@ -641,7 +657,7 @@ class WorkerClaimPoll:
         if run_expiry:
             await complete(self._finish_expiry(target.run))
         if decision.outcome is ClaimOutcome.GRANTED:
-            self._remember_ceiling(query, scan)
+            self._remember_sweep(query, scan, attempt_id)
         if decision.outcome is ClaimOutcome.DEADLINE_CROSSED:
             return await self._settle_deadline_refusal(
                 target, query, principal, prepared
@@ -666,7 +682,7 @@ class WorkerClaimPoll:
                 return ClaimDecision(ClaimOutcome.REDIRECT, redirect=receipt.attempt_id)
             await self._advance(writer, query, scan, position)
             await self._seen(writer, query)
-        self._remember_ceiling(query, scan)
+        self._remember_sweep(query, scan, position)
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
 
     async def _replay_facts(
@@ -787,30 +803,30 @@ class WorkerClaimPoll:
         legacy = await unknown_worker_slot(reader, query.worker_id, self.clock.now())
         if legacy is not None:
             return ClaimScan(cursor, (legacy,), None, legacy=True)
-        saved = self._ceilings.get(query.worker_id)
-        ceiling = None
-        if cursor.claim_cursor is not None and saved is not None:
-            generation, bound = saved
-            if generation <= cursor.claim_cursor_generation:
-                ceiling = bound
+        saved = self._sweeps.get((query.worker_id, query.incarnation_id))
+        ceiling = (
+            saved.ceiling if saved is not None and saved.continues(cursor) else None
+        )
         candidates, ceiling = await claim_sweep_page(
             reader, query.runtime, cursor.claim_cursor, ceiling
         )
         return ClaimScan(cursor, candidates, ceiling)
 
-    def _remember_ceiling(self, query: ClaimQuery, scan: ClaimScan) -> None:
+    def _remember_sweep(
+        self, query: ClaimQuery, scan: ClaimScan, position: str | None
+    ) -> None:
         if scan.legacy:
             return
-        worker_id = query.worker_id
+        key = query.worker_id, query.incarnation_id
         generation = scan.cursor.claim_cursor_generation + 1
-        saved = self._ceilings.get(worker_id)
-        if saved is not None and saved[0] >= generation:
+        saved = self._sweeps.get(key)
+        if saved is not None and saved.generation >= generation:
             return
-        self._ceilings.pop(worker_id, None)
-        if scan.ceiling is not None:
-            self._ceilings[worker_id] = generation, scan.ceiling
-            if len(self._ceilings) > _MAX_CACHED_SWEEPS:
-                self._ceilings.popitem(last=False)
+        self._sweeps.pop(key, None)
+        if scan.ceiling is not None and position is not None:
+            self._sweeps[key] = ClaimSweep(generation, position, scan.ceiling)
+            if len(self._sweeps) > _MAX_CACHED_SWEEPS:
+                self._sweeps.popitem(last=False)
 
     async def _select(
         self, query: ClaimQuery, principal: Principal, scan: ClaimScan

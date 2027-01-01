@@ -135,6 +135,7 @@ async def test_claim_candidate_native_query_seeks_past_closed_and_foreign_rows(
         tail = await seeder.attempt(scope.node_id, number=2050)
         await writer.exec_driver_sql("ANALYZE attempt")
     after = str(rows[-1]["id"]) if past_prefix else None
+    maximum = 1 if query == "ceiling" else 32
 
     async with database.read_transaction() as reader:
         with executed_queries(reader) as statements:
@@ -161,7 +162,7 @@ async def test_claim_candidate_native_query_seeks_past_closed_and_foreign_rows(
                 str(node.get("Index Name")) for node in nodes
             }, json.dumps(plan, indent=2)
             assert all(
-                type(node["Actual Rows"]) is int and node["Actual Rows"] <= 32
+                type(node["Actual Rows"]) is int and node["Actual Rows"] <= maximum
                 for node in nodes
             )
             assert all(node.get("Rows Removed by Filter", 0) == 0 for node in nodes)

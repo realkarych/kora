@@ -33,6 +33,7 @@ from kora.engine.namespace_policy import (
     write_namespace_policy,
 )
 from kora.engine.worker_claim_poll import ClaimPollLimits, WorkerClaimPoll
+from kora.engine.worker_registration import register_worker
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from tests.api.claim_support import LIMITS as POLL_LIMITS
@@ -49,6 +50,7 @@ from tests.engine.claim_support import (
     claim_case,
     state,
 )
+from tests.engine.test_claim_expiry_handoff import contender as register_contender
 from tests.engine.test_claim_sources import ALLOWANCE
 from tests.plugins.authentication.support import AuthorityClock
 from tests.support.database_cases import database_cases
@@ -69,6 +71,7 @@ class NativeClaimTransactions:
         self.entries: list[ClaimTransactionMode] = []
         self.checkout_load: list[int] = []
         self.writer_outcomes: list[str] = []
+        self.ceiling_reads: list[ClaimTransactionMode] = []
         self.wal_reads: list[tuple[bool, tuple[str, ...]]] = []
         self.mutations: list[str] = []
         self.writer_entered: asyncio.Event = asyncio.Event()
@@ -127,6 +130,8 @@ class NativeClaimTransactions:
     def _after(
         self, connection: Connection, cursor: object, statement: str, *rest: object
     ) -> None:
+        if "ORDER BY runtime DESC, id DESC" in statement:
+            self.ceiling_reads.append(self.connections[connection])
         if statement == POSTGRESQL_WAL_SETTINGS_QUERY.text:
             native = postgres_driver(connection.connection.driver_connection)
             self.wal_reads.append(
@@ -537,6 +542,7 @@ async def test_poll_traverses_only_32_candidates_then_wraps(
             .values(lease_until=None)
         )
     poll = poller(database, AuthorityClock())
+    transactions = NativeClaimTransactions(database)
 
     first = await poll.poll(case.query, case.principal)
     traversed = await state(database)
@@ -548,6 +554,7 @@ async def test_poll_traverses_only_32_candidates_then_wraps(
     wrapped = await state(database)
 
     assert first is None
+    assert transactions.ceiling_reads == ["write"]
     assert traversed["worker"][0]["claim_cursor"] == traversed["attempt"][-2]["id"]
     assert len(traversed["attempt_dispatcher"]) == 0
     assert arrival.binding.attempt_id > tail.binding.attempt_id
@@ -625,6 +632,50 @@ async def test_poll_returns_to_unblocked_attempt_despite_continuous_arrivals(
     assert after["worker"][0]["claim_cursor"] == case.binding.attempt_id
     assert len(after["attempt_dispatcher"]) == 3
     assert ledger.outstanding == database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["worker", "incarnation", "wrap"])
+async def test_claim_sweep_does_not_reuse_an_old_bound_at_the_same_cursor(
+    database: Database, evaluator: Evaluator, change: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    original, replica = case.poller(database), case.poller(database)
+    query, principal = case.query, case.principal
+    async with blocked_attempt(database, case, "lease"):
+        assert await original.poll(query, principal) is None
+        if change == "worker":
+            query, principal = await register_contender(database, case)
+            assert await replica.poll(query, principal) is None
+        elif change == "incarnation":
+            registration = replace(
+                case.registration,
+                incarnation_id="replacement",
+                process=case.registration.process.model_copy(update={"pid": 321}),
+            )
+            async with database.transaction() as writer:
+                await register_worker(
+                    writer,
+                    registration,
+                    principal,
+                    portable=False,
+                    now=case.clock.now(),
+                    event_id=case.identifiers.new(),
+                )
+            query = query.model_copy(
+                update={"incarnation_id": registration.incarnation_id}
+            )
+        else:
+            assert await replica.poll(query, principal) is None
+            assert await replica.poll(query, principal) is None
+    tail = await another_run(database, case)
+
+    delivery = await original.poll(query, principal)
+
+    assert delivery is not None
+    assert delivery.system.attempt_id == tail.binding.attempt_id
+    assert database.units_in_flight() == 0
     assert database.writer_is_free()
 
 
