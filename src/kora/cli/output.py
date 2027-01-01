@@ -5,7 +5,6 @@ from typing import NoReturn
 
 import typer
 
-from kora.cel.cost import DATA_BYTES, DATA_VALUES
 from kora.client import ApiError
 from kora.client.graph_diagnostics import GraphValidationError
 from kora.ir.json import JsonValue
@@ -39,6 +38,8 @@ def namespace_option(namespace: str | None) -> str:
 def failure_message(reason: EventReason) -> str:
     text = f"  failure_reason: {reason.value}"
     if reason is ExecutionFailureReason.CEL_BOUND_EXCEEDED:
+        from kora.cel.cost import DATA_BYTES, DATA_VALUES
+
         text += (
             f"\n  CEL limits are {DATA_VALUES} values and {DATA_BYTES} bytes. "
             "Reduce the data used by the branch condition."

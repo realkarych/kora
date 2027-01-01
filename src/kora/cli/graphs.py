@@ -12,7 +12,6 @@ import typer
 from pydantic import ValidationError
 
 from kora.cli.app import CLI_COMPONENT
-from kora.cli.compile import validated_graph
 from kora.cli.filters import invalid_version
 from kora.cli.output import (
     MAX_DISPLAYED_FINDINGS,
@@ -22,12 +21,6 @@ from kora.cli.output import (
     invalid_argument,
     namespace_option,
     safe_text,
-)
-from kora.cli.parameters import (
-    NumericParameterError,
-    ParameterSyntaxError,
-    run_parameter_issue,
-    trigger_parameters,
 )
 from kora.cli.wait import (
     AcceptedRunError,
@@ -66,11 +59,7 @@ from kora.client.transport import (
     StagedCandidate,
     TriggeredRun,
 )
-from kora.ir.agent_secrets import execution_nodes
-from kora.ir.deployment_checks import SECRETS_HINT
-from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
-from kora.ir.topology import AgentNode
 from kora.models.graphs import OpaqueObject
 from kora.models.launchable_graphs import SetDefaultCommand
 from kora.models.preflight import AccountStatus, ExecutorEvidence
@@ -162,6 +151,8 @@ def _deployment(
     path: Path, diagnostics: ProcessDiagnostics, as_json: bool
 ) -> GraphDeployment:
     if path.suffix.lower() == ".py":
+        from kora.cli.compile import validated_graph
+
         compiled = validated_graph(diagnostics, path, as_json=as_json)
         return graph_deployment(compiled.document)
     return read_graph_deployment(path)
@@ -299,6 +290,8 @@ async def deploy_with_retry(
 def _preflight(
     deployment: GraphDeployment, params: JsonObject, options: str, as_json: bool
 ) -> None:
+    from kora.cli.parameters import run_parameter_issue
+
     issue = run_parameter_issue(deployment.request.ir, params)
     if issue is None:
         return
@@ -346,6 +339,10 @@ def _deployment_notice(graph: str, deployed: DeployedGraphVersion, options: str)
 
 
 def _requests_codex_mcp(ir: JsonObject) -> bool:
+    from kora.ir.agent_secrets import execution_nodes
+    from kora.ir.document import GraphDocument
+    from kora.ir.topology import AgentNode
+
     try:
         document = GraphDocument.model_validate(ir)
     except ValidationError:
@@ -360,6 +357,8 @@ def _requests_codex_mcp(ir: JsonObject) -> bool:
 
 
 def _preflight_summary(checked: GraphPreflight, ir: JsonObject) -> str:
+    from kora.ir.deployment_checks import SECRETS_HINT
+
     status = checked.response
     findings = status.installation
     accounts = {
@@ -622,6 +621,12 @@ def trigger_command(
     configuration_hint: str | None = None,
     before_connect: Callable[[], None] | None = None,
 ) -> None:
+    from kora.cli.parameters import (
+        NumericParameterError,
+        ParameterSyntaxError,
+        trigger_parameters,
+    )
+
     seconds = wait_seconds(options.wait, options.timeout, as_json)
     key = options.idempotency_key
     if key is not None and IDEMPOTENCY_KEY.fullmatch(key) is None:
