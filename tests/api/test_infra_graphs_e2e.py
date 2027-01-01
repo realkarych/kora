@@ -1046,11 +1046,12 @@ async def test_video_ideas(
                 }
                 (media / "demo" / "0.mp4").write_bytes(data + b"0")
                 again = await start_run(client, request.graph, "again", params)
-                repaired_frames = _frames_claims(delivered, again)
-                repaired_traces = {
-                    path: await _verified_turns_trace(client, again, claim)
-                    for path, claim in repaired_frames.items()
-                }
+                ((repaired_path, repaired_claim),) = _frames_claims(
+                    delivered, again
+                ).items()
+                repaired_trace = await _verified_turns_trace(
+                    client, again, repaired_claim
+                )
                 await start_run(client, request.graph, "empty", params)
     finally:
         await database.close_sqlite_serving()
@@ -1060,8 +1061,7 @@ async def test_video_ideas(
     valid_paths = {f"analysis__item{i}" for i in range(1, 10)}
     assert set(first_frames) == {invalid_path, *valid_paths}
     assert set(valid_traces) == valid_paths
-    assert set(repaired_frames) == {invalid_path}
-    assert set(repaired_traces) == {invalid_path}
+    assert repaired_path == "analysis__item0"
     assert invalid_outline.attempt_id == "att_" + invalid_claim.attempt_id
     assert invalid_outline.node_path == invalid_path
     assert invalid_outline.status == "failed"
@@ -1080,7 +1080,7 @@ async def test_video_ideas(
     for text in (
         *turns,
         *(page.model_dump_json() for page in valid_traces.values()),
-        repaired_traces[invalid_path].model_dump_json(),
+        repaired_trace.model_dump_json(),
     ):
         assert label in text
         assert "Video mode frames. Audio was not inspected." in text

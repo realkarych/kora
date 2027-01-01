@@ -536,7 +536,8 @@ async def test_private_worker_unix_refuses_unopened_site(
         if case == "symlink":
             selected.symlink_to(root, target_is_directory=True)
         elif case == "wrong_mode":
-            selected.mkdir(mode=0o755)
+            selected.mkdir(mode=0o700)
+            selected.chmod(0o755)
         elif case == "oversized":
             selected = native_home / ("a" * 100)
         invalid = site.model_copy(update={"path": str(selected / SOCKET_NAME)})
