@@ -4748,26 +4748,27 @@ export async function checkStepPaging() {
         row(1, 'run.started'),
       ],
     }
-    let gate: { arrived: () => void; release: Promise<void> } | null = null
-    let failStatus: number | null = null
+    let pending: { cursor: string | null; arrive: () => void; wait: Promise<void> } | undefined
+    let failStatus: 503 | 403 | null = null
     let requests = 0
+    await page.clock.install({ time: 1000 })
     await page.route(pagePath, async (route, request) => {
-      requests++
       const cursor = new URL(request.url()).searchParams.get('cursor')
-      if (gate) {
-        const pending = gate
-        gate = null
-        pending.arrived()
-        await pending.release
+      requests++
+      if (pending?.cursor === cursor) {
+        const current = pending
+        pending = undefined
+        current.arrive()
+        await current.wait
       }
-      if (failStatus === 503) {
+      if (cursor === 'earlier-1' && failStatus === 503) {
         failStatus = null
         await route.fulfill({ status: 503, json: { error: {
           code: 'API011', message: 'Required service is unavailable.', location: null, details: {}, request_id: 'req_step_fail', retryable: true,
         } } })
         return
       }
-      if (failStatus === 403) {
+      if (cursor === 'earlier-1' && failStatus === 403) {
         failStatus = null
         await route.fulfill({ status: 403, headers: { 'X-Request-ID': 'req_step_denied' }, json: { error: {
           code: 'API005', message: 'Denied', location: null, details: {}, request_id: 'req_step_denied', retryable: false,
@@ -4777,10 +4778,46 @@ export async function checkStepPaging() {
       await route.fulfill({ json: cursor === 'earlier-1' ? activePageTwo : activePageOne })
     })
     await page.route(version, route => route.fulfill({ json: topology }))
+    const during = async (name: string, inspect: () => Promise<void>, click = false) => {
+      const before = requests
+      let arrive!: () => void
+      let release!: () => void
+      const started = new Promise<void>(resolve => { arrive = resolve })
+      const wait = new Promise<void>(resolve => { release = resolve })
+      pending = { cursor: name === 'Earlier event page' ? 'earlier-1' : null, arrive, wait }
+      try {
+        if (click) await button(name).click()
+        else await button(name).press('Enter')
+        await started
+        assert.equal(requests, before + 1)
+        await inspect()
+        assert.equal(requests, before + 1)
+      } finally {
+        release()
+      }
+    }
+    const returnFromStep = async () => {
+      await during('Latest event page', async () => {
+        for (const selector of ['.graph-tabs', '.graph-stage', '.step-overview']) {
+          assert.equal(await page.locator(selector).getAttribute('inert'), '')
+        }
+        const latest = button('Latest event page')
+        assert.equal(await latest.getAttribute('aria-disabled'), 'true')
+        for (const control of [latest, page.locator('#map-manual')]) {
+          await control.evaluate(element => { if (element instanceof HTMLElement) element.click() })
+        }
+        assert.equal(await title.innerText(), 'match')
+      })
+      await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+      assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+      assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
+      await checkKeyboardFocus(title)
+    }
 
     await page.setViewportSize({ width: 1280, height: 844 })
     await page.goto(url)
     await page.locator('#map-manual').waitFor()
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
 
     await button('Inspect step and attempts').press('Enter')
     await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
@@ -4794,106 +4831,40 @@ export async function checkStepPaging() {
     await page.locator('#map-match').click()
     await button('Earlier event page').waitFor()
 
-    let arrived!: () => void
-    let release!: () => void
-    const startedEarlier = new Promise<void>(resolve => { arrived = resolve })
-    const holdEarlier = new Promise<void>(resolve => { release = resolve })
-    gate = { arrived, release: holdEarlier }
-    const countBeforeEarlier = requests
-    await button('Earlier event page').click()
-    await startedEarlier
-    assert.equal(requests, countBeforeEarlier + 1)
-    assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
-    assert.equal(await button('Earlier event page').getAttribute('aria-disabled'), 'true')
-    await button('Earlier event page').evaluate(element => { if (element instanceof HTMLElement) element.click() })
-    assert.equal(requests, countBeforeEarlier + 1)
-    release()
+    await during('Earlier event page', async () => {
+      assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
+      assert.equal(await button('Earlier event page').getAttribute('aria-disabled'), 'true')
+      await button('Earlier event page').evaluate(element => { if (element instanceof HTMLElement) element.click() })
+    }, true)
     await page.locator('#map-match').getByText('Succeeded').waitFor()
     assert(await title.evaluate(element => {
       const rect = element.getBoundingClientRect()
       return element === document.activeElement && rect.top >= 4 && rect.bottom <= innerHeight - 4
     }))
 
-    let arrivedLatest!: () => void
-    let releaseLatest!: () => void
-    const startedLatest = new Promise<void>(resolve => { arrivedLatest = resolve })
-    const holdLatest = new Promise<void>(resolve => { releaseLatest = resolve })
-    gate = { arrived: arrivedLatest, release: holdLatest }
-    const countBeforeLatest = requests
-    await button('Latest event page').press('Enter')
-    await startedLatest
-    assert.equal(requests, countBeforeLatest + 1)
-    assert.equal(await page.locator('.graph-tabs').getAttribute('inert'), '')
-    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), '')
-    assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
-    assert.equal(await button('Latest event page').getAttribute('aria-disabled'), 'true')
-    await button('Latest event page').evaluate(element => { if (element instanceof HTMLElement) element.click() })
-    await page.locator('#map-manual').evaluate(element => { if (element instanceof HTMLElement) element.click() })
-    assert.equal(requests, countBeforeLatest + 1)
-    assert.equal(await title.innerText(), 'match')
-    releaseLatest()
-    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
-    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
-    assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
-    await checkKeyboardFocus(title)
+    await returnFromStep()
 
     await page.setViewportSize({ width: 375, height: 667 })
     await page.locator('.map-steps').waitFor()
     await button('Earlier event page').press('Enter')
     await page.locator('#map-match').getByText('Succeeded').waitFor()
-    let arrivedStepsLatest!: () => void
-    let releaseStepsLatest!: () => void
-    const startedStepsLatest = new Promise<void>(resolve => { arrivedStepsLatest = resolve })
-    const holdStepsLatest = new Promise<void>(resolve => { releaseStepsLatest = resolve })
-    gate = { arrived: arrivedStepsLatest, release: holdStepsLatest }
-    await button('Latest event page').press('Enter')
-    await startedStepsLatest
-    assert.equal(await page.locator('.graph-tabs').getAttribute('inert'), '')
-    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), '')
-    assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
-    releaseStepsLatest()
-    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
-    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
-    assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
-    await checkKeyboardFocus(title)
+    await returnFromStep()
 
     await page.setViewportSize({ width: 1280, height: 844 })
     await page.locator('.map-canvas').waitFor()
-    let arrivedQuiet!: () => void
-    let releaseQuiet!: () => void
-    const startedQuiet = new Promise<void>(resolve => { arrivedQuiet = resolve })
-    const holdQuiet = new Promise<void>(resolve => { releaseQuiet = resolve })
-    gate = { arrived: arrivedQuiet, release: holdQuiet }
-    await button('Reload latest').press('Enter')
-    await startedQuiet
-    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
-    assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
-    assert.equal(await page.locator('.refreshing').getAttribute('data-visible'), 'true')
-    releaseQuiet()
+    await during('Reload latest', async () => {
+      assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+      assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
+      assert.equal(await page.locator('.refreshing').getAttribute('data-visible'), 'true')
+    })
     await page.locator('.refreshing[data-visible="false"]').waitFor({ state: 'attached' })
     await checkKeyboardFocus(button('Reload latest'))
 
-    let arrivedMoved!: () => void
-    let releaseMoved!: () => void
-    const startedMoved = new Promise<void>(resolve => { arrivedMoved = resolve })
-    const holdMoved = new Promise<void>(resolve => { releaseMoved = resolve })
-    gate = { arrived: arrivedMoved, release: holdMoved }
-    await button('Earlier event page').press('Enter')
-    await startedMoved
-    await button('Reload latest').focus()
-    releaseMoved()
+    await during('Earlier event page', () => button('Reload latest').focus())
     await page.locator('#map-match').getByText('Succeeded').waitFor()
     await checkKeyboardFocus(button('Reload latest'))
 
-    let arrivedLatestMoved!: () => void
-    let releaseLatestMoved!: () => void
-    const startedLatestMoved = new Promise<void>(resolve => { arrivedLatestMoved = resolve })
-    const holdLatestMoved = new Promise<void>(resolve => { releaseLatestMoved = resolve })
-    gate = { arrived: arrivedLatestMoved, release: holdLatestMoved }
-    await button('Latest event page').press('Enter')
-    await startedLatestMoved
-    await button('Reload latest').focus()
-    releaseLatestMoved()
+    await during('Latest event page', () => button('Reload latest').focus())
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
     await checkKeyboardFocus(button('Reload latest'))
 
@@ -4906,7 +4877,9 @@ export async function checkStepPaging() {
     await checkKeyboardFocus(button('Reload latest'))
 
     const polled = page.waitForResponse(pagePath)
+    await page.clock.runFor(2500)
     await polled
+    await page.locator('.refreshing[data-visible="false"]').waitFor({ state: 'attached' })
     await checkKeyboardFocus(button('Reload latest'))
 
     failStatus = 503
@@ -4980,6 +4953,10 @@ export async function checkStepPaging() {
       await route.fulfill({ json: body })
     })
     await page.route(version, route => route.fulfill({ json: nestedTopology }))
+    await page.route(origin + root + 'launchable-graphs/' + pin.graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
+    }))
     const optionValues = () => selector.locator('option').evaluateAll(elements =>
       elements.map(element => (element as HTMLOptionElement).value))
 
@@ -5005,6 +4982,17 @@ export async function checkStepPaging() {
     assert.match(await page.locator('#map-review').innerText(), /No event/u)
     assert.equal(await button('Earlier event page').count(), 1)
     assert.equal(await button('Latest event page').count(), 1)
+
+    await button('New run on default').press('Enter')
+    await button('Start run').waitFor()
+    await page.goBack()
+    await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+    await selector.waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.equal(await title.innerText(), 'review')
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Inspect step and attempts').count(), 0)
 
     await button('Earlier event page').press('Enter')
     await page.locator('#map-review').getByText('Succeeded').waitFor()

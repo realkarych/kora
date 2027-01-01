@@ -255,7 +255,6 @@ export default function RunGraph({
   earlierPage, latestPage,
 }: Props) {
   const [choice, change] = useState(initial?.body ?? '')
-  const [pinnedCall, pinCall] = useState<string>()
   const [selection, select] = useState<string | null | undefined>(initial?.selected)
   const [mode, switchMode] = useState(initial?.mode)
   const [narrow, resize] = useState(() => window.matchMedia('(max-width: 760px)').matches)
@@ -267,11 +266,10 @@ export default function RunGraph({
     stepsOffset: stage.current?.querySelector('.map-steps')?.scrollTop,
   }), [version, choice, selection, mode])
   const evidence = useMemo(() => stepEvidence(events, finished), [events, finished])
-  const choices = useMemo(() => bodyChoices(definition, evidence, pinnedCall), [definition, evidence, pinnedCall])
+  const choices = useMemo(() => bodyChoices(definition, evidence, choice), [definition, evidence, choice])
   const current = choices.get(choice)
   if (!current) {
     change('')
-    pinCall(undefined)
     select(undefined)
   }
   const body = current?.body ?? definition.root
@@ -365,7 +363,6 @@ export default function RunGraph({
     filter(null)
     select(undefined)
     opener.current = null
-    pinCall(choices.get(value)?.prefix ? value : undefined)
     change(value)
     queueMicrotask(() => { restoreFocus(document.getElementById('graph-scope')) })
   }
@@ -392,16 +389,8 @@ export default function RunGraph({
     </div>
     {item && <Overview list={list} item={item} layout={layout} evidence={lookup} choose={choose} enter={enter} inspect={inspect}
       historical={historical} finished={finished} paging={paging} busy={busy} queues={queues} stepActions={stepActions}
-      earlierPage={earlierPage ? () => {
-        select(item.node.id)
-        if (current?.prefix) pinCall(choice)
-        earlierPage()
-      } : undefined}
-      latestPage={latestPage ? () => {
-        select(item.node.id)
-        if (current?.prefix) pinCall(choice)
-        latestPage()
-      } : undefined}
+      earlierPage={earlierPage ? () => { select(item.node.id); earlierPage() } : undefined}
+      latestPage={latestPage ? () => { select(item.node.id); latestPage() } : undefined}
       filtered={filtered}
       filter={node => {
         if (paging) return
