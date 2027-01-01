@@ -29,6 +29,8 @@ Each [run deadline check](../src/kora/engine/expiry_reads.py) reads the admissio
 
 SQLite admission, claim, grant history and expiry queries reuse the SQL expressions for row widths and inline markers. Each statement still evaluates them against the current rows with the applicable byte limits. Writes that reserve space for replacement fields calculate the projected row width separately.
 
+When a [DAG read](../src/kora/engine/agent_records.py) checks multiple completed steps, it builds the artifact and [attempt usage](../src/kora/db/worker_usage.py) queries once for that read. Each step still reads and validates its own rows. The usage query checks the namespace through the attempt, node and run each time.
+
 After byte admission, the [graph value reader](../src/kora/db/graph_values.py) can use the standard JSON codec when it rejects duplicate names and nonfinite numbers and reproduces the exact compact ASCII input. A literal DEL or a number that could expand when encoded goes through the budgeted reader. The [iterative codec](../src/kora/ir/graph_json.py) also handles deeply nested values, large integers and refusals. Each graph version read verifies the digests again.
 
 The [engine](../src/kora/engine/graph_types.py) uses the same codec choice when decoding admitted graph and contract sections for claims, scheduling and artifact projections. Within one saved [output inventory](../src/kora/engine/graph_output_inventory.py) read, each structured output can reuse the exact type contract text checked against that graph. [Schema preparation](../src/kora/engine/graph_schema_preparation.py) charges the full source size, checks the graph and type bytes against the verified pair and decodes fresh records for each output.
