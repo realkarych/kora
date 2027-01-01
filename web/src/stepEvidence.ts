@@ -90,16 +90,26 @@ export function stepKind(definition: GraphDefinition | undefined, nodePath: stri
   return null
 }
 
-export function bodyChoices(definition: GraphDefinition, evidence: Map<string, Evidence | null>) {
+function callChoice(definition: GraphDefinition, call: string) {
+  if (!call.includes('@')) return
+  const owner = definition.root.nodes.find(node => node.id === call.split('@')[0])
+  if (!owner?.body) return
+  const body = definition.subgraphs.get(owner.body)
+  return body && { body, prefix: call + '.', label: owner.body + ' · ' + call }
+}
+
+export function bodyChoices(definition: GraphDefinition, evidence: Map<string, Evidence | null>, selected?: string) {
   const choices = new Map([['', { body: definition.root, prefix: '', label: 'Root graph' }]])
   for (const [name, body] of definition.subgraphs) choices.set(name, { body, prefix: '', label: name + ' · definition' })
   for (const path of evidence.keys()) {
     const [call] = path.split('.')
-    if (!call?.includes('@') || choices.has(call)) continue
-    const owner = definition.root.nodes.find(node => node.id === call.split('@')[0])
-    if (!owner?.body) continue
-    const body = definition.subgraphs.get(owner.body)
-    if (body) choices.set(call, { body, prefix: call + '.', label: owner.body + ' · ' + call })
+    if (!call || choices.has(call)) continue
+    const entry = callChoice(definition, call)
+    if (entry) choices.set(call, entry)
+  }
+  if (selected && !choices.has(selected)) {
+    const entry = callChoice(definition, selected)
+    if (entry) choices.set(selected, entry)
   }
   return choices
 }

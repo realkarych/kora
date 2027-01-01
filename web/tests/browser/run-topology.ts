@@ -4823,13 +4823,55 @@ export async function checkStepPaging() {
     await button('Latest event page').press('Enter')
     await startedLatest
     assert.equal(requests, countBeforeLatest + 1)
+    assert.equal(await page.locator('.graph-tabs').getAttribute('inert'), '')
+    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), '')
+    assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
     assert.equal(await button('Latest event page').getAttribute('aria-disabled'), 'true')
-    await button('Latest event page').press('Enter')
-    await button('Latest event page').click({ force: true })
+    await button('Latest event page').evaluate(element => { if (element instanceof HTMLElement) element.click() })
+    await page.locator('#map-manual').evaluate(element => { if (element instanceof HTMLElement) element.click() })
     assert.equal(requests, countBeforeLatest + 1)
+    assert.equal(await title.innerText(), 'match')
     releaseLatest()
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+    assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
     await checkKeyboardFocus(title)
+
+    await page.setViewportSize({ width: 375, height: 667 })
+    await page.locator('.map-steps').waitFor()
+    await button('Earlier event page').press('Enter')
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+    let arrivedStepsLatest!: () => void
+    let releaseStepsLatest!: () => void
+    const startedStepsLatest = new Promise<void>(resolve => { arrivedStepsLatest = resolve })
+    const holdStepsLatest = new Promise<void>(resolve => { releaseStepsLatest = resolve })
+    gate = { arrived: arrivedStepsLatest, release: holdStepsLatest }
+    await button('Latest event page').press('Enter')
+    await startedStepsLatest
+    assert.equal(await page.locator('.graph-tabs').getAttribute('inert'), '')
+    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), '')
+    assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
+    releaseStepsLatest()
+    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+    assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
+    await checkKeyboardFocus(title)
+
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.locator('.map-canvas').waitFor()
+    let arrivedQuiet!: () => void
+    let releaseQuiet!: () => void
+    const startedQuiet = new Promise<void>(resolve => { arrivedQuiet = resolve })
+    const holdQuiet = new Promise<void>(resolve => { releaseQuiet = resolve })
+    gate = { arrived: arrivedQuiet, release: holdQuiet }
+    await button('Reload latest').press('Enter')
+    await startedQuiet
+    assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+    assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
+    assert.equal(await page.locator('.refreshing').getAttribute('data-visible'), 'true')
+    releaseQuiet()
+    await page.locator('.refreshing[data-visible="false"]').waitFor({ state: 'attached' })
+    await checkKeyboardFocus(button('Reload latest'))
 
     let arrivedMoved!: () => void
     let releaseMoved!: () => void
@@ -4888,5 +4930,112 @@ export async function checkStepPaging() {
     assert.equal(await button('Latest event page').count(), 0)
     assert.equal(await page.locator('.step-overview').count(), 0)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const title = page.locator('#step-title')
+    const selector = page.getByRole('combobox', { name: 'Graph body' })
+    const nestedTopology = {
+      ...topology,
+      root: { nodes: [{ id: 'loop', kind: 'subgraph', body: 'retry' }], edges: [] },
+      subgraphs: {
+        retry: {
+          nodes: [
+            { id: 'draft', kind: 'agent', body: null },
+            { id: 'review', kind: 'agent', body: null },
+          ],
+          edges: [{ source: 'draft', target: 'review', kinds: ['input'] }],
+        },
+      },
+    }
+    const callPageOne = {
+      ...history,
+      next_cursor: 'call-p2',
+      items: [
+        row(30, 'run.failed'),
+        row(29, 'node.succeeded', 'loop@2.draft', 21),
+        row(28, 'node.succeeded', 'loop', 1),
+      ],
+    }
+    const callPageTwo = {
+      ...history,
+      next_cursor: 'call-p3',
+      items: [
+        row(20, 'node.failed', 'loop@1.review', 12),
+        row(19, 'node.succeeded', 'loop@1.draft', 11),
+      ],
+    }
+    const callPageThree = {
+      ...history,
+      next_cursor: null,
+      items: [
+        { ...row(10, 'node.succeeded', 'loop@2.review', 22), attempt_id: saved.attempt_id },
+        row(1, 'run.started'),
+      ],
+    }
+    await page.route(pagePath, async (route, request) => {
+      const cursor = new URL(request.url()).searchParams.get('cursor')
+      const body = cursor === 'call-p2' ? callPageTwo : cursor === 'call-p3' ? callPageThree : callPageOne
+      await route.fulfill({ json: body })
+    })
+    await page.route(version, route => route.fulfill({ json: nestedTopology }))
+    const optionValues = () => selector.locator('option').evaluateAll(elements =>
+      elements.map(element => (element as HTMLOptionElement).value))
+
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.goto(url)
+    await selector.waitFor()
+    await selector.selectOption('loop@2')
+    await page.locator('#map-review').click()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.match(await page.locator('#map-draft').innerText(), /Succeeded/u)
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Earlier event page').count(), 1)
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.deepEqual(await optionValues(), ['', 'retry', 'loop@1', 'loop@2'])
+    assert.equal(await title.innerText(), 'review')
+    await checkKeyboardFocus(title)
+    assert.match(await page.locator('#map-draft').innerText(), /No event/u)
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 1)
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('#map-review').getByText('Succeeded').waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.deepEqual(await optionValues(), ['', 'retry', 'loop@2'])
+    assert.equal(await title.innerText(), 'review')
+    await checkKeyboardFocus(title)
+    assert.match(await page.locator('#map-draft').innerText(), /No event/u)
+    assert.equal(await button('Inspect step and attempts').count(), 1)
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 1)
+
+    await button('Latest event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('3 on this page').waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.equal(await title.innerText(), 'review')
+    await checkKeyboardFocus(title)
+    assert.match(await page.locator('#map-draft').innerText(), /Succeeded/u)
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 0)
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+    await selector.selectOption('loop@1')
+
+    assert.equal(await selector.inputValue(), 'loop@1')
+    assert.deepEqual(await optionValues(), ['', 'retry', 'loop@1'])
+    assert.match(await page.locator('#map-review').innerText(), /Failed/u)
+    diagnostics.check()
   }, false, true)
 }

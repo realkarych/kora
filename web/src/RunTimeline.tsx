@@ -301,7 +301,7 @@ export default function RunTimeline({
     }
     if (requested.current !== cursor) filter(null)
     requested.current = cursor
-    const quiet = cursor === null && (action === 'cost' || action === 'read' || action === 'result'
+    const quiet = !fromStep && cursor === null && (action === 'cost' || action === 'read' || action === 'result'
       || (action === 'traverse' && !returning.current))
     if (!revalidate && action !== 'poll') select(null)
     const request = new AbortController()
