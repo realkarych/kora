@@ -82,6 +82,23 @@ async def test_claim_sweep_keeps_its_runtime_bound_when_the_tail_closes(
 
 
 @pytest.mark.asyncio
+async def test_claim_page_seeks_past_an_obsolete_ceiling(database: Database) -> None:
+    scope = await seed(database)
+    async with database.transaction() as writer:
+        seeder = Seeder(writer)
+        after = await seeder.attempt(scope.node_id, number=2)
+        ready = await seeder.attempt(scope.node_id, number=3)
+
+    async with database.read_transaction() as reader:
+        with executed_queries(reader) as statements:
+            page = await claim_sweep_page(reader, "local", after, scope.attempt_id)
+
+    assert scope.attempt_id < after < ready
+    assert page == ((ready,), ready)
+    assert len(statements) == 1
+
+
+@pytest.mark.asyncio
 async def test_claim_cursor_compare_includes_generation_and_wrap(
     database: Database,
 ) -> None:

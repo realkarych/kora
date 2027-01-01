@@ -169,6 +169,7 @@ class ClaimScan:
     candidates: tuple[str, ...]
     ceiling: str | None
     legacy: bool = False
+    extended: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -176,15 +177,24 @@ class ClaimSweep:
     generation: int
     position: str
     ceiling: str
+    extended: bool
 
-    def continues(self, cursor: ClaimCursor) -> bool:
-        if cursor.claim_cursor_generation == self.generation:
-            return cursor.claim_cursor == self.position
-        return (
-            cursor.claim_cursor_generation > self.generation
-            and cursor.claim_cursor is not None
-            and cursor.claim_cursor > self.position
-        )
+    def resume(self, cursor: ClaimCursor) -> tuple[str | None, bool]:
+        generation = cursor.claim_cursor_generation
+        position = cursor.claim_cursor
+        if generation == self.generation and position == self.position:
+            return self.ceiling, self.extended
+        if (
+            generation <= self.generation
+            or position is None
+            or position <= self.position
+        ):
+            return None, False
+        if position <= self.ceiling:
+            return self.ceiling, self.extended
+        if self.extended:
+            return position, False
+        return None, True
 
 
 class ClaimCursorChanged(ValueError):
@@ -804,13 +814,13 @@ class WorkerClaimPoll:
         if legacy is not None:
             return ClaimScan(cursor, (legacy,), None, legacy=True)
         saved = self._sweeps.get((query.worker_id, query.incarnation_id))
-        ceiling = (
-            saved.ceiling if saved is not None and saved.continues(cursor) else None
-        )
+        bound, extended = saved.resume(cursor) if saved is not None else (None, False)
         candidates, ceiling = await claim_sweep_page(
-            reader, query.runtime, cursor.claim_cursor, ceiling
+            reader, query.runtime, cursor.claim_cursor, bound
         )
-        return ClaimScan(cursor, candidates, ceiling)
+        if bound is not None and ceiling != bound:
+            extended = False
+        return ClaimScan(cursor, candidates, ceiling, extended=extended)
 
     def _remember_sweep(
         self, query: ClaimQuery, scan: ClaimScan, position: str | None
@@ -824,7 +834,9 @@ class WorkerClaimPoll:
             return
         self._sweeps.pop(key, None)
         if scan.ceiling is not None and position is not None:
-            self._sweeps[key] = ClaimSweep(generation, position, scan.ceiling)
+            self._sweeps[key] = ClaimSweep(
+                generation, position, scan.ceiling, scan.extended
+            )
             if len(self._sweeps) > _MAX_CACHED_SWEEPS:
                 self._sweeps.popitem(last=False)
 

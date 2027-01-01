@@ -79,8 +79,10 @@ async def claim_candidates(
 async def claim_sweep_page(
     connection: AsyncConnection, runtime: str, after: str | None, ceiling: str | None
 ) -> tuple[tuple[str, ...], str | None]:
+    if ceiling is not None and after is not None and after > ceiling:
+        ceiling = None
     if ceiling is not None:
-        if after != ceiling:
+        if after is None or after < ceiling:
             page = await claim_candidates(connection, runtime, after, ceiling)
             if page:
                 return page, ceiling

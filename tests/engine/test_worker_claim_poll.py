@@ -15,7 +15,7 @@ from kora.cel_eval.thread import Evaluator
 from kora.db.claim_source_values import ClaimSourcesRejected, prepare_claim_sources
 from kora.db.connection import POSTGRESQL_WAL_SETTINGS_QUERY, Database, Dialect
 from kora.db.grant_history_v1 import ACK_FIELDS, TIP_FIELDS
-from kora.db.identifiers import IdentifierGenerator
+from kora.db.identifiers import IdentifierGenerator, encode
 from kora.db.tables import (
     attempt,
     attempt_claim_read_admission,
@@ -32,7 +32,12 @@ from kora.engine.namespace_policy import (
     namespace_policy_scopes,
     write_namespace_policy,
 )
-from kora.engine.worker_claim_poll import ClaimPollLimits, WorkerClaimPoll
+from kora.engine.worker_claim_poll import (
+    ClaimCursor,
+    ClaimPollLimits,
+    ClaimSweep,
+    WorkerClaimPoll,
+)
 from kora.engine.worker_registration import register_worker
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
@@ -632,6 +637,76 @@ async def test_poll_returns_to_unblocked_attempt_despite_continuous_arrivals(
     assert after["worker"][0]["claim_cursor"] == case.binding.attempt_id
     assert len(after["attempt_dispatcher"]) == 3
     assert ledger.outstanding == database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.parametrize(
+    ("generation", "position", "reuse"),
+    [
+        (3, encode(3), False),
+        (4, encode(2), True),
+        (4, encode(3), False),
+        (5, None, False),
+        (5, encode(1), False),
+        (5, encode(2), False),
+        (5, encode(3), True),
+        (5, encode(5), True),
+    ],
+)
+def test_claim_sweep_reuses_only_matching_or_forward_cursor_generations(
+    generation: int, position: str | None, reuse: bool
+) -> None:
+    saved = ClaimSweep(
+        generation=4, position=encode(2), ceiling=encode(5), extended=True
+    )
+    cursor = ClaimCursor(claim_cursor=position, claim_cursor_generation=generation)
+
+    bound = saved.resume(cursor)
+
+    assert bound == ((saved.ceiling, True) if reuse else (None, False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrap", [False, True])
+async def test_replica_progress_past_the_ceiling_preserves_ready_work_and_rotation(
+    database: Database, evaluator: Evaluator, wrap: bool
+) -> None:
+    case = await claim_case(database, evaluator, capacity=5)
+    original, replica = case.poller(database), case.poller(database)
+
+    async def claim(poll: WorkerClaimPoll, name: str) -> str | None:
+        query = case.query.model_copy(update={"claim_id": name})
+        delivery = await poll.poll(query, case.principal)
+        return delivery.system.attempt_id if delivery else None
+
+    second = await another_run(database, case)
+    async with blocked_attempt(database, case, "lease"):
+        assert await claim(original, "initial") == second.binding.attempt_id
+    if wrap:
+        assert await claim(replica, "wrap") is None
+    third = await another_run(database, case)
+    fourth = await another_run(database, case) if wrap else None
+    async with blocked_attempt(database, case, "lease"):
+        assert await claim(replica, "advance") == third.binding.attempt_id
+    if fourth is None:
+        fourth = await another_run(database, case)
+    before = await state(database)
+    polls = (replica, original) if wrap else (replica, original, replica)
+    arrivals: list[str] = []
+    following: list[str | None] = []
+
+    ready = await claim(original, "ready")
+    for number, poll in enumerate(polls):
+        arrival = await another_run(database, case)
+        arrivals.append(arrival.binding.attempt_id)
+        following.append(await claim(poll, f"arrival-{number}"))
+
+    assert before["worker"][0]["claim_cursor"] == third.binding.attempt_id
+    assert before["worker"][0]["claim_cursor_generation"] == (3 if wrap else 2)
+    assert ready == fourth.binding.attempt_id
+    assert following[:-2] == ([] if wrap else arrivals[:1])
+    assert following[-2:] == [None, case.binding.attempt_id]
+    assert database.units_in_flight() == 0
     assert database.writer_is_free()
 
 
