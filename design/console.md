@@ -290,7 +290,7 @@ For a Personal `dry_run` receipt, **Actions** identifies the simulation, its ste
 
 For direct Personal publications, **Actions** shows what happened to the draft or issue and reports any GitHub comment separately. **Personal inbox** marks a new, reused or reconciled publication as confirmed. A failed comment leaves that confirmation intact. The `delivered` status means GitHub confirmed the comment. Kora cannot tell whether recipients received a notification. When no comment was requested, the inbox omits the comment badge.
 
-On an otherwise generic `command_failed` step with topology kind `command`, the step panel and event inspector offer **Check external actions** to open the run’s recorded actions on demand without fetching until clicked. When a non-dry-run publication outcome is uncertain, **Actions** advises checking the destination before starting another run and notes that refreshing reads Kora’s saved records only.
+If a command fails with `command_failed` and no more specific guidance applies, choose **Check external actions** in the step panel or event inspector. This opens the run’s recorded actions. The shortcut makes no request until selected. If a publication is uncertain, check the destination before starting another run.
 
 ### Cancelling a run
 

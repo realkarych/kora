@@ -896,7 +896,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     }
   }
   if (previousViewport) await page.setViewportSize(previousViewport)
-  const uncertainGuidance = 'Check the destination before starting another run. Refresh actions only reads Kora’s saved records.'
+  const uncertainGuidance = 'Check the destination before starting another run. Refreshing this panel only reads Kora’s saved records.'
   const uncertainIssue = {
     ...personalIssue,
     node_instance_id: 'node_7' + '9'.repeat(25),

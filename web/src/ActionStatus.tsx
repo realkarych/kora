@@ -40,7 +40,7 @@ function Draft({ item }: { item: Action }) {
       <h3><code>{item.step}</code> · {item.destination}</h3>
       <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
       {uncertainPublication && <p>
-        Check the destination before starting another run. Refresh actions only reads Kora’s saved records.
+        Check the destination before starting another run. Refreshing this panel only reads Kora’s saved records.
       </p>}
       {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
         Open {item.action_kind === 'github_issue' ? 'GitHub issue'
