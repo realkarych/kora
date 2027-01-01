@@ -14,7 +14,8 @@
 
 .workflow-view > * + * { margin-top: 12px; }
 .workflow-view h3 { margin-block: 12px 0; font-size: 14px; }
-.workflow-view code { display: inline; }
+.workflow-view code, .run-timeline .workflow-context code { display: inline; overflow-wrap: anywhere; }
+.process-review .workflow-context { overflow-wrap: anywhere; }
 .workflow-view p { max-width: 76ch; }
 .workflow-view .run-state { flex-wrap: wrap; }
 .workflow-heading, .workflow-measures {
@@ -178,11 +179,15 @@
 .benchmark-plot [role="button"]:focus-visible circle { stroke: var(--attention); stroke-width: 4; }
 .benchmark-mark { fill: var(--canvas); font-weight: bold; }
 .benchmark-warning { fill: var(--danger); font-weight: bold; }
-.benchmark-key { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.benchmark-key { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
 .benchmark-key button { display: grid; align-content: start; gap: 4px; min-width: 0; text-align: left; background: var(--canvas); color: var(--text); overflow-wrap: anywhere; }
 .benchmark-key button[aria-pressed="true"] { border-color: var(--accent); background: var(--surface); }
 .benchmark-frontier { color: var(--positive); }
 .benchmark-time { display: inline-block; }
+.benchmark-history-list { display: grid; gap: 8px; list-style: none; margin: 8px 0 0; padding: 0; }
+.benchmark-history-list > li > button { display: grid; gap: 4px; width: 100%; margin: 0; text-align: left; background: var(--surface); color: var(--text); }
+.benchmark-history-head, .benchmark-history-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 12px; }
+.benchmark-history-meta { color: var(--muted); font-size: 0.92em; }
 .benchmark-builder fieldset { display: flex; flex-wrap: wrap; align-items: end; width: 100%; min-width: 0; gap: 12px; border: 1px solid var(--line); border-radius: 8px; }
 .benchmark-builder label { flex: 1 1 12rem; }
 .benchmark-builder label:has([type="checkbox"]) { display: flex; align-items: center; }

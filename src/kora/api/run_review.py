@@ -43,7 +43,13 @@ from kora.api.review_checks import (
 )
 from kora.api.review_contract import contract, review_source
 from kora.api.review_history import events, history, unpack
-from kora.api.review_judge import RUBRIC, Provider, judge, judge_timeout
+from kora.api.review_judge import (
+    PERSONAL_POST_SECONDS,
+    RUBRIC,
+    PersonalProvider,
+    Provider,
+    judge,
+)
 from kora.api.review_matrix import (
     LEGACY_RECORDED_ATTEMPTS,
     Prepared,
@@ -211,7 +217,14 @@ class Access:
     principal: Principal
     namespace: str
     selected: store.ReviewSource
-    deadline: float
+    timer: asyncio.Timeout
+
+    @property
+    def deadline(self) -> float:
+        deadline = self.timer.when()
+        if deadline is None:
+            raise RuntimeError("missing review deadline")
+        return deadline
 
     @property
     def now(self) -> datetime:
@@ -334,9 +347,9 @@ class Action:
         deadline = min(now + 0.5, self.access.deadline - 0.25)
         if deadline <= now:
             return
-        recovery = replace(self, access=replace(self.access, deadline=deadline))
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout_at(deadline) as timer:
+                recovery = replace(self, access=replace(self.access, timer=timer))
                 await recovery.store_entry(entry, previous=previous)
         except Refused as error:
             if error.code != Code.CONFLICT:
@@ -450,6 +463,7 @@ class Action:
                     None if partial_page else event_id,
                     checked,
                     assessment,
+                    access.timer,
                 )
             )
         final = ReviewEntry.model_validate(
@@ -1028,6 +1042,14 @@ class ReviewRoutes:
     matrix_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
     judge_slot: asyncio.Lock = field(default_factory=asyncio.Lock)
 
+    @property
+    def post_timeout(self) -> int:
+        if isinstance(self.provider, PersonalProvider):
+            return PERSONAL_POST_SECONDS
+        if self.installation:
+            return 15
+        return 12 if self.benchmark_provider else 5
+
     def register(self, app: FastAPI) -> None:
         for method, model, operation in (
             ("GET", RunReview, "get_run_review"),
@@ -1077,17 +1099,13 @@ class ReviewRoutes:
         ):
             return refusal(Code.VALIDATION)
         data = bytearray()
+        timer = asyncio.timeout(None)
         return await bounded_run_read(
             request,
             FINISHED,
-            partial(self.handle, ns, run, request, data),
-            timeout_seconds=max(
-                judge_timeout(self.provider) + 2,
-                15 if self.installation else 5,
-                12 if self.benchmark_provider else 5,
-            )
-            if request.method == "POST"
-            else 5,
+            partial(self.handle, ns, run, request, data, timer),
+            timer=timer,
+            timeout_seconds=self.post_timeout if request.method == "POST" else 5,
             max_body=REVIEW_BYTES if request.method == "POST" else 0,
             capture=data,
             oversized=(lambda: _invalid_review(review_size_error()))
@@ -1101,6 +1119,7 @@ class ReviewRoutes:
         run: str,
         request: Request,
         data: bytearray,
+        timer: asyncio.Timeout,
         deadline: float,
         scoped: asyncio.Event,
         body: asyncio.Future[bool],
@@ -1108,7 +1127,8 @@ class ReviewRoutes:
         scoped.set()
         unavailable: Response | None = None
         try:
-            async with asyncio.timeout_at(deadline):
+            async with timer:
+                timer.reschedule(deadline)
                 if not await body:
                     if request.method == "POST":
                         return _invalid_review(review_size_error()), 0
@@ -1144,7 +1164,7 @@ class ReviewRoutes:
                         return unavailable or target, 0
                     selected = await review_source(reader, *target)
                     access = Access(
-                        self, request, principal, target[0], selected, deadline
+                        self, request, principal, target[0], selected, timer
                     )
                     if request.method == "GET":
                         view, _ = await history(

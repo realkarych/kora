@@ -72,7 +72,9 @@ class PersonalReply(JudgeReply):
     profile: JudgeProfile
 
 
-PERSONAL_TIMEOUT = 10
+PERSONAL_TIMEOUT = 30
+PERSONAL_POST_SECONDS = 12
+PERSONAL_REVIEW_SECONDS = 35
 
 
 class Provider(Protocol):
@@ -315,6 +317,7 @@ async def judge(
     event_id: str | None,
     checked: Checked,
     assessment: Assessment,
+    route_timer: asyncio.Timeout,
 ) -> Assessment:
     if provider is None or not sample.ci:
         return Assessment.model_validate(
@@ -370,11 +373,14 @@ async def judge(
         return Assessment.model_validate(
             {**assessment.model_dump(), "judge": request, "needs_human_review": True}
         )
-    return await evaluate_request(provider, request, assessment)
+    return await evaluate_request(provider, request, assessment, route_timer)
 
 
 async def evaluate_request(
-    provider: Provider, request: JudgeRequest, assessment: Assessment
+    provider: Provider,
+    request: JudgeRequest,
+    assessment: Assessment,
+    route_timer: asyncio.Timeout,
 ) -> Assessment:
     base = Assessment.model_validate(
         {
@@ -387,6 +393,13 @@ async def evaluate_request(
         }
     )
     try:
+        if isinstance(provider, PersonalProvider):
+            deadline = route_timer.when()
+            if deadline is None or asyncio.get_running_loop().time() >= deadline:
+                raise TimeoutError
+            route_timer.reschedule(
+                deadline - PERSONAL_POST_SECONDS + PERSONAL_REVIEW_SECONDS
+            )
         async with asyncio.timeout(judge_timeout(provider)):
             reply = await provider.evaluate(request)
         profile = (
@@ -396,7 +409,7 @@ async def evaluate_request(
             adapter=profile.harness,
             input_tokens=reply.input_tokens,
             output_tokens=reply.output_tokens,
-            token_limit=4096,
+            token_limit=32768 if isinstance(provider, PersonalProvider) else 4096,
             cost_microusd=reply.cost_microusd,
             budget_microusd=2**63 - 1,
         )

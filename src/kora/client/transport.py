@@ -20,7 +20,7 @@ import httpcore
 import httpx
 from anyio import CancelScope
 from anyio.lowlevel import checkpoint_if_cancelled
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import MISSING, BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from pydantic_core import PydanticCustomError
 
 from kora.client.asgi import (
@@ -178,6 +178,7 @@ from kora.models.run_patches import (
 from kora.models.run_result import RESULT_BYTES, RunResult
 from kora.models.run_review import (
     HISTORY_BYTES,
+    Assess,
     ReviewCommand,
     ReviewReceipt,
     RunReview,
@@ -879,7 +880,10 @@ class KoraClient:
     roots. Leave `proxy` unset. For an in-process `asgi_app`, use exactly
     `http://127.0.0.1` and omit `ca_bundle`.
 
-    `request_timeout` is the positive finite deadline in seconds per request.
+    `request_timeout` is a positive finite deadline in seconds per request.
+    Requests default to 15 seconds. Assessments that allow judging on
+    127.0.0.1 (HTTP or HTTPS) default to 40 seconds. An explicit timeout
+    overrides the default for every request.
     `max_connections` caps concurrent connections and must be positive. Pass
     `diagnostics` to record request outcomes.
 
@@ -893,7 +897,7 @@ class KoraClient:
         origin: str,
         token: str,
         *,
-        request_timeout: float = 15.0,
+        request_timeout: float | MISSING = MISSING,
         max_connections: int = 10,
         ca_bundle: Path | None = None,
         proxy: str | None = None,
@@ -908,12 +912,17 @@ class KoraClient:
         self._http_console_origin = origin if is_loopback_http_origin(origin) else None
         if not TOKEN.fullmatch(token):
             raise ValueError("A valid bearer token is required.")
-        if not math.isfinite(request_timeout) or request_timeout <= 0:
+        if request_timeout is not MISSING and (
+            not math.isfinite(request_timeout) or request_timeout <= 0
+        ):
             raise ValueError("The request timeout must be positive and finite.")
         if type(max_connections) is not int or max_connections <= 0:
             raise ValueError("The connection limit must be a positive integer.")
         self._token = token
-        self._timeout = request_timeout
+        self._timeout = 15.0 if request_timeout is MISSING else request_timeout
+        self._assessment_timeout = (
+            40.0 if request_timeout is MISSING else request_timeout
+        )
         self._logger = (
             diagnostics.logger(COMPONENT) if diagnostics is not None else None
         )
@@ -2314,6 +2323,11 @@ class KoraClient:
                 and command.operation.mode == "recorded",
             ),
             response_limit=HISTORY_BYTES,
+            timeout=self._assessment_timeout
+            if self._origin.host == "127.0.0.1"
+            and isinstance(command.operation, Assess)
+            and command.operation.judge is not False
+            else self._timeout,
         )
 
     async def compare_evals(
@@ -2856,6 +2870,7 @@ class KoraClient:
         history: bool = False,
         claim: tuple[str, WorkerClaimRequest | RequestUploadRequest] | None = None,
         deadline: float | None = None,
+        timeout: float | None = None,
     ) -> T:
         self._require_available()
         if (
@@ -2866,7 +2881,7 @@ class KoraClient:
             raise ClientError(Failure.DESTINATION_POLICY, Outcome.NOT_SENT)
         exchange = Exchange(tls=self._origin.scheme == "https")
         loop = asyncio.get_running_loop()
-        limit = loop.time() + self._timeout
+        limit = loop.time() + (self._timeout if timeout is None else timeout)
         deadline = limit if deadline is None else min(limit, deadline)
         embedded = self._embedded
         call = None

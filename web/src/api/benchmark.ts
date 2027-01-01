@@ -121,8 +121,13 @@ function score(value: unknown) {
   }
 }
 
-export function matrix(value: unknown, key: unknown) {
+const matrixStates = ['running', 'finished', 'cancelled', 'failed', 'timeout'] as const
+export type MatrixState = typeof matrixStates[number]
+
+export function matrix(value: unknown, key: unknown, at?: string) {
   if (!isRecord(value) || (value.mode !== 'recorded' && value.mode !== 'live')) throw new Error()
+  const state = matrixStates.find(item => value.state === item)
+  if (!state) throw new Error()
   const scores = list(value.scores).map(score)
   const baseline = text(value.baseline)
   if (scores.length < 2 || new Set(scores.map(item => item.id)).size !== scores.length
@@ -136,8 +141,8 @@ export function matrix(value: unknown, key: unknown) {
     return { id: text(row.variant_id), name: text(row.case_id), repeat: number(row.repeat),
       outcome: text(row.outcome), change: text(row.change), masked: flag(row.defect_masked) }
   })
-  return { key: text(key), checker: text(value.checker), baseline, scores, rows, state: text(value.state), mode: value.mode,
-    completed: number(value.completed), trials: number(value.trials) }
+  return { key: text(key), ...(typeof at === 'string' ? { at } : {}), checker: text(value.checker), baseline, scores, rows,
+    state, mode: value.mode, completed: number(value.completed), trials: number(value.trials) }
 }
 
 export type Matrix = ReturnType<typeof matrix>

@@ -24,6 +24,7 @@ export function ProcessTiming(view: ProcessTimingView) {
       <strong>Elapsed time · {minutes(elapsedMinutes)}</strong>
     </div>
     <Scope {...view} />
+    {view.period === 'Incomplete timing data' && <p className="workflow-context">Some wait or step intervals could not be confirmed. Open Events to inspect recorded updates.</p>}
     {intervals.length === 0 ? <p>No timing observations available.</p> :
       <ol className="workflow-intervals" role="list">
         {intervals.map(({ path, kind, activity, startMinute, minutes: duration }, index) => {
@@ -87,6 +88,10 @@ export function DualAssessment(view: AssessmentView & { task?: string; step?: st
       {showJudge && <div>
         <h3>LLM judge · {view.required ? 'Required' : 'Advisory'}</h3>
         <strong>{judgments[judgment]}</strong>
+        {judgment === 'unavailable' && <p>No judge verdict was completed for this assessment. Check that the judge is enabled and reachable before submitting a new assessment.</p>}
+        {judgment === 'insufficient_evidence' && <p>{view.rubric === 'step_review.v1' && view.model === null
+          ? 'No judge call was sent. Each selected step source must be present and fit within 2,048 UTF-8 bytes.'
+          : 'Available evidence did not establish a verdict. Inspect the saved run evidence.'}</p>}
         {view.question && <p><bdi>{view.question}</bdi></p>}
         {view.explanation && <p className="workflow-prose"><bdi>{visible(view.explanation)}</bdi></p>}
         {view.source && <p>Source <code><bdi>{visible(view.source)}</bdi></code></p>}

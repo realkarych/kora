@@ -1,9 +1,10 @@
 import { matrix, plainLabel, profile, type Matrix, type Profile } from './benchmark'
 import { validOutcomes } from './reviewOutcomes'
 import { judgeSettings, type JudgeSettings } from './judgeSettings'
-import { csrfToken, sessionRequest } from './currentSession'
+import { csrfToken, readAuthMode, sessionRequest } from './currentSession'
 import { allowedBrowserOrigin, instant, isRecord, prefixedId, readResponse, runBudget, validJsonUnicode,
-  validRunEventsScope } from './runEvents'
+  validRunEventsScope, type Exchange } from './runEvents'
+import { RunEventsFailure } from './runEventsBody'
 import type { AssessmentView, ComparisonView, Price, ProcessTimingView, RecurringCauseView, TaskWaitView } from '../workflowViews'
 
 export type ReviewScope = {
@@ -16,7 +17,10 @@ export type Review = {
   sample: string[]
   steps: string[]
   assessments: (AssessmentView & { task: string; step: string })[]
-  comparisons: (ComparisonView & { plain: string; effort: Record<'code' | 'graph' | 'candidate', string | null> })[]
+  recordedTask: string | null
+  entryKeys: string[]
+  causeDecisionAt: Record<string, { at: string; reject: boolean }>
+  comparisons: (ComparisonView & { key: string; plain: string; effort: Record<'code' | 'graph' | 'candidate', string | null> })[]
   unscored: { key: string; checker: string; trials: number; state: 'running' | 'cancelled'; reason: 'result_unavailable' | 'stopped' | null }[]
   matrices: Matrix[]
   profiles: Profile[]
@@ -80,7 +84,7 @@ function assessment(run: string, value: unknown): Review['assessments'][number] 
   const rubric = text(value.rubric)
   const quote = checker === 'ci_decision.v1' && rubric === 'ci_quote.v1'
   const selected = Number(judgment !== 'not_selected')
-  const scored = Number(['supports', 'does_not_support', 'insufficient_evidence'].includes(judgment))
+  const scored = Number(judgment === 'supports' || judgment === 'does_not_support')
   const price: Price = value.judge_microusd === null ? { totalUsd: null, knownUsd: null }
     : { totalUsd: String(count(value.judge_microusd) / 1_000_000) }
   const common = { run, task: text(value.task_id), step: text(value.step), question: quote ? 'Does the quote explain the cause or only a consequence?' : '', checker,
@@ -92,7 +96,14 @@ function assessment(run: string, value: unknown): Review['assessments'][number] 
   }
   return { ...common, judgment, explanation: null, source: null }
 }
+export type BenchmarkKind = 'matrix' | 'comparison'
+
+type ParsedComparison =
+  | { kind: 'unscored'; state: 'running' | 'cancelled'; unscored: Review['unscored'][number] }
+  | { kind: 'scored'; state: 'running' | 'finished' | 'cancelled'; comparison: Review['comparisons'][number]; finished: Review['finished'][number] | null }
+
 function comparison(value: Record<string, unknown>, key: string): Review['comparisons'][number] {
+  const state = member(value.state, ['running', 'finished', 'cancelled'] as const)
   const score = (arm: string) => {
     const row = rows(value.scores).find(item => isRecord(item) && item.variant === arm)
     if (!isRecord(row)) throw new Error()
@@ -101,8 +112,8 @@ function comparison(value: Record<string, unknown>, key: string): Review['compar
   }
   const outcome = (item: unknown) => member(item, ['pass', 'fail', 'incomplete'])
   const variants = { code: score('code'), graph: score('graph'), candidate: score('candidate') }
-  return { suite: 'Recorded outputs · Model unverified · ' + key, criterion: text(value.checker), total: rows(value.cases).length,
-    decision: 'Manual release · ' + text(value.state) + ' · ' + text(value.reason).replaceAll('_', ' ')
+  return { key, suite: 'Recorded outputs · Model unverified · ' + key, criterion: text(value.checker), total: rows(value.cases).length,
+    decision: 'Manual release · ' + state + ' · ' + text(value.reason).replaceAll('_', ' ')
       + (value.recommendation ? ' · Review ' + text(value.recommendation) : ''),
     variants, plain: plainLabel(text(value.checker)), effort: { code: variants.code.minutes, graph: variants.graph.minutes, candidate: variants.candidate.minutes },
     cases: rows(value.cases).map(item => {
@@ -110,6 +121,70 @@ function comparison(value: Record<string, unknown>, key: string): Review['compar
       return { id: text(item.case_id) + ' · ' + String(count(item.repeat)), evidence: 'Recording ' + String(count(item.repeat)), code: outcome(item.code), graph: outcome(item.graph),
         candidate: outcome(item.candidate), change: member(item.change, ['fixed', 'regressed', 'still_passing', 'still_failing', 'unpaired']) }
     }) }
+}
+
+function parseComparison(value: unknown, key: string): ParsedComparison | null {
+  if (!isRecord(value)) throw new Error()
+  const state = member(value.state, ['running', 'finished', 'cancelled'] as const)
+  if (!rows(value.scores).length) {
+    if (state !== 'running' && state !== 'cancelled') return null
+    return {
+      kind: 'unscored',
+      state,
+      unscored: {
+        key,
+        checker: text(value.checker),
+        trials: count(value.trials),
+        state,
+        reason: state === 'running' ? null : member(value.reason, ['result_unavailable', 'stopped'] as const),
+      },
+    }
+  }
+  const result = comparison(value, key)
+  const finished = state === 'finished' ? {
+    key,
+    digest: text(value.plan_digest),
+    gap: Object.values(result.effort).includes(null) ? 'Graph review needs human minutes for every recording and plain check.'
+      : Object.values(result.variants).some(arm => arm.price.totalUsd === null) ? 'Graph review needs complete prices.'
+      : result.cases.some(row => row.change === 'unpaired' || row.code === 'incomplete') ? 'Graph review needs complete case results.'
+      : null,
+  } : null
+  return { kind: 'scored', state, comparison: result, finished }
+}
+
+function parseStop(entry: Record<string, unknown>, expectedBenchmarkKey?: string, expectedKey?: string) {
+  if (!isRecord(entry) || entry.action !== 'stop'
+    || typeof entry.benchmark_key !== 'string' || !text(entry.benchmark_key)
+    || (expectedBenchmarkKey !== undefined && entry.benchmark_key !== expectedBenchmarkKey)
+    || typeof entry.key !== 'string' || !text(entry.key) || !instant(entry.at)
+    || (expectedKey !== undefined && entry.key !== expectedKey)) {
+    throw new Error()
+  }
+  const hasMatrix = entry.matrix != null
+  const hasComparison = entry.comparison != null
+  if (hasMatrix === hasComparison) throw new Error()
+  if (hasMatrix) {
+    if (!isRecord(entry.matrix) || entry.matrix.state !== 'cancelled') throw new Error()
+    return { kind: 'matrix' as const, benchmarkKey: entry.benchmark_key, matrix: matrix(entry.matrix, entry.benchmark_key, entry.at) }
+  }
+  if (!isRecord(entry.comparison) || entry.comparison.state !== 'cancelled') throw new Error()
+  const parsed = parseComparison(entry.comparison, entry.benchmark_key)
+  if (!parsed) throw new Error()
+  return { kind: 'comparison' as const, benchmarkKey: entry.benchmark_key, comparison: parsed }
+}
+
+export function benchmarkKind(view: Review, benchmarkKey: string): BenchmarkKind | null {
+  if (view.matrices.some(item => item.key === benchmarkKey)) return 'matrix'
+  if (view.comparisons.some(item => item.key === benchmarkKey) || view.unscored.some(item => item.key === benchmarkKey)) {
+    return 'comparison'
+  }
+  return null
+}
+
+function isBenchmarkTerminal(view: Review, benchmarkKey: string) {
+  return view.matrices.some(item => item.key === benchmarkKey && item.state !== 'running')
+    || view.unscored.some(item => item.key === benchmarkKey && item.state !== 'running')
+    || view.comparisons.some(item => item.key === benchmarkKey && !/^Manual release · running · /u.test(item.decision))
 }
 
 function reviewAccess(value: Record<string, unknown>) {
@@ -161,20 +236,31 @@ function changeAdvice(row: Record<string, unknown>) {
 export function parseReview(scope: ReviewScope, value: unknown): Review {
   if (!isRecord(value) || value.run_id !== scope.run || value.version_id !== scope.version || !validJsonUnicode(value)) throw new Error()
   if (value.evidence_expires_at !== null && !instant(value.evidence_expires_at)) throw new Error()
-  const expires = value.evidence_expires_at === null ? null : Date.parse(value.evidence_expires_at)
-  if (expires !== null && expires <= Date.now()) throw new Error()
+  let expires = value.evidence_expires_at === null ? null : Date.parse(value.evidence_expires_at)
   const sample = runs(value.sample)
   if (!sample.includes(scope.run)) throw new Error()
   const assessments: Review['assessments'] = []
+  const tasks = new Set<string>()
+  const entryKeys: string[] = []
+  const causeDecisionAt: Review['causeDecisionAt'] = {}
   const comparisons: Review['comparisons'] = []
   const unscored: Review['unscored'] = []
   const changes: string[] = []
   const matrices: Matrix[] = []
+  const matrixByKey = new Map<string, { report: Matrix; fromStop: boolean }>()
+  const comparisonByKey = new Map<string, { parsed: ParsedComparison; fromStop: boolean }>()
   const running: string[] = []
   const finished: Review['finished'] = []
   const handoffs: string[] = []
   for (const entry of rows(value.entries)) {
     if (!isRecord(entry) || entry.run_id !== scope.run || entry.version_id !== scope.version || !instant(entry.at)) throw new Error()
+    expires = earliestExpiry(expires, entry)
+    if (typeof entry.key === 'string') entryKeys.push(text(entry.key))
+    if ((entry.action === 'confirm' || entry.action === 'reject') && typeof entry.cause_id === 'string') {
+      const candidate = { at: entry.at, reject: entry.action === 'reject' }
+      const previous = causeDecisionAt[entry.cause_id]
+      if (!previous || isDecisionOlder(previous, candidate)) causeDecisionAt[entry.cause_id] = candidate
+    }
     if (entry.action === 'propose' || entry.action === 'graph_draft') {
       const proposal = isRecord(entry.graph_draft) ? entry.graph_draft.proposal : entry.proposal
       if (!isRecord(proposal) || !isRecord(proposal.edit) || proposal.baseline !== scope.version
@@ -185,34 +271,81 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
     }
     if (entry.action === 'handoff') handoffs.push(text(entry.benchmark_key) + ' · ' + text(entry.reason).replaceAll('_', ' '))
     if (entry.action === 'matrix_run') {
-      const report = matrix(entry.matrix, entry.key)
-      matrices.push(report)
-      if (report.state === 'running') running.push(report.key)
-    }
-    if (entry.assessment) assessments.push(assessment(scope.run, entry.assessment))
-    if (isRecord(entry.comparison) && entry.action === 'benchmark') {
-      const state = entry.comparison.state
-      if (state === 'running') running.push(text(entry.key))
-      if (!rows(entry.comparison.scores).length) {
-        if (state === 'running' || state === 'cancelled') unscored.push({
-          key: text(entry.key), checker: text(entry.comparison.checker), trials: count(entry.comparison.trials), state,
-          reason: state === 'running' ? null : member(entry.comparison.reason, ['result_unavailable', 'stopped'] as const),
+      const report = matrix(entry.matrix, entry.key, entry.at)
+      if (comparisonByKey.has(report.key)) throw new Error()
+      const previous = matrixByKey.get(report.key)
+      if (!previous) {
+        matrixByKey.set(report.key, { report, fromStop: false })
+      } else if (previous.fromStop) {
+        matrixByKey.set(report.key, {
+          report: report.state === 'running' ? { ...previous.report, at: report.at } : report,
+          fromStop: false,
         })
-        continue
+      } else if (previous.report.state === 'running' && report.state !== 'running') {
+        matrixByKey.set(report.key, { report, fromStop: false })
       }
-      const result = comparison(entry.comparison, text(entry.key))
-      comparisons.push(result)
-      if (state === 'finished') {
-        const gap = Object.values(result.effort).includes(null) ? 'Graph review needs human minutes for every recording and plain check.'
-          : Object.values(result.variants).some(arm => arm.price.totalUsd === null) ? 'Graph review needs complete prices.'
-          : result.cases.some(row => row.change === 'unpaired' || row.code === 'incomplete') ? 'Graph review needs complete case results.'
-          : null
-        finished.push({ key: text(entry.key), digest: text(entry.comparison.plan_digest), gap })
+    }
+    if (entry.assessment) {
+      const parsed = assessment(scope.run, entry.assessment)
+      assessments.push(parsed)
+      tasks.add(parsed.task)
+    }
+    if (isRecord(entry.remark)) tasks.add(text(entry.remark.task_id))
+    if (isRecord(entry.comparison) && entry.action === 'benchmark') {
+      const key = text(entry.key)
+      if (matrixByKey.has(key)) throw new Error()
+      const parsed = parseComparison(entry.comparison, key)
+      if (!parsed) continue
+      const previous = comparisonByKey.get(key)
+      if (!previous) {
+        comparisonByKey.set(key, { parsed, fromStop: false })
+      } else if (previous.fromStop) {
+        if (parsed.state !== 'running') comparisonByKey.set(key, { parsed, fromStop: false })
+      } else if (previous.parsed.state === 'running' && parsed.state !== 'running') {
+        comparisonByKey.set(key, { parsed, fromStop: false })
+      }
+    }
+    if (entry.action === 'stop') {
+      const stopped = parseStop(entry)
+      if (stopped.kind === 'matrix') {
+        if (comparisonByKey.has(stopped.benchmarkKey)) throw new Error()
+        const previous = matrixByKey.get(stopped.benchmarkKey)
+        if (!previous) {
+          matrixByKey.set(stopped.benchmarkKey, { report: stopped.matrix, fromStop: true })
+        } else if (previous.report.state === 'running') {
+          matrixByKey.set(stopped.benchmarkKey, {
+            report: { ...stopped.matrix, at: previous.report.at },
+            fromStop: false,
+          })
+        }
+      } else {
+        if (matrixByKey.has(stopped.benchmarkKey)) throw new Error()
+        const previous = comparisonByKey.get(stopped.benchmarkKey)
+        if (!previous) {
+          comparisonByKey.set(stopped.benchmarkKey, { parsed: stopped.comparison, fromStop: true })
+        } else if (previous.parsed.state === 'running') {
+          comparisonByKey.set(stopped.benchmarkKey, { parsed: stopped.comparison, fromStop: false })
+        }
       }
     }
   }
+  for (const { report } of matrixByKey.values()) {
+    matrices.push(report)
+    if (report.state === 'running') running.push(report.key)
+  }
+  for (const { parsed } of comparisonByKey.values()) {
+    if (parsed.kind === 'unscored') {
+      unscored.push(parsed.unscored)
+      if (parsed.state === 'running') running.push(parsed.unscored.key)
+    } else {
+      comparisons.push(parsed.comparison)
+      if (parsed.state === 'running') running.push(parsed.comparison.key)
+      if (parsed.finished) finished.push(parsed.finished)
+    }
+  }
+  if (expires !== null && expires <= Date.now()) throw new Error()
   return {
-    ...reviewAccess(value), changes, unscored,
+    ...reviewAccess(value), changes, unscored, recordedTask: tasks.size === 1 ? ([...tasks][0] ?? null) : null, entryKeys, causeDecisionAt,
     profiles: rows(value.matrix_profiles ?? []).map(profile), matrices, assessments, comparisons, running, finished, handoffs, sample, expires,
     spend: value.usd_estimate === null ? 'Total unknown · Known USD ' + (nullable(value.known_usd) ?? 'unknown')
       : 'Estimated USD ' + text(value.usd_estimate),
@@ -227,7 +360,7 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
         evidence: [{ source: 'Run events', observation: 'Pending · ' + text(wait.kind).replaceAll('_', ' ') }],
         limitation: 'The current wait is still open.' }
     }),
-    timing: { version: scope.version, period: value.partial ? 'Partial run history' : 'Selected run', runs: 1, tasks: null,
+    timing: { version: scope.version, period: value.partial ? 'Incomplete timing data' : 'Selected run', runs: 1, tasks: null,
       elapsedMinutes: minutes(value.elapsed_seconds), parallelMinutes: minutes(value.active_seconds),
       branchWorkMinutes: minutes(value.work_seconds), humanMinutes: value.human_minutes === null ? null : count(value.human_minutes),
       intervals: rows(value.intervals).map(row => {
@@ -255,38 +388,289 @@ export function parseReview(scope: ReviewScope, value: unknown): Review {
   }
 }
 
+const unsavedActions = new Set(['preview', 'draft', 'matrix_preview'])
+const personalJudgeDestinations = new Set(['personal_codex_v1', 'personal_claude_v1', 'personal_pi_v1'])
+
+export function earliestExpiry(current: number | null, entry?: Record<string, unknown> | null): number | null {
+  if (!isRecord(entry) || entry.expires_at === undefined || entry.expires_at === null) return current
+  if (!instant(entry.expires_at)) throw new Error()
+  const next = Date.parse(entry.expires_at)
+  return current === null ? next : Math.min(current, next)
+}
+
+export function isExpired(expires: number | null | undefined) {
+  return expires != null && expires <= Date.now()
+}
+
+function isDecisionOlder(
+  candidate: { at: string; reject: boolean },
+  current: { at: string; reject: boolean },
+) {
+  const delta = Date.parse(candidate.at) - Date.parse(current.at)
+  if (delta !== 0) return delta < 0
+  if (candidate.at !== current.at) return candidate.at < current.at
+  return !candidate.reject && current.reject
+}
+
+export function reconcileStop(
+  view: Review,
+  benchmarkKey: string,
+  entry: Record<string, unknown>,
+  expectedKey?: string,
+  expectedKind?: BenchmarkKind,
+): Review {
+  const stopped = parseStop(entry, benchmarkKey, expectedKey)
+  const knownKind = benchmarkKind(view, benchmarkKey)
+  if ((expectedKind !== undefined && stopped.kind !== expectedKind)
+    || (knownKind !== null && stopped.kind !== knownKind)) {
+    throw new Error()
+  }
+  const expires = earliestExpiry(view.expires, entry)
+  const running = view.running.filter(id => id !== benchmarkKey)
+  if (stopped.kind === 'matrix') {
+    const existing = view.matrices.find(report => report.key === benchmarkKey)
+    const nextReport = existing?.at ? { ...stopped.matrix, at: existing.at } : stopped.matrix
+    const matrices = existing
+      ? view.matrices.map(report => report.key === benchmarkKey ? nextReport : report)
+      : [nextReport, ...view.matrices]
+    return { ...view, running, matrices, expires }
+  }
+  if (stopped.comparison.kind === 'unscored') {
+    const nextUnscored = stopped.comparison.unscored
+    const had = view.unscored.some(item => item.key === benchmarkKey)
+    const unscored = had
+      ? view.unscored.map(item => item.key === benchmarkKey ? nextUnscored : item)
+      : [nextUnscored, ...view.unscored]
+    const comparisons = view.comparisons.filter(item => item.key !== benchmarkKey)
+    return { ...view, running, unscored, comparisons, expires }
+  }
+  const nextScored = stopped.comparison.comparison
+  const had = view.comparisons.some(item => item.key === benchmarkKey)
+  const comparisons = had
+    ? view.comparisons.map(item => item.key === benchmarkKey ? nextScored : item)
+    : [nextScored, ...view.comparisons]
+  const unscored = view.unscored.filter(item => item.key !== benchmarkKey)
+  return { ...view, running, unscored, comparisons, expires }
+}
+
+export function reconcileMatrixRun(
+  view: Review,
+  benchmarkKey: string,
+  entry: Record<string, unknown>,
+  expectedKey?: string,
+  settled = false,
+): Review {
+  if (!isRecord(entry) || entry.action !== 'matrix_run' || entry.key !== benchmarkKey
+    || !instant(entry.at) || !isRecord(entry.matrix)
+    || (expectedKey !== undefined && entry.key !== expectedKey)) {
+    throw new Error()
+  }
+  const expires = earliestExpiry(view.expires, entry)
+  const completed = matrix(entry.matrix, benchmarkKey, entry.at)
+  const existing = view.matrices.find(report => report.key === benchmarkKey)
+  const entryKeys = view.entryKeys.includes(benchmarkKey) ? view.entryKeys : [benchmarkKey, ...view.entryKeys]
+  if (settled || (existing !== undefined && existing.state !== 'running')) {
+    const running = view.running.filter(id => id !== benchmarkKey)
+    return { ...view, entryKeys, expires, running }
+  }
+  const running = completed.state === 'running'
+    ? (view.running.includes(benchmarkKey) ? view.running : [benchmarkKey, ...view.running])
+    : view.running.filter(id => id !== benchmarkKey)
+  const matrices = existing
+    ? view.matrices.map(report => report.key === benchmarkKey ? completed : report)
+    : [completed, ...view.matrices]
+  return { ...view, entryKeys, expires, running, matrices }
+}
+
+export function reconcileReviewReceipt(
+  scope: ReviewScope,
+  view: Review | null,
+  action: string,
+  operation: object,
+  response: Record<string, unknown>,
+): Review | null {
+  if (!view) return null
+  if (action === 'judge_settings') {
+    return { ...view, settings: judgeSettings(response.judge_settings), judge: false }
+  }
+  if (!isRecord(response.entry)) return view
+  const expires = earliestExpiry(view.expires, response.entry)
+  const expectedKey = typeof response.key === 'string' ? text(response.key) : undefined
+  const key = typeof response.entry.key === 'string' ? text(response.entry.key) : null
+  if (expectedKey !== undefined && key !== expectedKey) throw new Error()
+  const entryAt = typeof response.entry.at === 'string' && instant(response.entry.at) ? response.entry.at : null
+  const alreadyKnown = key !== null && view.entryKeys.includes(key)
+  const entryKeys = key && !alreadyKnown ? [key, ...view.entryKeys] : view.entryKeys
+  if (action === 'stop') {
+    if (!isRecord(operation) || typeof operation.benchmark_key !== 'string') throw new Error()
+    return { ...reconcileStop(view, operation.benchmark_key, response.entry, expectedKey), entryKeys }
+  }
+  if (action === 'matrix_run') {
+    if (!key) throw new Error()
+    return reconcileMatrixRun(view, key, response.entry, expectedKey)
+  }
+  if (action === 'assess' && response.entry.assessment) {
+    const saved = assessment(scope.run, response.entry.assessment)
+    const sameTask = view.recordedTask === null && view.assessments.every(row => row.task === saved.task)
+    const assessments = alreadyKnown ? view.assessments : [saved, ...view.assessments]
+    return { ...view, entryKeys, expires, assessments, recordedTask: sameTask ? saved.task : view.recordedTask }
+  }
+  if ((action === 'confirm' || action === 'reject') && isRecord(operation) && typeof operation.cause_id === 'string') {
+    const candidate = entryAt ? { at: entryAt, reject: action === 'reject' } : null
+    const previous = view.causeDecisionAt[operation.cause_id]
+    const superseded = alreadyKnown || (candidate !== null && previous !== undefined && isDecisionOlder(candidate, previous))
+    if (superseded) return { ...view, entryKeys, expires }
+    const status: 'confirmed' | 'rejected' = action === 'confirm' ? 'confirmed' : 'rejected'
+    const causes = view.causes.map(row => row.id === operation.cause_id ? { ...row, status } : row)
+    const causeDecisionAt = candidate
+      ? { ...view.causeDecisionAt, [operation.cause_id]: candidate }
+      : view.causeDecisionAt
+    return { ...view, entryKeys, expires, causes, causeDecisionAt }
+  }
+  if (action === 'benchmark' && key && isRecord(response.entry.comparison) && response.entry.comparison.state === 'running') {
+    const running = isBenchmarkTerminal(view, key) || view.running.includes(key) ? view.running : [key, ...view.running]
+    return { ...view, entryKeys, expires, running }
+  }
+  return { ...view, entryKeys, expires }
+}
+
 export class ReviewRefusal extends Error {
-  constructor(status: number, method: 'GET' | 'POST') {
+  readonly status: number
+  readonly reason: string | null
+  constructor(status: number, method: 'GET' | 'POST', reason: string | null = null, action?: string) {
+    const unsaved = method === 'GET' || (action !== undefined && unsavedActions.has(action))
     super(status === 422 && method === 'GET' ? 'Review timing unavailable. Ask an operator to check the saved event order for this version.'
       : status === 422 ? 'Invalid review request. Check the case pins, rule, inputs and limits.'
+      : status === 409 && reason === 'read_budget_exceeded' && unsaved
+        ? 'Review timed out or exceeded the response limit. Retry in a moment.'
+      : status === 409 && reason === 'read_budget_exceeded' && action === 'stop'
+        ? 'Stop timed out or exceeded the response limit. Refresh review to check whether the benchmark stopped before retrying.'
+      : status === 409 && reason === 'read_budget_exceeded' && action === 'judge_settings'
+        ? 'AI judge settings timed out or exceeded the response limit. Refresh review to check the current settings before retrying with the same request key.'
+      : status === 409 && reason === 'read_budget_exceeded'
+        ? 'Review timed out or exceeded the response limit. Refresh review to check for a saved entry before retrying with the same request key.'
       : status === 409 ? 'Review conflict. Refresh to check for changes before retrying.'
       : status === 404 ? 'Evidence unavailable. Check the selected runs and retention.'
       : status === 403 ? 'Check Operator and transcript access.'
       : 'Service unavailable. Refresh review and retry.')
+    this.status = status
+    this.reason = reason
   }
 }
 
-export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, command?: { key: string; operation: object }) {
+export type ReviewFailureKind = 'expired' | 'denied' | 'missing' | 'definitive' | 'transient' | 'invalid'
+
+export function classifyReviewFailure(error: unknown, marker: string, method: 'GET' | 'POST'): ReviewFailureKind {
+  if (marker !== csrfToken()) return 'expired'
+  if (error instanceof ReviewRefusal) {
+    if (error.status === 401) return 'expired'
+    if (error.status === 403) return 'denied'
+    if (error.status === 404) return 'missing'
+    if (method === 'GET' && (error.status === 422 || error.status < 400)) return 'invalid'
+    if (error.status === 408 || error.status === 429 || (error.status >= 500 && error.status <= 599)
+      || (error.status === 409 && error.reason === 'read_budget_exceeded')
+      || (method === 'POST' && (error.status < 400 || error.status >= 500))) return 'transient'
+    return 'definitive'
+  }
+  if (error instanceof RunEventsFailure) {
+    if (error.reason === 'destination_policy') return 'invalid'
+    if (method === 'POST') return 'transient'
+    return error.reason === 'connection' || error.reason === 'deadline' || error.reason === 'stream'
+      ? 'transient' : 'invalid'
+  }
+  return method === 'POST' ? 'transient' : 'invalid'
+}
+
+function refusalReason(status: number, errorText: string | null): string | null {
+  if (status !== 409 || errorText === null) return null
+  const body: unknown = JSON.parse(errorText)
+  return isRecord(body) && isRecord(body.error) && body.error.code === 'API002'
+    && isRecord(body.error.details) && body.error.details.reason === 'read_budget_exceeded'
+    ? 'read_budget_exceeded' : null
+}
+
+export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, command?: { key: string; operation: object },
+  settings?: JudgeSettings | null) {
   const { namespace, run, marker, expire } = scope
   if (!allowedBrowserOrigin(window.location.origin) || !validRunEventsScope(namespace, run)) throw new Error()
   if (marker !== csrfToken()) { expire(); throw new Error() }
-  const budget = runBudget(signal, command ? 17000 : 6500)
+  const operation = command?.operation
+  const action = isRecord(operation) && typeof operation.action === 'string' ? operation.action : undefined
+  const mayJudge = isRecord(operation) && operation.action === 'assess' && readAuthMode() === 'local'
+    && (operation.judge === true || (operation.judge !== false && settings?.enabled && operation.judge_revision === settings.revision
+      && settings.destination !== null && personalJudgeDestinations.has(settings.destination)))
+  const budget = runBudget(signal, mayJudge ? 40000 : command ? 17000 : 6500)
   const method = command ? 'POST' : 'GET'
+  const state = { denied: false, expired: false }
+  const expireOnce = () => {
+    if (!state.expired && !signal.aborted) {
+      state.expired = true
+      expire()
+    }
+  }
+  const exchange: Exchange = { requestId: null, errorText: null, session: { marker, expire: expireOnce, signal } }
   try {
-    const response = await readResponse(() => window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
-      ...sessionRequest(method),
-      ...(command ? { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
-      signal: budget.signal,
-    }), budget.check, { requestId: null, errorText: null, session: { marker, expire, signal } }, marker, false, 524288)
+    const response = await readResponse(async () => {
+      const received = await window.fetch(`/console/api/v1/namespaces/${namespace}/runs/${run}/review`, {
+        ...sessionRequest(method),
+        ...(command ? { headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': marker }, body: JSON.stringify(command) } : {}),
+        signal: budget.signal,
+      })
+      if (!signal.aborted && marker !== csrfToken()) {
+        expireOnce()
+        void received.body?.cancel().catch(() => undefined)
+        throw new Error()
+      }
+      if (received.status === 401 && !signal.aborted) {
+        expireOnce()
+        void received.body?.cancel().catch(() => undefined)
+        throw new Error()
+      }
+      if (received.status === 403 && !signal.aborted) {
+        state.denied = true
+        scope.onAccessLost()
+        void received.body?.cancel().catch(() => undefined)
+        throw new Error()
+      }
+      return received
+    }, budget.check, exchange, marker, false, 524288)
     budget.check()
-    if (marker !== csrfToken()) { expire(); throw new Error() }
-    if (response.status === 403) scope.onAccessLost()
-    if (response.status !== 200) throw new ReviewRefusal(response.status, method)
+    if (marker !== csrfToken()) { expireOnce(); throw new Error() }
+    if (response.status === 403) {
+      if (!state.denied && !signal.aborted) scope.onAccessLost()
+      throw new ReviewRefusal(403, method, null, action)
+    }
+    if (response.status !== 200) throw new ReviewRefusal(response.status, method, refusalReason(response.status, exchange.errorText), action)
     const result: unknown = await response.json()
     budget.check()
-    if (marker !== csrfToken()) { expire(); throw new Error() }
+    if (marker !== csrfToken()) { expireOnce(); throw new Error() }
     if (!isRecord(result) || result.run_id !== run || (command && result.key !== command.key)) throw new Error()
+    if (command && result.entry != null) {
+      if (!isRecord(result.entry) || result.entry.run_id !== run || result.entry.version_id !== scope.version
+        || result.entry.key !== command.key || result.entry.action !== action || !instant(result.entry.at)) {
+        throw new Error()
+      }
+    }
     return result
+  } catch (error) {
+    if (signal.aborted) throw new RunEventsFailure('cancelled')
+    if (!(error instanceof ReviewRefusal)) {
+      if (state.expired || exchange.status === 401 || marker !== csrfToken()) {
+        expireOnce()
+        throw new ReviewRefusal(401, method, null, action)
+      }
+      if (state.denied || exchange.status === 403) {
+        if (!state.denied) scope.onAccessLost()
+        throw new ReviewRefusal(403, method, null, action)
+      }
+      if (exchange.status !== undefined && exchange.status !== 200 && exchange.status !== 409) {
+        throw new ReviewRefusal(exchange.status, method, null, action)
+      }
+      if (error instanceof RunEventsFailure && (error.reason === 'connection' || error.reason === 'stream')) {
+        budget.check()
+      }
+    }
+    throw error
   } finally {
     budget.release()
   }

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { plainLabel, type Matrix } from './api/benchmark'
 import type { Review } from './api/runReview'
+import { HistoryTime } from './HistoryTime'
 import RunState from './RunState'
 import { formatElapsed } from './stepEvidence'
 
@@ -99,7 +100,7 @@ type Props = { report: Matrix; axis?: Axis; setAxis?: (axis: Axis) => void }
 export function UnscoredComparison({ report }: { report: Review['unscored'][number] | Matrix }) {
   const paired = 'reason' in report
   const title = paired ? 'Paired comparison' : 'Quality vs Cost'
-  return <section className="workflow-view" aria-label={title}>
+  return <section className="workflow-view" aria-label={title + ' · ' + report.key} data-benchmark-key={report.key}>
     <div className="workflow-heading">
       <h2>{title}</h2>
       <RunState state={report.state} />
@@ -110,7 +111,8 @@ export function UnscoredComparison({ report }: { report: Review['unscored'][numb
       : !paired ? 'No trial results to compare.'
       : report.reason === 'result_unavailable' ? 'Saved result unavailable. Check the recordings before comparing again.'
       : 'Stopped before the first pair was complete.'} Pass rates are unknown.</p>
-    <p className="workflow-context">Benchmark <code><bdi>{report.key}</bdi></code> · Checker <code><bdi>{report.checker}</bdi></code></p>
+    <p className="workflow-context">Benchmark <code><bdi>{report.key}</bdi></code> · Checker <code><bdi>{report.checker}</bdi></code>
+      {!paired && report.at && <> · <HistoryTime timestamp={report.at} /></>}</p>
   </section>
 }
 
@@ -144,7 +146,7 @@ function ScoredBenchmark({ report, axis: controlledAxis, setAxis }: Props) {
   const frontier = dots.filter(dot => dot.onFrontier).sort((a, b) => a.exact - b.exact)
   const limit = maximum?.toLocaleString(undefined, { maximumSignificantDigits: 5 }) ?? ''
   const showZero = maximum === 0 || (maximum !== null && right - left > limit.length * 8 + 8)
-  return <section className="workflow-view benchmark" aria-label="Quality vs Cost">
+  return <section className="workflow-view benchmark" aria-label={'Quality vs Cost · ' + report.key} data-benchmark-key={report.key}>
     <div className="workflow-heading">
       <h2>Quality vs Cost</h2>
       <label>Horizontal axis<select value={axis} onChange={event => {
@@ -153,7 +155,8 @@ function ScoredBenchmark({ report, axis: controlledAxis, setAxis }: Props) {
       }}>{Object.entries(axes).map(([id, title]) => <option key={id} value={id}>{title}</option>)}</select></label>
     </div>
     <p className="workflow-context">{report.mode === 'live' ? 'Live inference' : 'Recorded outputs · Model unverified · No live calls'} · {report.state} · {report.completed} of {report.trials} trials</p>
-    <p className="workflow-context">Checker <code>{report.checker}</code> · Benchmark <code>{report.key}</code></p>
+    <p className="workflow-context">Checker <code>{report.checker}</code> · Benchmark <code>{report.key}</code>
+      {report.at && <> · <HistoryTime timestamp={report.at} /></>}</p>
     {report.state !== 'finished' && <p className="workflow-gap">Partial results. Missing trials count toward the planned total.
       {report.state === 'running' ? ' Refresh review to check progress.' : ' Check incomplete pairs before comparing variants.'}</p>}
     <div className="benchmark-plot" ref={plot}>

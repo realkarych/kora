@@ -25,7 +25,7 @@ const report: Matrix = {
 }
 
 await test('zero completed trials have unknown pass rates until there is an observation', () => {
-  const states = ['timeout', 'running', 'failed', 'cancelled']
+  const states = ['timeout', 'running', 'failed', 'cancelled'] as const
   const scores = report.scores.slice(0, 2).map(score => ({ ...score, quality: 0, first: 0, stable: 0, incomplete: 4 }))
   const empty = { ...report, scores, completed: 0, rows: [] }
 
@@ -126,7 +126,7 @@ await test('recorded custom review distinguishes a constant, measured zero and u
 })
 
 await test('incomplete live reports show the configured profile without asserting model verification', () => {
-  const partial = { ...report, state: 'cancelled', completed: 1, scores: [
+  const partial: Matrix = { ...report, state: 'cancelled', completed: 1, scores: [
     { ...base, id: 'code', version: null, profile: null }, { ...base, incomplete: 1 },
   ] }
 

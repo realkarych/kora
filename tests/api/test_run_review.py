@@ -1,5 +1,7 @@
 import asyncio
 import json
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
@@ -8,6 +10,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import case as sql_case
 from sqlalchemy import insert, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from kora.api.application import create_application
 from kora.api.console_routes import REDEMPTION, ConsoleRoutes
@@ -15,9 +18,13 @@ from kora.api.exchange import ApiExchange
 from kora.api.review_checks import CHECKOUT_INPUT
 from kora.api.review_judge import JudgeReply, Provider, configured_judge
 from kora.api.run_event_route import RunEventRoute
-from kora.api.run_result_route import RunResultRoute
+from kora.api.run_result_route import ResultTooLarge, RunResultRoute
 from kora.conformance.capture import Capture
-from kora.db.connection import Database
+from kora.db.connection import (
+    Database,
+    DatabaseSnapshotFailure,
+    DatabaseSnapshotRejected,
+)
 from kora.db.run_reviews import reserve
 from kora.db.tables import (
     api_token,
@@ -30,6 +37,7 @@ from kora.db.tables import (
     run_inputs,
     run_review,
 )
+from kora.engine.approval_cost_totals import ApprovalCostOverflow
 from kora.engine.judge import Citation, JudgeProfile, JudgeRequest, Verdict
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -1148,3 +1156,120 @@ async def test_review_rejection_distinguishes_structure_size_and_graph(
     issue = incompatible.json()["error"]["details"]["errors"][0]
     assert issue["path"] == ["graph"]
     assert "can_review" in issue["message"]
+
+
+class _ReviewBudgetDatabase(Database):
+    mode: str | None = None
+
+    @asynccontextmanager
+    async def read_snapshot(
+        self, *, deadline: float | None = None
+    ) -> AsyncGenerator[AsyncConnection]:
+        if self.mode == "snapshot_deadline":
+            raise DatabaseSnapshotRejected(DatabaseSnapshotFailure.DEADLINE)
+        if self.mode == "cost_overflow":
+            raise ApprovalCostOverflow()
+        async with super().read_snapshot(deadline=deadline) as reader:
+            yield reader
+
+
+@pytest.mark.asyncio
+async def test_review_read_budget_message_distinguishes_get_and_post_without_page_limit(
+    database: Database, api_capture: Capture, personal_routes: ConsoleRoutes
+) -> None:
+    saved = await recorded(database)
+    identity = saved.request.cases[0].baseline_run_id
+    api_path = PATH.format(run=identity)
+    console_path = "/console" + api_path
+    clock = AuthorityClock()
+    review_db = _ReviewBudgetDatabase(database.settings)
+    fail_post_budget = False
+
+    async def read_result(namespace: str, run_id: str) -> RunResult | None:
+        if fail_post_budget:
+            raise ResultTooLarge("oversized")
+        return await saved.read(namespace, run_id)
+
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        run_events=RunEventRoute(database, clock),
+        run_result=RunResultRoute(review_db, read_result),
+        console=personal_routes,
+    )
+    framework = app.application
+    assert isinstance(framework, FastAPI)
+    try:
+        async with (
+            framework.router.lifespan_context(framework),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url=HTTP_ORIGIN,
+                trust_env=False,
+            ) as client,
+        ):
+            issue = await client.post(
+                LOGIN_LINK_PATH,
+                json={"namespace": "default", "run_id": identity},
+                headers=HEADERS,
+            )
+            await client.get(issue.json()["url"], headers=REDEMPTION)
+            console_headers = SAME_ORIGIN | {
+                "origin": HTTP_ORIGIN,
+                "x-csrf-token": client.cookies["kora_csrf"],
+            }
+
+            review_db.mode = "snapshot_deadline"
+            snapshot_api_get = await client.get(api_path, headers=HEADERS)
+            snapshot_api_post = await client.post(
+                api_path, json=ASSESS, headers=HEADERS
+            )
+            snapshot_console_get = await client.get(console_path, headers=SAME_ORIGIN)
+            snapshot_console_post = await client.post(
+                console_path, json=ASSESS, headers=console_headers
+            )
+
+            review_db.mode = "cost_overflow"
+            api_get = await client.get(api_path, headers=HEADERS)
+            console_get = await client.get(console_path, headers=SAME_ORIGIN)
+
+            review_db.mode = None
+            fail_post_budget = True
+            api_post = await client.post(api_path, json=ASSESS, headers=HEADERS)
+            console_post = await client.post(
+                console_path, json=ASSESS, headers=console_headers
+            )
+    finally:
+        await review_db.close()
+
+    for response in (
+        snapshot_api_get,
+        snapshot_api_post,
+        snapshot_console_get,
+        snapshot_console_post,
+    ):
+        assert response.status_code == 503
+        error = response.json()["error"]
+        assert error["code"] == "API011"
+        assert error["retryable"] is True
+    for response in (api_get, console_get):
+        assert response.status_code == 409
+        error = response.json()["error"]
+        assert error["code"] == "API002"
+        assert error["retryable"] is False
+        assert error["details"] == {"reason": "read_budget_exceeded"}
+        assert "page limit" not in error["message"].lower()
+        assert "time or size limit" in error["message"]
+    for response in (api_post, console_post):
+        assert response.status_code == 409
+        error = response.json()["error"]
+        assert error["code"] == "API002"
+        assert error["retryable"] is False
+        assert error["details"] == {"reason": "read_budget_exceeded"}
+        assert "page limit" not in error["message"].lower()
+        assert "saved assessment" in error["message"]
+        assert "same request key" in error["message"]
+        assert "previews and drafts" in error["message"]
+    assert not saved.reads

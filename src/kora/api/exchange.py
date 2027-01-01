@@ -111,6 +111,7 @@ class Exchange:
     request_id: str
     logger: ComponentLogger
     route: str = "unmatched"
+    method: str = "GET"
     status: int = 0
     code: str = "none"
     failed: bool = False
@@ -214,15 +215,17 @@ class ApiExchange:
         try:
             identity = self.request_id()
             with bound_scope(request_id=identity):
+                method = method_of(scope)
                 exchange = Exchange(
                     identity,
                     self.diagnostics.logger(COMPONENT).bind(request_id=identity),
+                    method=method,
                     embedded_claim=embedded,
                 )
                 if embedded is not None:
                     embedded.bind(exchange)
                 CURRENT.set(exchange)
-                head = method_of(scope) == "HEAD"
+                head = method == "HEAD"
                 owner = None if head else original_live_response(scope, send)
 
                 async def canonical_send(

@@ -50,6 +50,15 @@ await test('overlapping branches keep independent timing and unknown human effor
   assert.match(html, /Human effort<\/dt><dd>Unknown/u)
   assert.match(html, /Wait · Review.*5 min/u)
   assert.equal(html.match(/Active work/gu)?.length, 3)
+  assert.doesNotMatch(html, /Some wait or step intervals could not be confirmed/u)
+})
+
+await test('incomplete timing data explains that some intervals could not be confirmed', () => {
+  const view: ProcessTimingView = { ...parallel, period: 'Incomplete timing data' }
+
+  const html = renderToStaticMarkup(createElement(ProcessTiming, view))
+
+  assert.match(html, /Incomplete timing data.*Some wait or step intervals could not be confirmed\. Open Events to inspect recorded updates\./u)
 })
 
 await test('literal evidence and an unsupported diagnosis require human review with explicit sampling gaps', () => {
@@ -94,6 +103,22 @@ await test('missing, skipped and failed reviews have distinct labels without a j
   assert.deepEqual(cards.map(card => /LLM judge · Required<\/h3><strong>([^<]+)/u.exec(card)?.[1]),
     ['Unavailable', 'Not selected', 'Not applicable', 'Judge error'])
   for (const card of cards) assert.doesNotMatch(card, /package.log|workflow-prose/u)
+  assert.match(cards[0] ?? '', /No judge verdict was completed.*enabled and reachable/u)
+})
+
+await test('insufficient evidence explains the step size limit only when no step judge call ran', () => {
+  const stepSkipped = renderToStaticMarkup(createElement(DualAssessment, {
+    ...disagreement, rubric: 'step_review.v1', model: null, judgment: 'insufficient_evidence',
+    explanation: null, source: null, needs_human_review: true,
+  }))
+  const judged = renderToStaticMarkup(createElement(DualAssessment, {
+    ...disagreement, rubric: 'step_review.v1', model: 'gpt-judge', judgment: 'insufficient_evidence',
+    explanation: null, source: null, needs_human_review: true,
+  }))
+
+  assert.match(stepSkipped, /No judge call was sent.*2,048 UTF-8 bytes/u)
+  assert.match(judged, /Available evidence did not establish a verdict/u)
+  assert.doesNotMatch(judged, /2,048 UTF-8 bytes/u)
 })
 
 await test('equal pass counts keep both the fix and the release-blocking regression visible', () => {

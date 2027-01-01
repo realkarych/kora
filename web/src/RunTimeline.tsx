@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type Re
 import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { Actor, AttemptHistory, EventDetails, EventKind, HistoryTime } from './EventInspector'
-import { eventReason, failureReason, settlement, terminal, waitTimedOut } from './runStates'
+import { attemptOutcome, eventReason, failureReason, settlement, terminal, waitTimedOut } from './runStates'
 import Icon from './Icon'
 import { shortId } from './identifiers'
 import RunTools from './RunTools'
@@ -581,14 +581,18 @@ export default function RunTimeline({
       return <ResultLink inspector={inspector} jump={() => { jump('Result') }} />
     }
     if (event.kind !== 'node.failed') return null
-    const reason = failureReason(event, page?.items ?? [])
+    const items = page?.items ?? []
+    const reason = failureReason(event, items)
+    const attemptFailure = event.attempt_id ? attemptOutcome(items, event.attempt_id) : null
     let guidance: ReactNode = 'Check the events for this step.'
     if (reason === 'artifact_invalid') {
       guidance = <>The step output failed validation. Check {canReadInputs && 'the run inputs and '}the step’s output schema.</>
     } else if (reason === 'missing_message_id') {
       guidance = 'A required ID is missing. For Merge, compare the IDs in the input named by coverage '
         + 'with the combined IDs from the other inputs.'
-    } else if (waitTimedOut(event, page?.items ?? [])) {
+    } else if (attemptFailure?.state === 'failed' && attemptFailure.reason === 'harness_error') {
+      guidance = 'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.'
+    } else if (waitTimedOut(event, items)) {
       guidance = 'The wait for an event timed out. A late signal cannot resume this step.'
     }
     return <div className="step-actions">

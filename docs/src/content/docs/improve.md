@@ -119,6 +119,8 @@ Saving makes no model call. The setting applies to your assessments of this vers
 
 **Check the contents first.** Each option shares the complete selected value. An input bound to all parameters includes every parameter. Kora adds the question and evidence references. It does not add system prompts, logs or other steps' results separately. If a source exceeds 2,048 UTF-8 bytes including its JSON wrapper, Kora records `insufficient_evidence` without sending a partial request.
 
+When you assess the same run again in Console, the form reuses the task reference already recorded by an earlier assessment or remark on that run (case drafts stay separate, and unassessed runs start empty). If a review action hits a time, size or network error, choose **Refresh review** to check whether Kora already saved an assessment before retrying with the same request key.
+
 The judgment is advice. Read `entry.assessment` and decide whether a person needs to act. In CLI or MCP, omit `judge` on `assess` to use the saved choice, or set `judge=false` to skip it once. To stop future calls, switch off **AI judge** and save. Refresh after a conflicting change. [The API guide](https://github.com/realkarych/kora/blob/master/design/run-review.md#save-an-ai-judge-for-a-step) gives the same controls for scripts.
 
 ## Five questions for the next review

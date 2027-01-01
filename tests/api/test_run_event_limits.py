@@ -10,11 +10,13 @@ from sqlalchemy import insert, update
 
 from kora.api.application import create_application
 from kora.api.exchange import COMPONENT, ApiExchange
+from kora.api.run_event_query import RAW_QUERY_BYTES, page_parameters
 from kora.api.run_event_route import RunEventRoute
+from kora.api.run_list_route import RunListRoute
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import api_token, event
-from kora.ir.json import parse_json_object
+from kora.ir.json import JsonObject, parse_json_object
 from kora.models.errors import ApiErrorEnvelope
 from kora.models.run_events import (
     CURSOR_BYTES,
@@ -34,6 +36,7 @@ from tests.cli.process import kora
 from tests.client.support import running_app
 from tests.db.closing import ConnectionLedger, reached
 from tests.db.seed import Seeder
+from tests.mcp.session import start
 from tests.plugins.authentication.support import AuthorityClock
 
 __all__ = ["api_capture"]
@@ -70,6 +73,7 @@ def _app(database: Database, diagnostics: ProcessDiagnostics) -> ApiExchange:
         clock,
         RequestIds(),
         run_events=RunEventRoute(database, clock),
+        run_list=RunListRoute(database, clock),
     )
 
 
@@ -361,6 +365,141 @@ def _assert_fixed_refusal(
     assert error.message == message
     assert not error.retryable
     assert error.details.model_dump() == details
+
+
+@pytest.mark.parametrize("events", [False, True], ids=["runs", "events"])
+def test_page_parameters_require_ascii_before_percent_decoding(events: bool) -> None:
+    raw = b"cursor=\xc3\xa9"
+
+    with pytest.raises(UnicodeDecodeError) as refused:
+        page_parameters(raw, len(raw), events=events)
+
+    assert refused.value.encoding == "ascii"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("events", [False, True], ids=["runs", "events"])
+async def test_run_page_query_encoding_refusals(
+    database: Database, api_capture: Capture, events: bool
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        run = await _run(seed, namespace)
+        other = await seed.namespace("other")
+    await _token(database, namespace)
+    await _token(database, other, OTHER_CREDENTIAL)
+    app = _app(database, api_capture.diagnostics)
+    path = _route("default", run) if events else "/api/v1/namespaces/default/runs"
+    headers = _authorization()
+    maximum = RAW_QUERY_BYTES if events else 3 * (CURSOR_BYTES + 512)
+    boundary = "cursor=%FF".ljust(maximum, "a")
+    duplicate = {
+        "field_path": "limit",
+        "rule": "unsupported_option",
+        "expected": "supply only once",
+    }
+    cases: dict[str, dict[str, str]] = {
+        "limit=10&cursor=%FF": CURSOR_ERROR,
+        f"%63ursor={SELECTOR_CANARY}%FF": CURSOR_ERROR,
+        "limit=%FF&%6Cimit=10": {} if events else duplicate,
+        "cursor=%FF&limit": {},
+        "cursor=%FF&&limit=1": {},
+        "%FF=1": {},
+        "%ZZ=1&cursor=%FF": {},
+        "foo=%FF": {},
+        "graph=%FF": {},
+        "graph=%C3&cursor=%FF": {},
+        boundary: CURSOR_ERROR,
+        boundary + "a": {},
+    }
+    for issue in (CURSOR_ERROR, LIMIT_ERROR, FOLLOW_ERROR):
+        for value in ("%C3%A9", "%FF", "%C3"):
+            cases[f"{issue['field_path']}={value}"] = issue
+    if events:
+        cases["follow=false&follow=%FF"] = {}
+        cases["follow=true&limit=1&cursor=x&extra=1"] = {}
+    else:
+        cases["follow=false"] = FOLLOW_ERROR
+        cases[
+            "follow=true&limit=1&cursor=x&graph=g&target=t&status=s&since=a&until=b"
+        ] = {}
+
+    async with client_for(app) as client:
+        anonymous = await client.get(path + "?cursor=%FF")
+        denied = await client.get(
+            path + "?cursor=%FF", headers=_authorization(OTHER_CREDENTIAL)
+        )
+        responses = [
+            await client.get(path + "?" + query, headers=headers) for query in cases
+        ]
+
+    _assert_fixed_refusal(anonymous, 401, "API009", "Authentication is required.", {})
+    _assert_fixed_refusal(denied, 403, "API005", "Operation is forbidden.", {})
+    for response, details in zip(responses, cases.values(), strict=True):
+        _assert_fixed_refusal(
+            response, 422, "API003", "Request validation failed.", details
+        )
+        assert response.headers["cache-control"] == "no-store"
+    output = str(api_capture.finish()) + "".join(
+        response.text for response in responses
+    )
+    for value in (SELECTOR_CANARY, "%FF", "%C3", "é", "\ufffd"):
+        assert value not in output
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_event_clients_preserve_page_errors_for_unicode_values(
+    database: Database, api_capture: Capture
+) -> None:
+    async with database.transaction() as writer:
+        seed = Seeder(writer)
+        namespace = await seed.namespace()
+        run_id = "run_" + await _run(seed, namespace)
+    await _token(database, namespace)
+    app = _app(database, api_capture.diagnostics)
+    value = SELECTOR_CANARY + "é"
+    arguments: JsonObject = {
+        "mode": "events",
+        "namespace": "default",
+        "run_id": run_id,
+        "cursor": value,
+    }
+    async with running_app(app) as origin:
+        env = {
+            "KORA_URL": origin,
+            "KORA_TOKEN": VIEWER_CREDENTIAL,
+            "KORA_NAMESPACE": "default",
+        }
+        session = await start(
+            {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
+        )
+
+        try:
+            cursor = await kora(["events", run_id, "--json", "--cursor", value], env)
+            limit = await kora(["events", run_id, "--json", "--limit", value], env)
+            reply = await session.request(
+                "tools/call", {"name": "kora_runs", "arguments": arguments}
+            )
+        finally:
+            code, stderr = await session.close()
+
+    assert code == 0
+    assert cursor.code == limit.code == 1
+    assert cursor.stderr == limit.stderr == b""
+    result = parse_json_object(reply["result"])
+    assert result["isError"] is True
+    for document, details in (
+        (json.loads(cursor.stdout), CURSOR_ERROR),
+        (json.loads(limit.stdout), LIMIT_ERROR),
+        (result["structuredContent"], CURSOR_ERROR),
+    ):
+        error = ApiErrorEnvelope.model_validate(document).error
+        assert error.code == "API003"
+        assert error.details.model_dump() == details
+    output = cursor.stdout + limit.stdout + json.dumps(reply).encode() + stderr
+    assert SELECTOR_CANARY.encode() not in output
 
 
 @pytest.mark.asyncio

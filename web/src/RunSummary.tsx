@@ -218,7 +218,9 @@ function Failure({ read }: { read: Exclude<ResultRead, Saved | { kind: 'cancelle
     : code === 'API001' ? 'No saved result is available for this run.'
       : code === 'API005' ? denied
         : code === 'API002' ? resultConflict(read.error.error.details.reason)
-          : 'Could not read the saved result.'
+          : read.status === 503 && code === 'API011'
+            ? 'Result unavailable. Retry this read. If it persists, have the operator check stored artifacts and any changed command profiles.'
+            : 'Could not read the saved result.'
   const waiting = read.kind === 'api-error' && code === 'API002' && read.error.error.details.reason === 'run_in_progress'
   return <p role={waiting ? 'status' : undefined}><code>{code}</code> {message}{request && <> Request <code>{request}</code></>}</p>
 }

@@ -164,6 +164,8 @@ async def test_operating_tool_schemas_and_run_filter_errors() -> None:
         ({"mode": "private"}, "mode='events' or mode='list'"),
         ({"namespace": "private-value"}, "Invalid namespace"),
         ({"limit": 101}, "1 to 100"),
+        ({"limit": "privateé"}, "Invalid limit"),
+        ({"cursor": "privateé"}, "Invalid cursor"),
         ({"since": "private"}, "UTC RFC 3339"),
         ({"until": "2026-02-30T00:00:00Z"}, "Invalid until"),
         ({"status": "private"}, "Invalid status"),

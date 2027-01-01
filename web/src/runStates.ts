@@ -71,3 +71,13 @@ export function waitTimedOut(event: RunEvent, events: RunEvent[]) {
   const wait = events.find(item => item.node_instance_id === event.node_instance_id && item.kind.startsWith('wait.'))
   return wait?.kind === 'wait.timed_out' && wait.attempt_id === null && wait.id < event.id
 }
+
+export type AttemptOutcomeState = 'succeeded' | 'failed' | 'cancelled' | 'lost'
+
+export function attemptOutcome(events: RunEvent[], attempt: string): { state: AttemptOutcomeState; reason: string | null } | null {
+  const end = events.find(event => event.attempt_id === attempt && event.kind.startsWith('attempt.') && settlement(event))
+  if (!end) return null
+  const suffix = end.kind.slice(end.kind.indexOf('.') + 1)
+  if (suffix !== 'succeeded' && suffix !== 'failed' && suffix !== 'cancelled' && suffix !== 'lost') return null
+  return { state: suffix, reason: eventReason(end) ?? null }
+}
