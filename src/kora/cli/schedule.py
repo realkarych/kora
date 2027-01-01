@@ -49,8 +49,13 @@ def summary(result: ScheduleResult, action: str) -> str:
     text = f"{item.graph_version} {item.cron} {item.timezone}, {policy}, {next_fire}"
     if item.last is not None:
         last = item.last
+        detail = last.run_id if last.outcome == "accepted" else last.reason
+        text += f"\nLast occurrence  {last.outcome}"
+        if detail is not None:
+            text += f" {detail}"
         text += (
-            f"\nLast {last.at.isoformat()} {last.outcome} {last.run_id or last.reason}"
+            f"\n  Scheduled  {last.scheduled_at.isoformat()}"
+            f"\n  Observed   {last.at.isoformat()}"
         )
     return text
 

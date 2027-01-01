@@ -380,6 +380,8 @@ If `kora schedule set` lacks required options, it exits with status 2 and lists 
 
 Successful responses contain `items` with at most one `cron` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned.
 
+When `last` is present, the human-readable `kora schedule` summary labels `last.scheduled_at` as scheduled and `last.at` as observed alongside the outcome and its run ID or reason.
+
 The CLI and MCP check any returned settings against `set` and verify the pause state after `pause` or `resume`. The next occurrence must agree with the pause state. A contradiction yields `CLT003` with an unknown outcome. Check the saved schedule with Viewer access before retrying.
 
 Use `kora result run_ID --json` to read a completed report with result access. The [offline example](../tests/api/test_report_scenario.py) uses controlled time and a recorded agent.
