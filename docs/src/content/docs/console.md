@@ -61,7 +61,7 @@ Select a waiting step to see the reason Kora recorded **when the wait started**.
 
 For **Waiting · reason unknown**, check **Events** for the same step. After `wait.opened`, look for `wait.resolved` or `wait.timed_out`. A confirmed review request shows **Waiting for review**. On Team, check dependencies and ask the operator to check the worker. [Read the run events](./runs.md).
 
-In the step panel, click **Inspect step and attempts** (sometimes shortened to **Inspect**). Pick an attempt and click **Show attempt trace**. If available, **Show validation diagnosis** opens **Validation diagnosis** and **Show prompt & inputs** opens **Rendered Kora prompt** and **Resolved inputs**.
+In the step panel, click **Inspect step and attempts** (sometimes shortened to **Inspect**). Pick an attempt and click **Show attempt trace**. If available, **Show validation diagnosis** opens **Validation diagnosis** and **Show prompt & inputs** opens **Rendered Kora prompt** and **Resolved inputs**. For a `command` step with no recorded trace sections, the trace keeps the step status and any **Timing** rows and shows a **Command step** note explaining that command output is not recorded in attempt traces and pointing to attempt or run artifacts if any are available.
 
 Under **Timing**, **Start** is the offset from the earliest verified span start. If a row has an arrow, expand it to read the exact offset and duration in milliseconds, down to the microsecond.
 

@@ -15,6 +15,27 @@ function readable(section: Outline['sections']['prompt']) {
   return ['present', 'truncated', 'masked'].includes(section.availability)
 }
 
+function plainCommandOutline(outline: Outline) {
+  return outline.node_kind === 'command'
+    && outline.request_state === 'unavailable'
+    && outline.harness === null
+    && outline.model === null
+    && outline.instruction_digest === null
+    && outline.schema_digest === null
+    && outline.harness_wrapper_note === null
+    && outline.validation_diagnosis === null
+    && outline.turn_count === null
+    && outline.tool_call_count === null
+    && outline.next_recommended_view === null
+    && sections.every(key => {
+      const section = outline.sections[key]
+      return section.availability === 'unavailable'
+        && section.source_bytes === null
+        && section.retained_bytes === null
+        && section.digest === null
+    })
+}
+
 function Validation({ issue, candidate, id }: { issue: Diagnosis; candidate?: number | null; id?: string }) {
   return <section className="trace-validation" id={id}>
     <h3>Validation diagnosis</h3>
@@ -174,40 +195,48 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
           <button type="button" aria-disabled={!!busy} onClick={() => { void load('validation') }}>Show validation diagnosis</button>}
         {evidence.diagnosis === null && <p>No validation diagnosis was recorded.</p>}
         <Waterfall spans={outline.spans} />
-        <h3>Kora request</h3>
-        <dl>
-          <dt>State</dt><dd>{outline.request_state}</dd>
-          <dt>Harness</dt><dd>{outline.harness === null ? 'Unavailable' : visible(outline.harness)}</dd>
-          <dt>Model</dt><dd>{outline.model === null ? 'Unavailable' : visible(outline.model)}</dd>
-        </dl>
-        {outline.request_state === 'prepared' && <p>Kora prepared the request. Dispatch is unconfirmed.</p>}
-        {authMode === 'local' && outline.harness === 'claude' && (outline.error_class === 'config_error'
-          || (outline.error_class === 'harness_error' && outline.request_state === 'unknown')) &&
-          <p>Check Claude Code sign-in with <code>claude auth status</code> using the same executable, user and
-            home directory as the service. Keep the output private.</p>}
-        {outline.harness_wrapper_note && <p>{visible(outline.harness_wrapper_note)}</p>}
-        <details>
-          <summary>Request digests</summary>
+        {plainCommandOutline(outline) ? <>
+          <h3>Command step</h3>
+          <p>{outline.spans.length
+            ? 'This trace shows status and timing.'
+            : 'This trace shows status; no timing spans were recorded.'} Command output is not recorded in attempt
+            traces. Check attempt or run artifacts if any are available.</p>
+        </> : <>
+          <h3>Kora request</h3>
           <dl>
-            <dt>Instruction</dt><dd><code>{outline.instruction_digest ?? 'Unavailable'}</code></dd>
-            <dt>Schema</dt><dd><code>{outline.schema_digest ?? 'Unavailable'}</code></dd>
+            <dt>State</dt><dd>{outline.request_state}</dd>
+            <dt>Harness</dt><dd>{outline.harness === null ? 'Unavailable' : visible(outline.harness)}</dd>
+            <dt>Model</dt><dd>{outline.model === null ? 'Unavailable' : visible(outline.model)}</dd>
           </dl>
-        </details>
-        <dl className="trace-sections">{sections.map(key =>
-          <div key={key}><dt>{labels[key]}</dt><dd>{outline.sections[key].availability}</dd></div>)}</dl>
-        <div className="trace-actions">
-          {(['prompt', 'raw_output', 'turns'] as const).map(view => readable(outline.sections[view]) &&
-            <button key={view} type="button" aria-expanded={!!evidence[view]} aria-disabled={!!busy}
-              onClick={() => {
-                if (busy) return
-                if (evidence[view]) show({ ...evidence, [view]: undefined, comparison: undefined })
-                else void load(view)
-              }}>{evidence[view] ? 'Hide' : 'Show'} {view === 'prompt' ? 'prompt & inputs' : labels[view].toLowerCase()}</button>)}
-        </div>
-        {(outline.turn_count !== null || outline.tool_call_count !== null) && <p className="trace-row">
-          {outline.turn_count !== null && <span>Turns {outline.turn_count}</span>}
-          {outline.tool_call_count !== null && <span>Tool calls {outline.tool_call_count}</span>}
-        </p>}
+          {outline.request_state === 'prepared' && <p>Kora prepared the request. Dispatch is unconfirmed.</p>}
+          {authMode === 'local' && outline.harness === 'claude' && (outline.error_class === 'config_error'
+            || (outline.error_class === 'harness_error' && outline.request_state === 'unknown')) &&
+            <p>Check Claude Code sign-in with <code>claude auth status</code> using the same executable, user and
+              home directory as the service. Keep the output private.</p>}
+          {outline.harness_wrapper_note && <p>{visible(outline.harness_wrapper_note)}</p>}
+          <details>
+            <summary>Request digests</summary>
+            <dl>
+              <dt>Instruction</dt><dd><code>{outline.instruction_digest ?? 'Unavailable'}</code></dd>
+              <dt>Schema</dt><dd><code>{outline.schema_digest ?? 'Unavailable'}</code></dd>
+            </dl>
+          </details>
+          <dl className="trace-sections">{sections.map(key =>
+            <div key={key}><dt>{labels[key]}</dt><dd>{outline.sections[key].availability}</dd></div>)}</dl>
+          <div className="trace-actions">
+            {(['prompt', 'raw_output', 'turns'] as const).map(view => readable(outline.sections[view]) &&
+              <button key={view} type="button" aria-expanded={!!evidence[view]} aria-disabled={!!busy}
+                onClick={() => {
+                  if (busy) return
+                  if (evidence[view]) show({ ...evidence, [view]: undefined, comparison: undefined })
+                  else void load(view)
+                }}>{evidence[view] ? 'Hide' : 'Show'} {view === 'prompt' ? 'prompt & inputs' : labels[view].toLowerCase()}</button>)}
+          </div>
+          {(outline.turn_count !== null || outline.tool_call_count !== null) && <p className="trace-row">
+            {outline.turn_count !== null && <span>Turns {outline.turn_count}</span>}
+            {outline.tool_call_count !== null && <span>Tool calls {outline.tool_call_count}</span>}
+          </p>}
+        </>}
       </>}
       {prompt && <>
         <h3>Rendered Kora prompt</h3>
