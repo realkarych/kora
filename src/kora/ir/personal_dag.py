@@ -107,6 +107,22 @@ def project_hint(field: str, schema: JsonObject) -> str:
     return f"Check {target} against the declared inputs and output schema."
 
 
+def list_schema(*, include_indices: bool = False) -> JsonObject:
+    properties: JsonObject = {"items": {"type": "array"}}
+    required: list[JsonValue] = ["items"]
+    if include_indices:
+        properties["indices"] = {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 0},
+        }
+        required.append("indices")
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    }
+
+
 def builtin_config(op: str, ports: list[str], spec: JsonObject) -> JsonObject:
     try:
         if op in EXTENSIONS:
@@ -438,7 +454,13 @@ def check_operation_types(
             except InvalidTransform as error:
                 raise InvalidProjectField(field, str(error)) from None
         return
-    if op in ("rank", "scatter", "collect"):
+    if op == "collect":
+        if spec.get("include_indices") is True and schema != list_schema(
+            include_indices=True
+        ):
+            raise InvalidTransform("The collector output must match its schema.")
+        return
+    if op in ("rank", "scatter"):
         return
     if spec.get("mode") == "winner":
         for value in schemas.values():
@@ -747,11 +769,25 @@ def is_builtin(node: Node, op: str) -> bool:
     return isinstance(node, CommandNode) and node.config.cmd[:2] == (BUILTIN, op)
 
 
-def mapped_nodes(graph: Graph | Subgraph) -> dict[str, str]:
+def _binds_structured(
+    ref: InputRef, source: str, producer: AgentNode | CommandNode
+) -> bool:
+    return (
+        ref.from_ == source
+        and ref.type == "StructuredOutput"
+        and ref.output is not MISSING
+        and ref.output in producer.outputs
+        and producer.outputs[ref.output].type == "StructuredOutput"
+    )
+
+
+def mapped_nodes(
+    graph: Graph | Subgraph, *, require_complete_batch: bool = False
+) -> dict[str, str]:
     mapped: dict[str, str] = {}
     collectors: set[str] = set()
     for name, node in graph.nodes.items():
-        if not is_builtin(node, "scatter"):
+        if not isinstance(node, CommandNode) or not is_builtin(node, "scatter"):
             continue
         _, ports, spec = builtin_operation(
             node.config.model_dump(mode="json", by_alias=True)
@@ -773,16 +809,29 @@ def mapped_nodes(graph: Graph | Subgraph) -> dict[str, str]:
         _, _, options = builtin_operation(
             collector.config.model_dump(mode="json", by_alias=True)
         )
+        expected_options: JsonObject = {
+            "limit": count,
+            "skip_failures": spec["skip_failures"],
+        }
+        if options.get("include_indices") is True:
+            expected_options["include_indices"] = True
+        uses_new_options = "commit_on" in spec or "include_indices" in options
+        batch_link = collector.inputs.get("batch")
         if (
-            options != {"limit": count, "skip_failures": spec["skip_failures"]}
+            options != expected_options
             or collector.trigger_rule
             != (
                 "one_success"
                 if spec["skip_failures"]
                 else "none_failed_min_one_success"
             )
-            or "batch" not in collector.inputs
-            or collector.inputs["batch"].from_ != name
+            or batch_link is None
+            or not _binds_structured(batch_link, name, node)
+            or (
+                (require_complete_batch or uses_new_options)
+                and batch_link.path is not MISSING
+            )
+            or (uses_new_options and batch_link.optional is True)
         ):
             raise InvalidTransform("Preserve the mapped collection policy.")
         collectors.add(owner)
@@ -795,11 +844,11 @@ def mapped_nodes(graph: Graph | Subgraph) -> dict[str, str]:
                 not isinstance(child, AgentNode | CommandNode)
                 or child.inputs is MISSING
                 or link is None
-                or link.from_ != path
+                or not _binds_structured(link, path, child)
                 or link.optional is not True
                 or link.path is not MISSING
                 or any(
-                    ref.from_ != name
+                    not _binds_structured(ref, name, node)
                     or ref.path is MISSING
                     or ref.path.split(".")[0] != field
                     for ref in child.inputs.values()
@@ -857,11 +906,19 @@ def _declared_node_count(graph: Graph | Subgraph) -> int:
     return count
 
 
+def _expanded_body_count(body: Subgraph, max_attempts: int) -> int:
+    return sum(
+        1 if item.attempt_invariant is True else max_attempts
+        for item in body.nodes.values()
+    )
+
+
 def dag_issue(
     graph: Graph,
     *,
     replay_skipped: frozenset[str] = frozenset(),
     recorded_routes: bool = False,
+    recorded_batches: bool = False,
 ) -> DagIssue | None:
     definitions = {} if graph.subgraphs is MISSING else graph.subgraphs
     used: set[str] = set()
@@ -869,6 +926,7 @@ def dag_issue(
         total = _declared_node_count(graph)
     except InvalidTransform as error:
         return DagIssue(min(graph.nodes), str(error))
+    expanded = len(graph.nodes)
     for name, node in graph.nodes.items():
         if not isinstance(node, SubgraphNode):
             continue
@@ -924,6 +982,13 @@ def dag_issue(
         issue = _scope_issue(body, graph.params)
         if issue is not None:
             return replace(issue, name=name, body_node=(node.config.body, issue.name))
+        expanded += _expanded_body_count(body, body.retry.max_attempts)
+        if expanded > MAX_EXPANDED_NODES and not (recorded_batches or recorded_routes):
+            return DagIssue(
+                name,
+                f"Expand to at most {MAX_EXPANDED_NODES} node instances "
+                "across all iterations.",
+            )
     if used != definitions.keys() or (graph.subgraphs is not MISSING and not used):
         return DagIssue(min(graph.nodes), "Use each declared subgraph.")
     return _scope_issue(
@@ -931,6 +996,7 @@ def dag_issue(
         graph.params,
         replay_skipped=replay_skipped,
         recorded_routes=recorded_routes,
+        recorded_batches=recorded_batches or recorded_routes,
     )
 
 
@@ -951,6 +1017,7 @@ def _scope_issue(
     *,
     replay_skipped: frozenset[str] = frozenset(),
     recorded_routes: bool = False,
+    recorded_batches: bool = False,
 ) -> DagIssue | None:
     name = min(graph.nodes)
     controlled: dict[str, str] = {}
@@ -995,7 +1062,9 @@ def _scope_issue(
                 )
         projected: dict[str, tuple[str, ...]] = {}
         if not recorded_routes and isinstance(graph, Graph):
-            projected = mapped_controls(graph, mapped_nodes(graph))
+            projected = mapped_controls(
+                graph, mapped_nodes(graph, require_complete_batch=not recorded_batches)
+            )
             for path_name, aliases in projected.items():
                 edges[path_name].update(controlled[t] for t in aliases)
         if cycle := cyclic_vertices(edges):
@@ -1008,7 +1077,9 @@ def _scope_issue(
                         path = ("inputs", port, "from")
                         break
             return DagIssue(name, "Remove the cyclic dependency.", path, CYCLE_HINT)
-        return _route_issue(graph, edges, controlled, projected, recorded_routes)
+        return _route_issue(
+            graph, edges, controlled, projected, recorded_routes, recorded_batches
+        )
     except InvalidTransform as error:
         return DagIssue(name, str(error))
 
@@ -1019,6 +1090,7 @@ def _route_issue(
     controlled: dict[str, str],
     projected: Mapping[str, tuple[str, ...]],
     recorded_routes: bool,
+    recorded_batches: bool,
 ) -> DagIssue | None:
     routes: list[tuple[set[str], set[str]]] = [(set(), set())]
     data_nodes: set[str] = set()
@@ -1108,14 +1180,13 @@ def _route_issue(
             )
     for name in sorted(graph.nodes):
         inputs = graph.nodes[name].inputs
-        if (
-            not is_builtin(graph.nodes[name], "collect")
-            and inputs is not MISSING
-            and any(
-                ref.optional is True and ref.from_ in guaranteed
-                for ref in inputs.values()
-            )
-        ):
+        if inputs is MISSING:
+            continue
+        is_collector = is_builtin(graph.nodes[name], "collect")
+        if recorded_batches and is_collector:
+            continue
+        checked = (inputs["batch"],) if is_collector else inputs.values()
+        if any(ref.optional is True and ref.from_ in guaranteed for ref in checked):
             return DagIssue(
                 name, "Use optional only for branch alternatives at a join."
             )
@@ -1127,11 +1198,15 @@ def supported_dag(
     *,
     replay_skipped: frozenset[str] = frozenset(),
     recorded_routes: bool = False,
+    recorded_batches: bool = False,
 ) -> bool:
     return (
         general_graph(graph)
         and dag_issue(
-            graph, replay_skipped=replay_skipped, recorded_routes=recorded_routes
+            graph,
+            replay_skipped=replay_skipped,
+            recorded_routes=recorded_routes,
+            recorded_batches=recorded_batches,
         )
         is None
     )

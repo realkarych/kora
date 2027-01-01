@@ -60,7 +60,7 @@ from kora.ir.agent_workspace import (
 )
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
-from kora.ir.fan_out import list_command, list_schema, lower_fan_out
+from kora.ir.fan_out import list_command, lower_fan_out
 from kora.ir.feedback import (
     FEEDBACK_COMMAND,
     FEEDBACK_RETRY_HINT,
@@ -84,6 +84,7 @@ from kora.ir.personal_dag import (
     InvalidProjectField,
     builtin_config,
     check_operation_types,
+    list_schema,
     project_hint,
     projected_schema,
     target_groups,
@@ -2679,7 +2680,15 @@ def _dag_nodes(
             required, optional = {
                 "fan_out": (
                     {"items", "body"},
-                    ("max_parallel", "max_items", "skip_failures", "state_key", "key"),
+                    (
+                        "max_parallel",
+                        "max_items",
+                        "skip_failures",
+                        "state_key",
+                        "key",
+                        "include_indices",
+                        "commit_on",
+                    ),
                 ),
                 "rank": ({"items", "limit"}, ("score", "flatten", "dedup_by")),
                 "state_filter": ({"items", "state_key"}, ("key",)),
@@ -2745,6 +2754,9 @@ def _dag_nodes(
                         }
                     )
                     generated = lower_fan_out(name, wrapper, steps, export)
+                    schemas[name] = list_schema(
+                        include_indices=wrapper.config.include_indices is True
+                    )
                     subgraphs[ref.id] = None
                     if nodes.keys() & generated.keys():
                         raise InvalidTransform(

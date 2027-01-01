@@ -31,6 +31,7 @@ from kora.engine.completion_models import RunCompletionFacts, RunTerminalDecisio
 from kora.engine.expiry import expire_run, observe_run_expiry
 from kora.engine.expiry_context import ExpiryContext, ExpiryFailed, ExpiryState
 from kora.engine.expiry_reads import ExpiryRun, read_expiry_run, timeout_reached
+from kora.engine.fan_out import commit_successful_items
 from kora.engine.graph_accounts import GraphAccountRejected, GraphAccounts
 from kora.engine.lease_recovery import close_undispatched_attempt
 from kora.engine.locks import COMPONENT, Scope, ScopeKind
@@ -294,6 +295,8 @@ async def _settle_run(
         update(run).where(run.c.id == context.run_id).values(**values)
     )
     payload = _run_payload(context, saved)
+    if decision.status == "succeeded":
+        await commit_successful_items(context, now)
     if decision.status == "failed":
         payload["failed_nodes"] = failure_payload(summary)
         if reason is None and any(

@@ -21,6 +21,8 @@ from tests.api.personal_dag_support import (
     storage_dir,
 )
 from tests.api.test_compare_matches import no_result
+from tests.api.test_fan_out_supplied_routes import ROUTED
+from tests.api.test_personal_publication import submission
 from tests.engine.graph_output_cases import child
 
 __all__ = ["api_capture", "preparer", "scenario", "storage_dir"]
@@ -279,3 +281,37 @@ async def test_replay_accepts_unused_literal_for_a_nullable_output(
     assert active is not None
     assert active.name == "score"
     assert "Projected field type" in active.message
+
+
+@pytest.mark.asyncio
+async def test_projection_on_skipped_collector_retains_batch_branch_control(
+    scenario: Scenario,
+) -> None:
+    request = submission(
+        scenario.path, ROUTED.replace("def batch():", "def workflow():"), "workflow"
+    )
+    client = scenario.client
+    version = (await client.deploy("default", request)).response.graph_version_id
+    params: JsonObject = {"items": [{"id": "one"}], "run": False, "collect": True}
+    original = await scenario.run_version(version, params, {})
+    document = await historical_projection(
+        scenario, ("analysis", "inputs", "batch", "path"), "item0"
+    )
+
+    checked = check_deployment_document(document, PERSONAL, DEFAULT_POLICY)
+    replay = (await client.get_run_result("default", scenario.run_id)).response
+    async with scenario.database.transaction() as writer:
+        await writer.execute(
+            update(node_instance)
+            .where(
+                node_instance.c.run_id == scenario.run_id[4:],
+                node_instance.c.node_path == "gate",
+            )
+            .values(branch_selection=["analysis"])
+        )
+
+    assert scenario.states["analysis__batch"] == "skipped"
+    assert scenario.states["analysis"] == "skipped"
+    assert original == replay.output == {"items": []}
+    assert not checked.deployable
+    await no_result(client, scenario.run_id, 503)

@@ -1697,7 +1697,9 @@ async def _dag_plan(
         and row["current_attempt_id"] is None
     )
     previous_routes = (
-        parameter is None and dag_issue(graph, replay_skipped=skipped) is not None
+        parameter is None
+        and dag_issue(graph, replay_skipped=skipped, recorded_batches=replay)
+        is not None
     )
     if previous_routes and (
         not replay
@@ -1721,6 +1723,7 @@ async def _dag_plan(
         replay_skipped=skipped,
         recorded=recorded,
         recorded_routes=previous_routes,
+        recorded_batches=replay,
     )
     return DagPlan(graph, version, readiness.nodes, owners, parameter)
 

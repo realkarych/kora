@@ -3,17 +3,9 @@ from typing import cast
 from pydantic import MISSING
 
 from kora.ir.json import JsonObject
-from kora.ir.personal_dag import builtin_config
+from kora.ir.personal_dag import builtin_config, list_schema
 from kora.ir.topology import FanOutNode
 from kora.ir.transforms import InvalidTransform
-
-
-def list_schema() -> JsonObject:
-    return {
-        "type": "object",
-        "properties": {"items": {"type": "array"}},
-        "required": ["items"],
-    }
 
 
 def list_command(operation: str, inputs: JsonObject, spec: JsonObject) -> JsonObject:
@@ -27,7 +19,10 @@ def list_command(operation: str, inputs: JsonObject, spec: JsonObject) -> JsonOb
                 "type": "StructuredOutput",
                 "schema": {"type": "object"}
                 if operation == "scatter"
-                else list_schema(),
+                else list_schema(
+                    include_indices=operation == "collect"
+                    and spec.get("include_indices") is True
+                ),
             },
         },
     }
@@ -40,6 +35,8 @@ def lower_fan_out(
     limit = 64 if config.max_items is MISSING else config.max_items
     parallel = 1 if config.max_parallel is MISSING else config.max_parallel
     skip = config.skip_failures is True
+    if config.commit_on is not MISSING and config.state_key is MISSING:
+        raise InvalidTransform("Declare state_key when setting commit_on.")
     if len(name) > 54 or wrapper.inputs is MISSING or len(steps) != 1:
         raise InvalidTransform(
             "Use one mapped step and a name of at most 54 characters."
@@ -69,6 +66,8 @@ def lower_fan_out(
         "key": "id" if config.key is MISSING else config.key,
         "state_key": None if config.state_key is MISSING else config.state_key,
     }
+    if config.commit_on == "run_success":
+        spec["commit_on"] = "run_success"
     nodes = {batch: list_command("scatter", {"items": source}, spec)}
     anchor: JsonObject = {"from": batch, "output": "output", "type": "StructuredOutput"}
     collected: JsonObject = {"batch": anchor}
@@ -93,9 +92,10 @@ def lower_fan_out(
             "type": "StructuredOutput",
             "optional": True,
         }
-    nodes[name] = list_command(
-        "collect", collected, {"limit": limit, "skip_failures": skip}
-    )
+    collect_spec: JsonObject = {"limit": limit, "skip_failures": skip}
+    if config.include_indices is True:
+        collect_spec["include_indices"] = True
+    nodes[name] = list_command("collect", collected, collect_spec)
     nodes[name]["trigger_rule"] = (
         "one_success" if skip else "none_failed_min_one_success"
     )

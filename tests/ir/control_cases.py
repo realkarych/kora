@@ -36,6 +36,8 @@ POPULATED: dict[type[BaseModel], dict[str, object]] = {
         "max_items": 64,
         "key": "id",
         "state_key": "seen",
+        "include_indices": True,
+        "commit_on": "run_success",
     },
     SubgraphNodeConfig: {"body": "body", "x-label": {"ready": False}},
     Retry: {

@@ -459,14 +459,17 @@ async def _advance_successor(
     readiness = version_readiness(
         scope, pin, checked.canonical_ir, limits.identity.max_encoded_bytes
     )
-    if any(item.kind == "subgraph" for item in readiness.nodes):
+    nodes = {item.path: item for item in readiness.nodes}
+    subgraphs = tuple(item.path for item in readiness.nodes if item.kind == "subgraph")
+    if subgraphs:
         if team and not local_team:
             raise AgentCompletionRefused()
-        await authority.mark(authority.clock())
-        return True
-    if len(readiness.nodes) == 1:
+        step = nodes.get(agent)
+        if step is None or (step.batch is None and step.mapped is None):
+            await authority.mark(authority.clock())
+            return True
+    if len(nodes) == 1:
         return False
-    nodes = {item.path: item for item in readiness.nodes}
     if agent not in nodes or nodes[agent].kind not in ("agent", "command"):
         raise AgentCompletionRefused()
     review = (
@@ -491,6 +494,13 @@ async def _advance_successor(
     ):
         raise AgentCompletionRefused()
     node = node_instance.c
+    current = node.subgraph_attempt == 1
+    if subgraphs:
+        current |= (
+            node.node_path.in_(subgraphs)
+            & (node.kind == "subgraph")
+            & node.subgraph_attempt.between(2, MAX_ATTEMPTS)
+        )
     rows = (
         await authority.connection.execute(
             select(
@@ -501,7 +511,7 @@ async def _advance_successor(
             .where(
                 node.run_id == authority.run_id,
                 node.top_level.is_(True),
-                node.subgraph_attempt == 1,
+                current,
             )
             .limit(len(nodes) + 1)
         )
@@ -521,9 +531,20 @@ async def _advance_successor(
         )
     closed: set[str] = set()
     if source.mapped is not None:
+        batch = nodes[f"{source.mapped}__batch"].batch
+        if batch is None:
+            raise AgentCompletionRefused()
         closed = await finish_item(
-            authority, agent, attempt_id, success, nodes[source.mapped].collect_skips
+            authority,
+            agent,
+            attempt_id,
+            success,
+            nodes[source.mapped].collect_skips,
+            defer_state=batch.get("commit_on") == "run_success",
         )
+    if subgraphs:
+        await authority.mark(authority.clock())
+        return True
     pending = False
     failure = None
     facts = None

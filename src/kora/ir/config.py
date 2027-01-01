@@ -220,10 +220,19 @@ class BranchConfig(IrRecord):
     else_reason: Expression | MISSING = MISSING
 
 
+def fan_out_schema(schema: JsonDict) -> None:
+    extension_schema(schema)
+    schema["dependentRequired"] = {"commit_on": ["state_key"]}
+
+
 class FanOutConfig(IrRecord):
+    model_config = ConfigDict(json_schema_extra=fan_out_schema)
+
     max_items: Annotated[StrictInt, Field(ge=1, le=64)] | MISSING = MISSING
     state_key: NodeId | MISSING = MISSING
     key: NodeId | MISSING = MISSING
+    include_indices: StrictBool | MISSING = MISSING
+    commit_on: Literal["item_success", "run_success"] | MISSING = MISSING
     body: NodeId
     over: NodeId
     max_parallel: (
@@ -231,6 +240,15 @@ class FanOutConfig(IrRecord):
         | MISSING
     ) = MISSING
     skip_failures: StrictBool | MISSING = MISSING
+
+    @model_validator(mode="after")
+    def require_state_key_for_commit_on(self) -> Self:
+        if self.commit_on is not MISSING and self.state_key is MISSING:
+            raise PydanticCustomError(
+                "ir_fan_out_commit_on_state_key",
+                "commit_on requires state_key",
+            )
+        return self
 
 
 class SubgraphNodeConfig(IrRecord):
