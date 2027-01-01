@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from pydantic import MISSING, ValidationError
+from pydantic import MISSING
 
 from kora.ir.agent_chain import literal_parameter
 from kora.ir.agent_secrets import (
@@ -23,6 +23,7 @@ from kora.ir.agent_workspace import (
     repository_request,
     requires_repository,
     trusted_command,
+    valid_tool_setting,
 )
 from kora.ir.approval_defaults import validate_approval_defaults
 from kora.ir.approval_predicates import validate_approval_response_predicates
@@ -275,12 +276,22 @@ class InstallationChecks:
                 name,
             )
         if isinstance(config, AgentConfig) and config.model_fields_set & HARNESS_FIELDS:
-            if self.selection.personal:
+            if not self.selection.personal and config.tools is not MISSING:
+                self.refuse(
+                    "IR028",
+                    "Only Personal Codex or Pi supports an explicit tools setting.",
+                    path + ("config", "tools"),
+                    node,
+                    name,
+                )
+            elif self.selection.personal:
                 try:
+                    if not valid_tool_setting(config.model_dump(mode="json")):
+                        raise ValueError()
                     HarnessOptions.model_validate(
                         config.model_dump(include=set(HARNESS_FIELDS))
                     )
-                except ValidationError:
+                except ValueError:
                     self.refuse(
                         "IR028",
                         "Invalid personal harness options.",

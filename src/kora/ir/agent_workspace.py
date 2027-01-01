@@ -11,6 +11,7 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    StrictBool,
 )
 
 from kora.ir.config import (
@@ -40,6 +41,7 @@ def _features(values: tuple[str, ...] | list[str]) -> tuple[str, ...]:
 class HarnessOptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
+    tools: StrictBool | MISSING = MISSING
     disabled_features: (
         Annotated[
             tuple[Feature, ...] | list[Feature],
@@ -147,6 +149,34 @@ def _video_options(config: JsonObject, media: tuple[str, ...]) -> bool:
         and isinstance(provider, str)
         and re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", provider) is not None
     )
+
+
+def valid_tool_setting(config: JsonObject) -> bool:
+    if "tools" not in config:
+        return True
+    harness = config.get("harness")
+    if harness not in ("codex", "pi"):
+        return False
+    if config["tools"] is not False:
+        return config["tools"] is True
+    model = config.get("model")
+    return (
+        config.get("workspace") == {"repo": "local"}
+        and not config.get("mcp")
+        and not config.get("required_mcp")
+        and not config.get("skills")
+        and not config.get("media_provider")
+        and (not config.get("media") or config.get("media_mode") == "frames")
+        and (
+            harness == "codex"
+            or isinstance(model, str)
+            and pi_subscription_model(model)
+        )
+    )
+
+
+def pi_subscription_model(model: str) -> bool:
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model) is not None
 
 
 def local_options(config: JsonObject) -> bool:

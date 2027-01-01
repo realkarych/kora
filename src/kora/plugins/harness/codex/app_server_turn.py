@@ -38,6 +38,7 @@ class TurnFailure(StrEnum):
     DUPLICATE_COMPLETION = "turn_duplicate_completion"
     INVALID_INTERRUPT = "turn_invalid_interrupt"
     STOP_BEFORE_START = "turn_stop_before_start"
+    STOP_DURING_VALIDATION = "turn_stop_during_validation"
 
 
 class TurnError(Exception):
@@ -46,18 +47,19 @@ class TurnError(Exception):
         super().__init__(reason.value)
 
 
-async def wait_for_startup(
+async def wait_for_rpc(
     operation: Coroutine[object, object, _T],
     stop: asyncio.Event,
     *,
     prefer_reply: bool = False,
+    on_stop: TurnFailure = TurnFailure.STOP_BEFORE_START,
 ) -> _T:
     reading = asyncio.create_task(operation, name="codex-rpc-read")
     stopping = asyncio.create_task(stop.wait(), name="codex-rpc-stop")
     try:
         await asyncio.wait({reading, stopping}, return_when=asyncio.FIRST_COMPLETED)
         if not reading.done() or (stop.is_set() and not prefer_reply):
-            raise TurnError(TurnFailure.STOP_BEFORE_START)
+            raise TurnError(on_stop)
         return reading.result()
     finally:
         reading.cancel()
@@ -235,7 +237,7 @@ async def observe_app_server_turn(
     if stop is None or (before_start_write is None and stop.is_set()):
         reply = await start
     else:
-        reply = await wait_for_startup(start, stop, prefer_reply=True)
+        reply = await wait_for_rpc(start, stop, prefer_reply=True)
     turn_id = started_turn_id(reply)
     if validate_turn is not None:
         validate_turn(reply)
@@ -269,4 +271,15 @@ async def observe_app_server_turn(
         )
     while completion is None:
         await rpc.receive(deadline=deadline, observe=observe_pending)
+    if validate_turn is not None:
+        trailing = rpc.observe_trailing(deadline=deadline, observe=observe_pending)
+        if stop is None:
+            await trailing
+        else:
+            await wait_for_rpc(
+                trailing,
+                stop,
+                prefer_reply=True,
+                on_stop=TurnFailure.STOP_DURING_VALIDATION,
+            )
     return completion

@@ -191,7 +191,7 @@ class AgentPublication:
 @dataclass(frozen=True, slots=True)
 class AgentRecordRules:
     limits: GraphVersionIdentityLimits
-    source_digest: Callable[[str, str, str, str, str, str, str], str]
+    source_digest: Callable[[str, str, str, str, str, str, str, bool], str]
     team_namespace: str | None = None
     local_team: bool = False
 
@@ -364,6 +364,8 @@ class SessionProfile:
     harness: str
     personal: bool
     local_team: bool = False
+    tools_disabled: bool = False
+    expected_model: str | None = None
 
 
 def _report_topics(config: JsonObject) -> FeedbackTopics:
@@ -611,7 +613,17 @@ async def _contracts(
         raise AgentRecordsRefused()
     config = _object(_object(nodes[output_path[-2]]).get("config"))
     harness = required_text(config.get("harness")) if target["kind"] == "agent" else ""
-    profile = SessionProfile(harness, not team, local_team)
+    tools_disabled = target["kind"] == "agent" and config.get("tools") is False
+    if tools_disabled and (team or harness not in ("codex", "pi")):
+        raise AgentRecordsRefused()
+    expected_model = (
+        required_text(config.get("model"))
+        if tools_disabled and harness == "pi"
+        else None
+    )
+    profile = SessionProfile(
+        harness, not team, local_team, tools_disabled, expected_model
+    )
     return results, successor, profile, checked if checked_step else None
 
 
@@ -619,7 +631,7 @@ def _validation(
     target: RowMapping,
     artifacts: tuple[AgentArtifact, AgentArtifact],
     rules: AgentRecordRules,
-    harness: str,
+    profile: SessionProfile,
 ) -> JsonObject:
     descriptor = ClaimRequestDescriptor.model_validate(
         payload(target, "execution_request", MAX_REQUEST_DESCRIPTOR_BYTES)
@@ -645,6 +657,8 @@ def _validation(
             "result_digest": _digest(artifacts[1].digest),
         }
     model = required_text(artifacts[0].validation_result.get("model"))
+    if profile.expected_model is not None and profile.expected_model != model:
+        raise AgentRecordsRefused()
     source = rules.source_digest(
         required_text(target["attempt_id"]),
         required_text(target["node_path"]),
@@ -652,7 +666,8 @@ def _validation(
         model,
         artifacts[0].digest,
         artifacts[1].digest,
-        harness,
+        profile.harness,
+        profile.tools_disabled,
     )
     change = artifacts[0].change
     return {
@@ -871,7 +886,7 @@ async def _pair(
         summary_version=artifacts[0].version_id if target["kind"] == "agent" else None,
     )
     _check(target, run_id, artifacts, contracts)
-    expected = _validation(target, artifacts, rules, profile.harness)
+    expected = _validation(target, artifacts, rules, profile)
     if any(item.validation_result != expected for item in artifacts):
         raise AgentRecordsRefused()
     if change is not None:
@@ -1017,7 +1032,8 @@ def _usage(
         or (profile.local_team and billing == "api_key"),
     )
     if (
-        _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
+        (profile.tools_disabled and metadata.get("turns") != 1)
+        or _object(metadata.get("provenance")).get("worker_id") != target["worker_id"]
         or metadata.get("price_table_id") != target["price_table_id"]
         or metadata.get("billing_class") != billing
         or metadata.get("usage_coverage") != coverage.model_dump(mode="json")
@@ -1430,7 +1446,7 @@ async def publish_agent_records(
         ):
             raise AgentRecordsRefused()
         _check(target, claim.run_id, artifacts, contracts)
-        validation = _validation(target, artifacts, rules, profile.harness)
+        validation = _validation(target, artifacts, rules, profile)
         expected = {
             key: validation[key]
             for key in (

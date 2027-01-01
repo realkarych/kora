@@ -62,12 +62,12 @@ If needed, run `claude auth login` as that user and restart Personal with `kora 
 
 | Code | Cause | Fix |
 | --- | --- | --- |
-| `DSL003` | Unassigned `node.agent(...)`, missing input name, invalid path, or cycle | Assign the agent to a local variable and name each input, for example `inputs=[Input("data", PARAMS)]` |
+| `DSL003` | Unassigned `node.agent(...)`, missing input name, invalid path, cycle, or invalid `tools=False` options | Assign the agent to a local variable, name each input such as `inputs=[Input("data", PARAMS)]`, and limit `tools=False` to scratch Codex or Pi (with an unprefixed `model` on Pi) |
 | `DSL011` | Unknown node keyword or `retry` set on fixed `feedback_report` | Match the keyword spelling from the hint, remove `retry` from `kora.standalone.feedback_report`, and place retries on the upstream agent |
 | `DSL016` | Unknown graph decorator keyword, invalid import, more than 1,024 tokens, 64 KiB or 16 nesting levels, or a positional argument with `default=` in `Field(...)` | Use one [allowed import](./dsl.md#allowed-imports) per module and list each name once. Use `BaseModel` for compact [schemas](./schemas.md) and trim unused fields. |
 | `API003` in IR | Invalid document structure, such as an unknown node `kind` | Check `path` and `message` in `error.details.errors[]`. Compare the field with `kora compile graph.py --format json` output. |
 | `IR018` on `config.harness` | The requested client is unavailable | Check the named executable on the service’s `PATH` or set `KORA_PERSONAL_CLAUDE`, `KORA_PERSONAL_CODEX` or `KORA_PERSONAL_PI` and restart Personal. Team requires the pinned client. |
-| `IR028` | Disallowed personal option (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, secrets) or invalid `feedback_report` `topic` | Remove unsupported personal fields. In Kora 0.1.3, use only `billing` and `delivery` for `topic`. On `master`, require `topic` in each group and declare up to 128 distinct identifiers via `Literal`, `enum` or `const`. Each must match `[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}`. |
+| `IR028` | Disallowed personal option (`runtime.limits.budget_usd`, `tool_policy`, `sandbox`, `network_policy`, secrets), unsupported explicit `tools`, or invalid `feedback_report` `topic` | Remove unsupported personal fields and use `tools` only with Personal Codex or Pi and reserve `tools=False` for scratch steps. In Kora 0.1.3, use only `billing` and `delivery` for `topic`. On `master`, require `topic` in each group and declare up to 128 distinct identifiers via `Literal`, `enum` or `const`. Each must match `[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}`. |
 
 In raw IR, `secrets.aliases` maps names to references such as `{"API_TOKEN":"secret://env/API_TOKEN"}`. A node maps an environment name to an alias in `config.secret_env`. There is no `secrets.scope` field. Personal rejects even `"secrets":{}`. Omit it and never put secret values in a graph.
 
@@ -147,7 +147,7 @@ On `master` after v0.1.3, a failed Personal Pi or Codex attempt can also log `st
 | `protocol_response_invalid` | Kora could not read a frame, received an unexpected event or rejected the completion. |
 | `turn_failed` | Another failure interrupted the turn, for example during a tool inventory check. |
 
-For a Personal Codex refusal, `service.log` can also record `standalone.personal_codex_refused` with the same `run_id` and `attempt_id` and a bounded `reason` (`chatgpt_login_required`, `chatgpt_config_refused`, `chatgpt_thread_refused`, or `chatgpt_tools_refused`). This reason stays private in the service log and never includes server, plugin, tool names, paths, or exception text.
+For a Personal Codex refusal, `service.log` can also record `standalone.personal_codex_refused` with the same `run_id` and `attempt_id` and a bounded `reason` (`chatgpt_login_required`, `chatgpt_config_refused`, `chatgpt_thread_refused`, or `chatgpt_tools_refused`). That includes `tools=False` config, thread, settings and item refusals. This reason stays private in the service log and never includes server, plugin, tool names, paths, or exception text.
 
 The stage alone cannot identify the underlying cause. It appears only in the service log. A failed attempt can still have recorded usage. Check [run cost](./runs.md#cost) before deciding whether to retry.
 

@@ -469,3 +469,78 @@ async def test_final_response_model_with_unchanged_usage(
     assert row.model == sink.model == response
     assert (row.input_tokens, row.output_tokens) == (7, 11)
     assert sink.emissions == emissions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declare_empty", [False, True])
+async def test_one_tool_free_turn_requires_a_matching_subscription(
+    declare_empty: bool,
+) -> None:
+    events = _events()
+    system = events[3]["message"]
+    assert isinstance(system, dict)
+    if declare_empty:
+        system["toolsAdded"] = []
+    else:
+        del system["toolsAdded"]
+    reader = _reader(_wire(events))
+    sink = _Sink()
+
+    answer = await read_pi_turn(reader, sink, restricted_model="gpt-6-sol")
+
+    assert answer.turns == 1
+    assert sink.tools_disabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "violation",
+    [
+        "tools",
+        "no_system",
+        "extra_turn",
+        "provider",
+        "api",
+        "model",
+        "start_model",
+        "response_model",
+        "team",
+        "mcp",
+        "incomplete",
+    ],
+)
+async def test_unverified_turn_never_attests_tool_isolation(violation: str) -> None:
+    identity: JsonObject = {}
+    if violation in ("provider", "api", "model"):
+        identity[violation] = "different"
+    changes: JsonObject = {}
+    if violation == "response_model":
+        changes["responseModel"] = "different"
+    events = _events(identity, **changes)
+    system = events[3]["message"]
+    assistant = events[7]["message"]
+    assert isinstance(system, dict)
+    assert isinstance(assistant, dict)
+    if violation != "tools":
+        del system["toolsAdded"]
+    if violation == "start_model":
+        assistant["responseModel"] = "different"
+    if violation == "no_system":
+        del events[3:5]
+    if violation == "extra_turn":
+        events[-2:-2] = events[2:-2]
+    if violation == "incomplete":
+        events.pop()
+    reader = _reader(_wire(events))
+    sink = _Sink()
+
+    with pytest.raises(PersonalTurnError):
+        await read_pi_turn(
+            reader,
+            sink,
+            restricted_model="gpt-6-sol",
+            team=violation == "team",
+            mcp=violation == "mcp",
+        )
+
+    assert not sink.tools_disabled

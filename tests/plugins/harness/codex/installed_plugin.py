@@ -46,10 +46,14 @@ class RecordingStartupCall(StartupCall):
         super().observe_startup(notice)
 
     async def __call__(
-        self, method: str, params: dict[str, object]
+        self,
+        method: str,
+        params: dict[str, object],
+        *,
+        at_send: Callable[[Notification], None] | None = None,
     ) -> dict[str, object]:
         self.methods.append(method)
-        return await super().__call__(method, params)
+        return await super().__call__(method, params, at_send=at_send)
 
 
 def install_plugin(root: Path, home: Path, marker: Path) -> None:

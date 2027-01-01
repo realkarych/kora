@@ -8,6 +8,10 @@
         "^x-": {}
       },
       "properties": {
+        "tools": {
+          "title": "Tools",
+          "type": "boolean"
+        },
         "disabled_features": {
           "items": {
             "pattern": "^[a-z][a-z0-9_]{0,63}$",

@@ -28,6 +28,7 @@ from kora.standalone.agent_artifacts import (
     AgentArtifactError,
     AgentArtifacts,
 )
+from kora.standalone.personal_harness import VERSIONS
 from tests.api.support import api_capture, storage_dir
 from tests.engine.graph_inventory_cases import (
     complete_inventory,
@@ -437,3 +438,65 @@ async def test_sealed_request_is_bounded_and_replays_the_same_reference(
         root.joinpath(*content_path(saved.storage_ref.address)).read_bytes() == request
     )
     assert counts == (0, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("harness", "case"),
+    [
+        (harness, case)
+        for harness in ("codex", "pi")
+        for case in ("verified", "missing", "unexpected", "second_turn")
+    ]
+    + [("pi", "wrong_model")],
+)
+async def test_personal_output_requires_the_requested_tool_profile(
+    storage_dir: Path,
+    claim: WorkerClaim,
+    ctx: ProtocolContext,
+    session: JsonObject,
+    harness: str,
+    case: str,
+) -> None:
+    assert ctx.request_digest is not None
+    root = storage_dir / "store"
+    model = "example-model"
+    claim.resolved_config.update(harness=harness, model=model)
+    if case == "wrong_model":
+        claim.resolved_config["model"] = "selected-model"
+    if case != "unexpected":
+        claim.resolved_config["tools"] = False
+    metadata(session).update(
+        harness=harness,
+        turns=2 if case == "second_turn" else 1,
+        installed_version=VERSIONS[harness],
+    )
+    summary: JsonObject = {"text": "ok"}
+    binding = source_digest(
+        claim.attempt_id,
+        claim.node_path,
+        ctx.request_digest,
+        model,
+        sha256(encode_snapshot(summary)).hexdigest(),
+        sha256(encode_snapshot(session)).hexdigest(),
+        harness=harness,
+        tools_disabled=case != "missing",
+    )
+    store = AgentArtifacts(root)
+
+    if case == "verified":
+        saved = await store.save(
+            ctx, claim, summary, session, model=model, source_binding_digest=binding
+        )
+        reopened = AgentArtifacts(root)
+        loaded = [await read(reopened, ctx, item) for item in saved]
+
+        assert loaded == [summary, session]
+        assert await inventory(root, ctx) == (0, 2)
+    else:
+        with pytest.raises(AgentArtifactError):
+            await store.save(
+                ctx, claim, summary, session, model=model, source_binding_digest=binding
+            )
+
+        assert await inventory(root, ctx) == (0, 0)

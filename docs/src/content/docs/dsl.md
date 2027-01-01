@@ -140,9 +140,9 @@ Both `kora compile` and `kora deploy` return structured codes with line numbers 
 | Code | Meaning | Typical fix |
 | --- | --- | --- |
 | `DSL002` | Duplicate node ID in fixed or approval forms | Give every node a unique lowercase ID |
-| `DSL003` | Invalid input, port, path, retry policy, subgraph connection, or cycle | Check `inputs=[Input("data", PARAMS)]` or `Input("draft", first.summary)` and remove cycles |
+| `DSL003` | Invalid input, port, path, retry policy, subgraph connection, cycle, or unsupported `tools=False` combination | Check `inputs=[Input("data", PARAMS)]` or `Input("draft", first.summary)`, remove cycles, and use `tools=False` only on scratch Codex or Pi (with an unprefixed `model` on Pi) |
 | `DSL011` | Unsupported keyword argument on a node | Compare spelling with the diagnostic hint and remove `retry` from fixed `feedback_report` |
 | `DSL016` | Unknown graph decorator keyword.  Source size, 1,024-token cap, nesting limit, syntax, import, or Pydantic error | Check imports, use `BaseModel` for compact schemas, remove escapes, or fix unsupported model types |
 | `IR018` | The service cannot run this agent’s `harness` | In Personal, install the named client on `PATH` or configure its executable and restart. In Team, check the pinned client. |
 | `IR022` | Invalid inline JSON Schema or unresolved `$ref` | Fix schema keywords and keep references local |
-| `IR028` | Deployment profile mismatch, type incompatibility, or policy refusal | Remove tool policies on personal agents, restrict `feedback_report` topics, or match the service profile |
+| `IR028` | Deployment profile mismatch, type incompatibility, or policy refusal | Remove tool policies on personal agents, use `tools` only with Personal Codex or Pi and reserve `tools=False` for scratch steps, restrict `feedback_report` topics, or match the service profile |

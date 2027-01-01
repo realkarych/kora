@@ -281,6 +281,7 @@ DisabledFeatures = Annotated[
 
 
 class AgentConfig(IrRecord):
+    tools: StrictBool | MISSING = MISSING
     disabled_features: DisabledFeatures | MISSING = MISSING
     media: Annotated[Strings, Field(max_length=16)] | MISSING = MISSING
     media_mode: Literal["frames", "native"] | MISSING = MISSING

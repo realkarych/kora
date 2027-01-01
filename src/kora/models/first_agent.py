@@ -19,6 +19,7 @@ from kora.ir.agent_workspace import (
     local_options,
     pinned_workspace,
     repository_request,
+    valid_tool_setting,
 )
 from kora.ir.json import (
     JsonObject,
@@ -415,7 +416,7 @@ def _literal_request(
     }
     keys = set(AGENT_FIELDS)
     supplied = config.keys() & HARNESS_FIELDS
-    if team and supplied:
+    if (team and supplied) or not valid_tool_setting(config):
         raise FirstAgentMismatch()
     try:
         options = HarnessOptions.model_validate({key: config[key] for key in supplied})

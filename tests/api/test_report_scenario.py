@@ -1,9 +1,11 @@
 import asyncio
 import json
 import os
+import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
@@ -24,10 +26,12 @@ from kora.db.tables import (
     run_inputs,
     usage_record,
 )
+from kora.graph import CompiledGraph, compile_graph
 from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions, PersonalHarness
 from kora.ir.graph_json import ObjectReader
-from kora.ir.json import JsonObject
+from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref_json import canonical_bytes
+from kora.models.attempt_trace import AttemptTraceTurnsResponse
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.schedules import ScheduleCommand
@@ -36,7 +40,7 @@ from kora.plugins.harness.claude.personal import run_gated_claude_turn
 from kora.plugins.harness.claude.personal_stream import ClaudeUsageSink
 from kora.plugins.harness.codex.chatgpt import ChatGPTTurn
 from kora.plugins.harness.codex.personal import PersonalClosure, run_gated_chatgpt_turn
-from kora.plugins.harness.codex.personal_result import PersonalUsageSink
+from kora.plugins.harness.codex.personal_result import PersonalUsageSink, source_digest
 from kora.plugins.harness.pi.personal import PiUsageSink, run_gated_pi_turn
 from kora.plugins.harness.pi.personal_stream import MODEL as PI_MODEL
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -61,6 +65,7 @@ from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.claude.personal_peer import claude_peer
 from tests.plugins.harness.codex.test_personal import SERVER, server
 from tests.plugins.harness.pi.personal_peer import pi_peer
+from tests.plugins.harness.test_coding_media import JPEG_FRAME
 from tests.support.ci_progress import progress
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
@@ -113,6 +118,8 @@ def recorded_service(
     codex_frames: bytes | None = None,
     codex_script: str = SERVER,
     pi_frames: bytes | None = None,
+    pi_advertise_tools: bool | None = None,
+    pi_reported_model: str | None = None,
     projects: PersonalRepositories | None = None,
     additional_agents: dict[PersonalHarness, Path] | None = None,
     edit: Callable[[AgentWorkspace], None] | None = None,
@@ -169,9 +176,11 @@ def recorded_service(
             images=images,
             barrier=barrier,
             script=codex_script,
+            isolated=options.tools is False,
         )
         return await run_gated_chatgpt_turn(
             gate,
+            no_tools=options.tools is False,
             home=home,
             workspace=AgentWorkspace(
                 workspace,
@@ -215,8 +224,19 @@ def recorded_service(
         root, answer, barrier = next_turn(prompt)
         assert barrier is None
         assert not interrupt
+        video = worktree.video if worktree else None
+        images = worktree.images if worktree and video else ()
         gate = pi_peer(
-            root, prompt=prompt, schema=output_schema, answer=answer, frames=pi_frames
+            root,
+            prompt=prompt,
+            schema=output_schema,
+            answer=answer,
+            frames=pi_frames,
+            options=options,
+            images=images,
+            video=video,
+            advertise_tools=pi_advertise_tools,
+            reported_model=pi_reported_model,
         )
         return await run_gated_pi_turn(
             gate,
@@ -226,6 +246,13 @@ def recorded_service(
             deadline=deadline,
             stop=stop,
             closure=closure,
+            restricted_model=(
+                options.model
+                if options.tools is False and isinstance(options.model, str)
+                else None
+            ),
+            images=len(images),
+            video=video,
         )
 
     async def recorded_claude_turn(
@@ -931,3 +958,407 @@ async def test_typed_branch_runs_only_the_selected_check_and_preserves_usage(
         ("node.failed", "unknown_candidate_id"),
         ("attempt.failed", "unknown_candidate_id"),
     ]
+
+
+ISOLATED_FRAMES_GRAPH = """from pydantic import BaseModel
+
+from kora.graph import PARAMS, Input, MediaMode, Runtime, graph, node
+from kora.harness import GPT_5_4, Codex, Pi
+
+
+class VideoItem(BaseModel):
+    file: str
+
+
+class Notes(BaseModel):
+    finding: str
+
+
+class Summary(BaseModel):
+    verdict: str
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=VideoItem)
+def isolated_frames() -> None:
+    codex_read = node.agent(
+        "codex_read",
+        harness=Codex(tools={tools}),
+        inputs=[Input("item", PARAMS)],
+        media_mode=MediaMode.FRAMES,
+        media=["inputs.item.file"],
+        prompt="Inspect the staged frames.",
+        output_schema=Notes,
+    )
+    _pi_curate = node.agent(
+        "pi_curate",
+        harness=Pi(model=GPT_5_4, tools={tools}),
+        inputs=[Input("item", PARAMS), Input("notes", codex_read.summary)],
+        media_mode=MediaMode.FRAMES,
+        media=["inputs.item.file"],
+        prompt="Summarize the staged frames and notes.",
+        output_schema=Summary,
+    )
+"""
+
+
+def _frame_tools(root: Path) -> Path:
+    tools = root / "bin"
+    tools.mkdir()
+    for name, script in (
+        ("ffprobe", r'print("[FRAME]\n0.000000\n1280\n720\nyuv420p\n[/FRAME]")'),
+        ("ffmpeg", f"import sys\nsys.stdout.buffer.write({JPEG_FRAME!r})"),
+    ):
+        program = tools / name
+        program.write_text(f"#!{sys.executable}\n{script}\n")
+        program.chmod(0o700)
+    return tools
+
+
+async def _wait_terminal(client: KoraClient, run_id: str) -> str:
+    async with asyncio.timeout(40):
+        while True:
+            events = (await client.list_run_events("default", run_id)).response.items
+            for item in events:
+                if item.kind in ("run.succeeded", "run.failed"):
+                    return item.kind
+            await asyncio.sleep(0.05)
+
+
+def _frames_deploy(tmp_path: Path, name: str, *, tools: bool) -> DeployRequest:
+    source = tmp_path / f"{name}.py"
+    source.write_text(
+        ISOLATED_FRAMES_GRAPH.format(tools=str(tools)).replace(
+            "def isolated_frames()", f"def {name}()"
+        )
+    )
+    compiled = compile_graph(source)
+    assert isinstance(compiled, CompiledGraph), compiled
+    return DeployRequest(graph=name, ir=OpaqueObject(compiled.document), resources=())
+
+
+async def _prepare_frames_service(
+    storage_dir: Path,
+    api_capture: Capture,
+    answers: list[str],
+    *,
+    edit: Callable[[AgentWorkspace], None],
+    pi_advertise_tools: bool | None = None,
+    pi_reported_model: str | None = None,
+) -> tuple[Database, PersonalService, str, Path, asyncio.Queue[WorkerClaim]]:
+    root = storage_dir.resolve()
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential is not None
+    media = root / "media"
+    (media / "demo").mkdir(parents=True)
+    (media / "demo" / "clip.mp4").write_bytes(b"\x00\x00\x00\x14ftypisom" + bytes(8))
+    tools = _frame_tools(root)
+    pi_bin = storage_dir / "unused-pi"
+    for binary in (storage_dir / "unused", pi_bin):
+        binary.write_bytes(b"recorded")
+        binary.chmod(0o700)
+    delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        answers,
+        [],
+        delivered,
+        pi_advertise_tools=pi_advertise_tools,
+        pi_reported_model=pi_reported_model,
+        projects=PersonalRepositories(search_path=str(tools)),
+        additional_agents={"pi": pi_bin},
+        edit=edit,
+        environment={"KORA_MEDIA_ROOT": str(media), "HOME": str(root)},
+    )
+    return database, service, issued.cli_credential, media, delivered
+
+
+@pytest.mark.asyncio
+async def test_isolated_codex_and_pi_frames_verify_results_and_refuse_mismatch(
+    tmp_path: Path,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    isolated_deploy = _frames_deploy(tmp_path, "isolated_frames", tools=False)
+    enabled_deploy = _frames_deploy(tmp_path, "enabled_frames", tools=True)
+    staged: list[Path] = []
+    frame_bytes: list[bytes] = []
+
+    def inspect(space: AgentWorkspace) -> None:
+        assert space.video is not None
+        assert space.video.mode == "frames"
+        assert space.video.source is None
+        assert not space.media
+        assert not space.skills
+        assert not space.mcp
+        (frame,) = space.images
+        assert frame.stat().st_mode & 0o777 == 0o400
+        frame_bytes.append(frame.read_bytes())
+        staged.append(frame)
+
+    answers = [
+        '{"finding":"frame verified"}',
+        '{"verdict":"isolated ok"}',
+        '{"finding":"enabled frame"}',
+        '{"verdict":"enabled ok"}',
+    ]
+    params = OpaqueObject({"file": "demo/clip.mp4"})
+    database, service, credential, media, delivered = await _prepare_frames_service(
+        storage_dir, api_capture, answers, edit=inspect
+    )
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", credential, asgi_app=app) as operator,
+        ):
+            await service.recover()
+            ready = await operator.preflight("default", isolated_deploy)
+            assert ready.response.installation.valid, ready.response.installation
+            await operator.deploy("default", isolated_deploy)
+            await operator.deploy("default", enabled_deploy)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(service.run())
+                try:
+                    iso_start = (
+                        await operator.trigger(
+                            "default",
+                            "isolated_frames",
+                            TriggerRequest(params=params),
+                            "iso-1",
+                        )
+                    ).response
+                    assert isinstance(iso_start, AcceptedRun)
+                    codex_claim = await asyncio.wait_for(delivered.get(), 40)
+                    pi_claim = await asyncio.wait_for(delivered.get(), 40)
+                    iso_status = await _wait_terminal(operator, iso_start.run_id)
+                    en_start = (
+                        await operator.trigger(
+                            "default",
+                            "enabled_frames",
+                            TriggerRequest(params=params),
+                            "en-1",
+                        )
+                    ).response
+                    assert isinstance(en_start, AcceptedRun)
+                    await asyncio.wait_for(delivered.get(), 40)
+                    await asyncio.wait_for(delivered.get(), 40)
+                    en_status = await _wait_terminal(operator, en_start.run_id)
+                finally:
+                    service.stop()
+
+            iso_result = (
+                await operator.get_run_result("default", iso_start.run_id)
+            ).response
+            en_result = (
+                await operator.get_run_result("default", en_start.run_id)
+            ).response
+            iso_artifacts = (
+                await operator.list_run_artifacts("default", iso_start.run_id)
+            ).response.items
+            traces = {
+                claim.node_path: (
+                    await operator.attempt_trace(
+                        "default",
+                        iso_start.run_id,
+                        "att_" + claim.attempt_id,
+                        view="turns",
+                    )
+                ).response
+                for claim in (codex_claim, pi_claim)
+            }
+            async with database.read_transaction() as reader:
+                saved_rows = (
+                    (
+                        await reader.execute(
+                            select(
+                                artifact_version.c.id,
+                                artifact_version.c.attempt_id,
+                                artifact_version.c.output_name,
+                                artifact_version.c.digest,
+                                artifact_version.c.validation_result,
+                            ).where(artifact_version.c.run_id == iso_start.run_id[4:])
+                        )
+                    )
+                    .mappings()
+                    .all()
+                )
+                pi_request = await reader.scalar(
+                    select(attempt.c.execution_request).where(
+                        attempt.c.id == pi_claim.attempt_id
+                    )
+                )
+            pi_request_data = parse_json_object(pi_request)
+            request_digest = pi_request_data["digest"]
+            assert isinstance(request_digest, str)
+            pi_summary = next(
+                row
+                for row in saved_rows
+                if row["attempt_id"] == pi_claim.attempt_id
+                and row["output_name"] == "summary"
+            )
+            pi_session = next(
+                row
+                for row in saved_rows
+                if row["attempt_id"] == pi_claim.attempt_id
+                and row["output_name"] == "session"
+            )
+            original_validation = dict(pi_summary["validation_result"])
+            expected_isolated_binding = source_digest(
+                pi_claim.attempt_id,
+                "pi_curate",
+                request_digest,
+                "gpt-5.4",
+                pi_summary["digest"].removeprefix("sha256:"),
+                pi_session["digest"].removeprefix("sha256:"),
+                harness="pi",
+                tools_disabled=True,
+            )
+            non_isolated_binding = source_digest(
+                pi_claim.attempt_id,
+                "pi_curate",
+                request_digest,
+                "gpt-5.4",
+                pi_summary["digest"].removeprefix("sha256:"),
+                pi_session["digest"].removeprefix("sha256:"),
+                harness="pi",
+                tools_disabled=False,
+            )
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(artifact_version)
+                    .where(artifact_version.c.attempt_id == pi_claim.attempt_id)
+                    .values(
+                        validation_result={
+                            **original_validation,
+                            "source_binding_digest": non_isolated_binding,
+                        }
+                    )
+                )
+            with pytest.raises(ApiError) as non_isolated_read:
+                await operator.get_run_result("default", iso_start.run_id)
+            wrong_model_binding = source_digest(
+                pi_claim.attempt_id,
+                "pi_curate",
+                request_digest,
+                "other-model",
+                pi_summary["digest"].removeprefix("sha256:"),
+                pi_session["digest"].removeprefix("sha256:"),
+                harness="pi",
+                tools_disabled=True,
+            )
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(artifact_version)
+                    .where(artifact_version.c.attempt_id == pi_claim.attempt_id)
+                    .values(
+                        validation_result={
+                            **original_validation,
+                            "model": "other-model",
+                            "source_binding_digest": wrong_model_binding,
+                        }
+                    )
+                )
+            with pytest.raises(ApiError) as wrong_model_read:
+                await operator.get_run_result("default", iso_start.run_id)
+            async with database.transaction() as writer:
+                await writer.execute(
+                    update(artifact_version)
+                    .where(artifact_version.c.attempt_id == pi_claim.attempt_id)
+                    .values(validation_result=original_validation)
+                )
+            restored = (
+                await operator.get_run_result("default", iso_start.run_id)
+            ).response
+    finally:
+        await database.close_sqlite_serving()
+
+    assert iso_status == en_status == "run.succeeded"
+    assert (codex_claim.node_path, pi_claim.node_path) == ("codex_read", "pi_curate")
+    assert frame_bytes == [JPEG_FRAME] * 4
+    assert not any(path.exists() for path in staged)
+    assert iso_result.output == {"verdict": "isolated ok"}
+    assert en_result.output == {"verdict": "enabled ok"}
+    assert restored.output == iso_result.output
+    assert {row.model for row in iso_result.usage} == {"fixture", "gpt-5.4"}
+    assert all(row.billing_class == "subscription" for row in iso_result.usage)
+    assert len(iso_artifacts) == 4
+    assert original_validation["model"] == "gpt-5.4"
+    assert original_validation["source_binding_digest"] == expected_isolated_binding
+    assert original_validation["source_binding_digest"] != non_isolated_binding
+    assert non_isolated_read.value.status == 503
+    assert wrong_model_read.value.status == 503
+    label = "Image 1 at 0.000000 s SHA-256 " + sha256(JPEG_FRAME).hexdigest()
+    for path in ("codex_read", "pi_curate"):
+        page = traces[path]
+        assert isinstance(page, AttemptTraceTurnsResponse)
+        text = page.model_dump_json()
+        assert label in text
+        assert "Video mode frames. Audio was not inspected." in text
+        assert str(media) not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("violation", ["advertised_tools", "wrong_model"])
+async def test_isolated_pi_frames_refuses_inconsistent_peer_without_publishing(
+    violation: Literal["advertised_tools", "wrong_model"],
+    tmp_path: Path,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+) -> None:
+    deploy = _frames_deploy(tmp_path, "isolated_frames", tools=False)
+    database, service, credential, _, delivered = await _prepare_frames_service(
+        storage_dir,
+        api_capture,
+        ['{"finding":"frame verified"}', '{"verdict":"should fail"}'],
+        edit=lambda _: None,
+        pi_advertise_tools=True if violation == "advertised_tools" else None,
+        pi_reported_model="other-model" if violation == "wrong_model" else None,
+    )
+    app = service.application(preparer)
+    try:
+        async with (
+            lifespan(app),
+            KoraClient("http://127.0.0.1", credential, asgi_app=app) as operator,
+        ):
+            await service.recover()
+            await operator.deploy("default", deploy)
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(service.run())
+                try:
+                    start = (
+                        await operator.trigger(
+                            "default",
+                            "isolated_frames",
+                            TriggerRequest(
+                                params=OpaqueObject({"file": "demo/clip.mp4"})
+                            ),
+                            f"bad-{violation}",
+                        )
+                    ).response
+                    assert isinstance(start, AcceptedRun)
+                    codex_claim = await asyncio.wait_for(delivered.get(), 40)
+                    pi_claim = await asyncio.wait_for(delivered.get(), 40)
+                    status = await _wait_terminal(operator, start.run_id)
+                finally:
+                    service.stop()
+
+            with pytest.raises(ApiError) as missing_result:
+                await operator.get_run_result("default", start.run_id)
+            artifacts = (
+                await operator.list_run_artifacts("default", start.run_id)
+            ).response.items
+    finally:
+        await database.close_sqlite_serving()
+
+    assert status == "run.failed"
+    assert (codex_claim.node_path, pi_claim.node_path) == ("codex_read", "pi_curate")
+    assert missing_result.value.status == 409
+    assert {item.node_path for item in artifacts} == {"codex_read"}

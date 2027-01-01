@@ -235,6 +235,11 @@ def _session_bytes(
         or not isinstance(harness := metadata.get("harness"), str)
         or harness not in VERSIONS
         or metadata.get("installed_version") != VERSIONS[harness]
+        or claim.resolved_config.get("tools") is False
+        and (
+            metadata.get("turns") != 1
+            or metadata.get("billing_class") != "subscription"
+        )
         or value.get("transcript") != {"capture": "unavailable"}
     ):
         raise AgentArtifactError()
@@ -539,6 +544,12 @@ class AgentArtifacts:
             native, session_contract = _contract(claim, "session", "AgentSession")
             summary_bytes = _summary_bytes(structured, summary, ctx, claim)
             session_bytes = _session_bytes(native, session, ctx, claim)
+            if (
+                claim.resolved_config.get("tools") is False
+                and claim.resolved_config.get("harness") == "pi"
+                and claim.resolved_config.get("model") != model
+            ):
+                raise AgentArtifactError()
             if source_binding_digest != source_digest(
                 claim.attempt_id,
                 claim.node_path,
@@ -547,6 +558,7 @@ class AgentArtifacts:
                 sha256(summary_bytes).hexdigest(),
                 sha256(session_bytes).hexdigest(),
                 harness=str(claim.resolved_config["harness"]),
+                tools_disabled=claim.resolved_config.get("tools") is False,
             ):
                 raise AgentArtifactError()
         except (

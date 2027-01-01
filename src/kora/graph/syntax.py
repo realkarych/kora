@@ -56,6 +56,7 @@ from kora.ir.agent_workspace import (
     pinned_workspace,
     project_name,
     trusted_command_report_schema,
+    valid_tool_setting,
 )
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
@@ -805,9 +806,15 @@ def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
         )
     options: JsonObject = {}
     for key, item in fields(
-        value, set(), optional=("model", "effort", "temperature", "disabled_features")
+        value,
+        set(),
+        optional=("model", "effort", "temperature", "disabled_features", "tools"),
     ).items():
-        if (
+        if key == "tools":
+            if not isinstance(item, ast.Constant) or not isinstance(item.value, bool):
+                raise SourceRefusal("Use True or False for tools.", item.lineno)
+            options[key] = item.value
+        elif (
             key == "disabled_features"
             and isinstance(item, ast.List)
             and name == "Codex"
@@ -841,6 +848,20 @@ def local_harness(value: ast.expr) -> tuple[str, JsonObject]:
     return name.lower(), parsed.model_dump(mode="json")
 
 
+def _agent_options(
+    config: dict[str, ast.expr], name: str, settings: JsonObject
+) -> JsonObject:
+    options = {**_workspace_config(config), **settings}
+    if not valid_tool_setting({"harness": name, **options}):
+        raise SourceRefusal(
+            "Use tools=False on scratch Codex or Pi with text, images or frames. "
+            "Name the Pi model without a provider prefix.",
+            config["harness"].lineno,
+            "DSL003",
+        )
+    return options
+
+
 def parameter_agent(
     statement: ast.stmt,
     reserved_names: frozenset[str],
@@ -870,7 +891,7 @@ def parameter_agent(
         binding,
         agent(call, config, commit_reference=False, selected=name),
         output_schema,
-        {**_workspace_config(config), **options},
+        _agent_options(config, name, options),
     )
 
 
@@ -2581,6 +2602,12 @@ def _bind_workspace(
                 "The change must match the workspace.", config["inputs"].lineno
             )
         raw["workspace"] = {**expected, "from_ref": "inputs.change"}
+        if not valid_tool_setting(raw):
+            raise SourceRefusal(
+                "Use tools=False only on steps without a Git workspace.",
+                config["inputs"].lineno,
+                "DSL003",
+            )
     if "timeout_seconds" in raw and pinned_workspace(raw) is None:
         raise SourceRefusal(
             "Use a registered workspace or a change.", config["inputs"].lineno
@@ -2980,9 +3007,8 @@ def _dag_nodes(
                 selected, settings = local_harness(config["harness"])
                 declaration["config"] = {
                     "harness": selected,
-                    **settings,
+                    **_agent_options(config, selected, settings),
                     "prompt": literal(config["prompt"], call.lineno),
-                    **_workspace_config(config),
                     "output_schema": schema,
                 }
             else:

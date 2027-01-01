@@ -140,6 +140,7 @@ def _check_permissions(agent: AgentConfig) -> None:
         or network.extensions
         or network.egress is MISSING
         or agent.mcp is True
+        or agent.tools is not MISSING
         or agent.trust_repo_config is True
     ):
         raise AgentRefused("unsupported agent policy")

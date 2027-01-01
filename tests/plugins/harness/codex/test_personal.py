@@ -10,7 +10,9 @@ import pytest
 from pydantic import ValidationError
 
 from kora.conformance.harness import ConformanceSink, Trace
+from kora.graph import CompiledGraph, compile_graph
 from kora.harness import Claude, Codex, Pi
+from kora.ir.agent_workspace import HARNESS_FIELDS, HarnessOptions
 from kora.ir.json import JsonObject
 from kora.plugins.harness.codex.chatgpt import (
     DISABLED_FEATURES,
@@ -25,10 +27,12 @@ from kora.plugins.harness.codex.personal import (
     FRAME_BYTES,
     PersonalClosure,
     PersonalTurnError,
+    TurnStage,
     personal_launch,
     run_gated_chatgpt_turn,
     run_personal_turn,
 )
+from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.evidence import (
     EvidenceScope,
@@ -56,7 +60,11 @@ from tests.plugins.harness.codex.test_app_server_turn import (
     frame,
 )
 from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
-from tests.plugins.harness.codex.test_chatgpt import configuration, thread
+from tests.plugins.harness.codex.test_chatgpt import (
+    configuration,
+    thread,
+    thread_settings,
+)
 from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
 from tests.protocols.runtime_documents import ATTEMPT, grant, grant_snapshot
 from tests.support.local_peers import identity_of
@@ -79,20 +87,32 @@ assert request("account/read") == {"refreshToken":False}
 send("account")
 request("config/read")
 send("config")
-assert request("plugin/installed") == {"cwds":[]}
-send("plugins")
+if not responses.get("isolated"):
+    assert request("plugin/installed") == {"cwds":[]}
+    send("plugins")
 """
 WORKSPACE_STARTUP = (
     SERVER_STARTUP
     + """
 start = request("thread/start")
-assert start["config"] == {"features.apps":False}
-assert start["environments"] == [{
-    "environmentId":"local","cwd":os.getcwd(),"runtimeWorkspaceRoots":[os.getcwd()]
-}]
-assert start["sandbox"] == "workspace-write"
-assert start["approvalPolicy"] == "never"
-assert "baseInstructions" not in start
+if responses["isolated"]:
+    assert start["cwd"] == os.getcwd() and start["ephemeral"] is True
+    assert start["isolatedDynamicTools"] is True and start["dynamicTools"] == []
+    assert start["environments"] == start["runtimeWorkspaceRoots"] == []
+    assert start["selectedCapabilityRoots"] == [] and start["useSearchMcp"] is False
+    assert start["approvalPolicy"] == "on-request" and start["sandbox"] == "read-only"
+    assert start["config"] == {
+        "features.apps":False, "features.plugins":False, "web_search":"disabled"
+    }
+    assert responses["prompt"] not in json.dumps(start)
+else:
+    assert start["config"] == {"features.apps":False}
+    assert start["environments"] == [{
+        "environmentId":"local","cwd":os.getcwd(),"runtimeWorkspaceRoots":[os.getcwd()]
+    }]
+    assert start["sandbox"] == "workspace-write"
+    assert start["approvalPolicy"] == "never"
+    assert "baseInstructions" not in start
 send("thread")
 request("mcpServerStatus/list")
 send("tools")
@@ -148,11 +168,10 @@ class Sink(ConformanceSink):
         self.used.set()
 
 
-def server(
+def _responses(
     root: Path,
     home: Path,
     workspace: Path,
-    mode: str,
     *,
     prompt: str = "first run",
     schema: JsonObject | None = None,
@@ -162,20 +181,46 @@ def server(
     barrier: tuple[str, int] | None = None,
     error_code: str | None = None,
     images: tuple[Path, ...] = (),
-    script: str = SERVER,
-) -> GatedProcess:
-    launch = personal_launch(
-        Path(sys.executable),
-        home,
-        root,
-        AgentWorkspace.scratch(workspace, "/usr/bin:/bin"),
-    )
+    isolated: bool = False,
+    reasoning_effort: object = None,
+) -> dict[str, object]:
     usage = notice(FIRST, thread_id=THREAD_ID, turn_id=TURN)
 
     def reply(index: int, value: object) -> str:
         return frame({"id": index, "result": value}).decode()
 
-    responses = {
+    config = configuration(root / "scratch")
+    started = thread(workspace)
+    thread_request = 4 if isolated else 5
+    if isolated:
+        config.update(
+            approval_policy="on-request",
+            sandbox_mode="read-only",
+            web_search="disabled",
+        )
+        fields(config["sandbox_workspace_write"])["network_access"] = False
+        fields(config["features"]).update(
+            dict.fromkeys((*DISABLED_FEATURES, "view_image"), False)
+        )
+        started.update(
+            approvalPolicy="on-request",
+            sandbox={"type": "readOnly", "networkAccess": False},
+            runtimeWorkspaceRoots=[],
+            isolatedDynamicTools=True,
+            instructionSources=[],
+            activePermissionProfile=None,
+            **(
+                {}
+                if reasoning_effort is None
+                else {"reasoningEffort": reasoning_effort}
+            ),
+        )
+        fields(started["thread"]).update(
+            environments=[], status={"type": "idle"}, attachedToThreadId=None
+        )
+
+    responses: dict[str, object] = {
+        "isolated": isolated,
         "barrier": barrier,
         "images": list(map(str, images)),
         "prompt": prompt,
@@ -193,11 +238,11 @@ def server(
         "account": reply(
             2, {"requiresOpenaiAuth": True, "account": {"type": "chatgpt"}}
         ),
-        "config": reply(3, {"config": configuration(root / "scratch")}),
+        "config": reply(3, {"config": config}),
         "plugins": reply(4, {"marketplaces": []}),
-        "thread": reply(5, thread(workspace)),
-        "tools": reply(6, {"data": [], "nextCursor": None}),
-        "turn": reply(7, STARTED if turn_reply is None else turn_reply)
+        "thread": reply(thread_request, started),
+        "tools": reply(thread_request + 1, {"data": [], "nextCursor": None}),
+        "turn": reply(thread_request + 2, STARTED if turn_reply is None else turn_reply)
         + frame({"method": usage.method, "params": usage.params}).decode(),
         "answer": completed(
             thread=THREAD_ID, status="failed", error=detail(error_code)
@@ -206,11 +251,53 @@ def server(
         else terminal_frame(
             terminal_params([item(answer)], thread=THREAD_ID, turn=TURN)
         ).decode(),
-        "interrupt": reply(8, {})
+        "interrupt": reply(thread_request + 3, {})
         + completed(thread=THREAD_ID, status="interrupted").decode(),
     }
     if answer_frames is not None:
         responses["answer"] = answer_frames.decode()
+    return responses
+
+
+def server(
+    root: Path,
+    home: Path,
+    workspace: Path,
+    mode: str,
+    *,
+    prompt: str = "first run",
+    schema: JsonObject | None = None,
+    answer: str = '{"id":1}',
+    answer_frames: bytes | None = None,
+    turn_reply: dict[str, object] | None = None,
+    barrier: tuple[str, int] | None = None,
+    error_code: str | None = None,
+    images: tuple[Path, ...] = (),
+    script: str = SERVER,
+    isolated: bool = False,
+    reasoning_effort: object = None,
+) -> GatedProcess:
+    launch = personal_launch(
+        Path(sys.executable),
+        home,
+        root,
+        AgentWorkspace.scratch(workspace, "/usr/bin:/bin"),
+    )
+    responses = _responses(
+        root,
+        home,
+        workspace,
+        prompt=prompt,
+        schema=schema,
+        answer=answer,
+        answer_frames=answer_frames,
+        turn_reply=turn_reply,
+        barrier=barrier,
+        error_code=error_code,
+        images=images,
+        isolated=isolated,
+        reasoning_effort=reasoning_effort,
+    )
     encoded = json.dumps(responses)
     chunks = (encoded[index : index + 65536] for index in range(0, len(encoded), 65536))
     argv = (sys.executable, "-I", "-c", script, *chunks, mode)
@@ -639,3 +726,236 @@ def test_team_keeps_locked_profile_and_refuses_plugin_servers(tmp_path: Path) ->
     assert not any(flag == "--enable" and name in TEAM_DISABLED for flag, name in pairs)
     assert "skills.bundled.enabled=false" in launch.argv
     assert "include_apps_instructions=false" in launch.argv
+
+
+@pytest.mark.parametrize("requested_effort", [None, "medium"])
+@pytest.mark.asyncio
+async def test_gated_no_tools_turn_checks_requested_effort_on_settings_update(
+    tmp_path: Path, requested_effort: str | None
+) -> None:
+    root = tmp_path.resolve()
+    home, workspace = root / "home", root / "workspace"
+    sink, stop = Sink(), asyncio.Event()
+    settings_notice = thread_settings(cwd=str(workspace), service_tier=None)
+    answer_frames = settings_notice
+    if requested_effort is None:
+        answer_frames += terminal_frame(
+            terminal_params([item('{"id": 1}')], thread=THREAD_ID, turn=TURN)
+        )
+    gate = server(
+        root,
+        home,
+        workspace,
+        "complete",
+        isolated=True,
+        answer_frames=answer_frames,
+        reasoning_effort="medium" if requested_effort == "medium" else None,
+    )
+    call = run_gated_chatgpt_turn(
+        gate,
+        home=home,
+        workspace=AgentWorkspace(workspace, (), (), "/usr/bin:/bin", False),
+        scratch=root / "scratch",
+        prompt="first run",
+        output_schema={"type": "object"},
+        sink=sink,
+        deadline=asyncio.get_running_loop().time() + 10,
+        stop=stop,
+        no_tools=True,
+        requested_effort=requested_effort,
+    )
+
+    if requested_effort is None:
+        turn = await call
+        assert turn.tools_disabled is True
+        assert turn.result.output is not None
+        assert turn.result.output.value == {"id": 1}
+    else:
+        with pytest.raises(PersonalTurnError) as refused:
+            await call
+        assert str(refused.value) == "chatgpt_tools_refused"
+    assert gate.closed
+
+
+ROLE_SERVER = """
+import json, os, sys
+paths = {
+    "__ROOT__/scratch": os.environ["TMPDIR"],
+    "__HOME__": os.environ["CODEX_HOME"],
+    "__WORK__": os.getcwd(),
+}
+seen = []
+def exchange(method, key):
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    message = json.loads(line)
+    seen.append(message["method"])
+    with open(trace, "w") as log:
+        json.dump({"argv":sys.argv[1:], "methods":seen}, log)
+    assert message["method"] == method
+    if key:
+        data = responses[key]
+        for marker, value in paths.items():
+            data = data.replace(marker, json.dumps(value)[1:-1])
+        sys.stdout.write(data)
+        sys.stdout.flush()
+exchange("initialize", "init")
+exchange("initialized", None)
+exchange("account/read", "account")
+exchange("config/read", "config")
+exchange("thread/start", "thread")
+exchange("mcpServerStatus/list", "tools")
+exchange("turn/start", "reply")
+assert not sys.stdin.read()
+"""
+
+
+def role_server(
+    root: Path, trace: Path, effort: str, changed: str | None, error: str | None
+) -> Path:
+    responses = _responses(
+        Path("__ROOT__"),
+        Path("__HOME__"),
+        Path("__WORK__"),
+        isolated=True,
+        reasoning_effort=effort,
+    )
+    if changed is not None:
+        responses["reply"] = thread_settings(
+            cwd="__WORK__",
+            service_tier=None,
+            effort=changed,
+            reasoning_effort=changed,
+        ).decode()
+        if error is None:
+            responses["reply"] = (
+                f"{responses['reply']}{responses['turn']}{responses['answer']}"
+            )
+    executable = root / "fake-codex"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        f"responses = {responses!r}\n"
+        f"trace = {str(trace)!r}\n" + ROLE_SERVER
+    )
+    executable.chmod(0o700)
+    return executable
+
+
+@pytest.mark.parametrize(
+    ("role_harness", "start_effort", "pre_reply_effort", "expected_error"),
+    [
+        (
+            'Codex(tools=False, effort="medium")',
+            "low",
+            None,
+            "chatgpt_thread_refused",
+        ),
+        (
+            'Codex(tools=False, effort="medium")',
+            "medium",
+            "low",
+            "chatgpt_tools_refused",
+        ),
+        (
+            'Codex(tools=False, effort="medium")',
+            "medium",
+            "medium",
+            None,
+        ),
+        (
+            "Codex(tools=False)",
+            "astra custom",
+            "low",
+            None,
+        ),
+    ],
+    ids=[
+        "explicit-start-mismatch-no-notice",
+        "explicit-pre-reply-mismatch",
+        "explicit-pre-reply-match",
+        "implicit-nonstandard-start-and-pre-reply",
+    ],
+)
+@pytest.mark.asyncio
+async def test_graph_role_no_tools_effort_checks_start_and_pre_reply_settings(
+    tmp_path: Path,
+    role_harness: str,
+    start_effort: str,
+    pre_reply_effort: str | None,
+    expected_error: str | None,
+) -> None:
+    root = tmp_path.resolve()
+    home_parent = root / "user-home"
+    (home_parent / ".codex").mkdir(parents=True)
+    graph_file = root / "graph.py"
+    graph_file.write_text(f"""
+from pydantic import BaseModel
+from kora.graph import Input, PARAMS, Runtime, graph, node
+from kora.harness import Codex
+
+class Note(BaseModel):
+    id: int
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def isolated_role() -> None:
+    review = node.agent(
+        "review", harness={role_harness}, prompt="first run",
+        inputs=[Input("data", PARAMS)], output_schema=Note,
+    )
+""")
+    compiled = compile_graph(graph_file)
+    assert isinstance(compiled, CompiledGraph)
+    graph_section = fields(compiled.document.get("graph"))
+    review = fields(fields(graph_section.get("nodes")).get("review"))
+    config = fields(review.get("config"))
+    options = HarnessOptions.model_validate(
+        {key: config[key] for key in config.keys() & HARNESS_FIELDS}
+    )
+    trace_file = root / "codex-trace.json"
+    fake_codex = role_server(
+        root, trace_file, start_effort, pre_reply_effort, expected_error
+    )
+    sink, stop = Sink(), asyncio.Event()
+    prior = os.environ.get("HOME")
+    os.environ["HOME"] = str(home_parent)
+    try:
+        call = run_personal_turn(
+            executable=fake_codex,
+            prompt="first run",
+            output_schema={"type": "object"},
+            sink=sink,
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=stop,
+            search_path="/usr/bin:/bin",
+            options=options,
+        )
+
+        if expected_error is None:
+            turn = await call
+            assert turn.tools_disabled is True
+            assert turn.result.output is not None
+            assert turn.result.output.value == {"id": 1}
+        else:
+            with pytest.raises(PersonalTurnError) as refused:
+                await call
+            assert str(refused.value) == expected_error
+            assert refused.value.stage is TurnStage.TURN_FAILED
+    finally:
+        if prior is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = prior
+
+    recorded = json.loads(trace_file.read_text(encoding="utf-8"))
+    if "effort=" in role_harness:
+        assert 'model_reasoning_effort="medium"' in recorded["argv"]
+    else:
+        assert not any(
+            arg.startswith("model_reasoning_effort=") for arg in recorded["argv"]
+        )
+    if expected_error == "chatgpt_thread_refused":
+        assert "mcpServerStatus/list" not in recorded["methods"]
+        assert "turn/start" not in recorded["methods"]
+    else:
+        assert "turn/start" in recorded["methods"]
