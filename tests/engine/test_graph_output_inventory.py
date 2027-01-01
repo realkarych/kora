@@ -42,7 +42,10 @@ from kora.engine.graph_type_references import array_text
 from kora.ir.agent_session_view import published_object
 from kora.ir.json import JsonObject
 from kora.ir.output_schemas import validate_output_schemas
+from kora.ir.schema_validation import validate_schema
 from kora.ir.standard_output_preparation import prepare_standard_output
+from kora.ir.structured_schema_evaluation_policy import PARAMETERS, POLICY
+from kora.ir.structured_schema_preparation import prepare_structured_schema_input
 from kora.protocols.effective_artifact_type import EffectiveRefusal
 from tests.api.deployment_cases import skeleton_ir
 from tests.engine.graph_inventory_cases import (
@@ -733,3 +736,151 @@ def test_observer_preserves_occupied_slot_and_clears_after_refusal() -> None:
     assert incumbent is after_nested
     assert failure.value.reason is GraphValueFailure.BUDGET
     assert sys.getprofile() is None
+
+
+def test_inventory_read_reuses_reference_free_inline_schemas_within_one_read() -> None:
+    raw = output_document("agent")
+    shared_schema: JsonObject = {
+        "type": "object",
+        "properties": {"answer": {"type": "string", "minLength": 1}},
+        "required": ["answer"],
+        "additionalProperties": False,
+    }
+    first_agent = child(raw, "graph", "nodes", "producer")
+    child(first_agent, "outputs", "value")["schema"] = dict(shared_schema)
+    child(first_agent, "config")["output_schema"] = dict(shared_schema)
+    second_agent = output_document("agent")
+    child(second_agent, "graph", "nodes", "producer", "outputs", "value")["schema"] = (
+        dict(shared_schema)
+    )
+    child(raw, "graph", "nodes")["second"] = child(
+        second_agent, "graph", "nodes", "producer"
+    )
+    human_one = output_document("human_input")
+    human_two = output_document("human_input")
+    child(raw, "graph", "nodes")["approve_one"] = child(
+        human_one, "graph", "nodes", "producer"
+    )
+    child(raw, "graph", "nodes")["approve_two"] = child(
+        human_two, "graph", "nodes", "producer"
+    )
+    arguments = inventory_arguments(raw)
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    owners = (
+        validate_schema.__code__,
+        prepare_standard_output.__code__,
+    )
+
+    with observe_calls(owners) as first_counts:
+        first_restored = read_graph_output_inventory(
+            *arguments, saved, max_encoded_bytes=LIMIT
+        )
+    with observe_calls(owners) as second_counts:
+        second_restored = read_graph_output_inventory(
+            *arguments, saved, max_encoded_bytes=LIMIT
+        )
+
+    assert first_restored == text
+    assert second_restored == text
+    assert first_counts == [2, 4]
+    assert second_counts == [2, 4]
+
+
+def test_inventory_read_never_reuses_inline_schemas_with_references() -> None:
+    raw = output_document("agent")
+    child(raw, "type_contracts")["example/Item"] = declaration({"type": "string"})
+    referenced: JsonObject = {
+        "type": "object",
+        "properties": {"item": {"$ref": "urn:kora:artifact:example:Item#"}},
+        "required": ["item"],
+        "additionalProperties": False,
+    }
+    child(raw, "graph", "nodes", "producer", "outputs", "value")["schema"] = dict(
+        referenced
+    )
+    peer = output_document("agent")
+    child(peer, "graph", "nodes", "producer", "outputs", "value")["schema"] = dict(
+        referenced
+    )
+    child(raw, "graph", "nodes")["second"] = child(peer, "graph", "nodes", "producer")
+    arguments = inventory_arguments(raw)
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    owners = (validate_schema.__code__,)
+
+    with observe_calls(owners) as counts:
+        restored = read_graph_output_inventory(
+            *arguments, saved, max_encoded_bytes=LIMIT
+        )
+
+    assert restored == text
+    assert counts == [5]
+
+
+def test_inventory_read_keeps_policy_digest_and_budget_precedence() -> None:
+    raw = output_document("wait_event")
+    shared_schema: JsonObject = {
+        "type": "object",
+        "properties": {"text": {"type": "string", "minLength": 1}},
+        "additionalProperties": False,
+    }
+    child(raw, "graph", "nodes", "producer", "outputs", "event")["schema"] = dict(
+        shared_schema
+    )
+    second = output_document("wait_event")
+    child(second, "graph", "nodes", "producer", "outputs", "event")["schema"] = dict(
+        shared_schema
+    )
+    child(raw, "graph", "nodes")["second"] = child(second, "graph", "nodes", "producer")
+    arguments = inventory_arguments(raw)
+    text = complete_inventory(arguments)
+    tampered_digest = entries(text)
+    tampered_digest[1]["contract_digest"] = "0" * 64
+    unsupported_policy = entries(text)
+    child(unsupported_policy[1], "contract", "schema_validation")["policy"] = (
+        "kora.unsupported-policy.v9"
+    )
+    custom_policy = entries(text)
+    child(custom_policy[1], "contract")["schema_validation"] = {
+        "policy": POLICY,
+        "parameters": dict(PARAMETERS),
+    }
+    custom_policy[1]["contract_digest"] = hashlib.sha256(
+        render_object(custom_policy[1]["contract"], TextBudget(LIMIT)).encode("ascii")
+    ).hexdigest()
+    source_size = len(arguments[0]) + canonical_size(arguments[1])
+    path_sizes = sum(canonical_size(entry["path"]) for entry in tampered_digest)
+    exact_limit = (
+        source_size * (len(tampered_digest) + 1) + 2 * path_sizes + 2 * len(text)
+    )
+    owners = (
+        validate_schema.__code__,
+        prepare_standard_output.__code__,
+        prepare_structured_schema_input.__code__,
+    )
+
+    with pytest.raises(GraphValueRejected) as digest_error:
+        read_graph_output_inventory(
+            *arguments, tampered_digest, max_encoded_bytes=exact_limit
+        )
+    with pytest.raises(GraphValueRejected) as short_budget:
+        read_graph_output_inventory(
+            *arguments, tampered_digest, max_encoded_bytes=exact_limit - 1
+        )
+    with pytest.raises(GraphValueRejected) as policy_error:
+        read_graph_output_inventory(
+            *arguments, unsupported_policy, max_encoded_bytes=LIMIT
+        )
+    with observe_calls(owners) as mixed_counts:
+        mixed_restored = read_graph_output_inventory(
+            *arguments, custom_policy, max_encoded_bytes=LIMIT
+        )
+
+    assert len(tampered_digest) == 2
+    assert digest_error.value.reason is GraphValueFailure.INVALID
+    assert short_budget.value.reason is GraphValueFailure.BUDGET
+    assert policy_error.value.reason is GraphValueFailure.VERSION
+    assert isinstance(mixed_restored, str)
+    assert entries(mixed_restored) == custom_policy
+    assert mixed_counts == [1, 1, 1]

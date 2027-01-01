@@ -23,6 +23,10 @@ from kora.db.tables import (
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.models.attempt_trace import (
+    AttemptTraceOutlineResponse,
+    AttemptTraceTurnsResponse,
+)
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.run_cancellation import CancelRunRequest
 from kora.models.runs import AcceptedRun, TriggerRequest
@@ -863,6 +867,37 @@ async def test_video_ideas_validates_channels_before_creating_a_run(
     assert not publisher.pages
 
 
+def _frames_claims(
+    delivered: asyncio.Queue[WorkerClaim], run_id: str
+) -> dict[str, WorkerClaim]:
+    claims = [
+        claim
+        for claim in (delivered.get_nowait() for _ in range(delivered.qsize()))
+        if claim.run_id == run_id[4:]
+        and claim.resolved_config.get("media_mode") == "frames"
+    ]
+    by_path = {claim.node_path: claim for claim in claims}
+    assert len(by_path) == len(claims)
+    return by_path
+
+
+async def _verified_turns_trace(
+    client: KoraClient, run_id: str, claim: WorkerClaim
+) -> AttemptTraceTurnsResponse:
+    page = (
+        await client.attempt_trace(
+            "default", run_id, "att_" + claim.attempt_id, view="turns"
+        )
+    ).response
+    assert isinstance(page, AttemptTraceTurnsResponse)
+    assert page.attempt_id == "att_" + claim.attempt_id
+    assert page.node_path == claim.node_path
+    assert page.status == "succeeded"
+    assert page.availability == "present"
+    assert page.turns
+    return page
+
+
 @pytest.mark.asyncio
 async def test_video_ideas(
     storage_dir: Path,
@@ -879,13 +914,14 @@ async def test_video_ideas(
     media.mkdir()
     (media / "demo").mkdir()
     (media / "demo" / "clip.mp4").mkdir()
-    (media / "demo" / "link.mp4").symlink_to("0.mp4")
+    (media / "demo" / "link.mp4").symlink_to("1.mp4")
     tools = root / "bin"
     tools.mkdir()
     delivered: asyncio.Queue[WorkerClaim] = asyncio.Queue()
     data = b"\x00\x00\x00\x14ftypisom" + bytes(8)
-    (media / "demo" / "9.mp4").write_bytes(b"invalid")
-    for index in range(9):
+    invalid_path = "analysis__item0"
+    (media / "demo" / "0.mp4").write_bytes(b"invalid")
+    for index in range(1, 10):
         (media / "demo" / f"{index}.mp4").write_bytes(data + bytes([index]))
     turns: list[str] = []
     staged: list[Path] = []
@@ -965,47 +1001,100 @@ async def test_video_ideas(
                     seen = set(
                         await reader.scalars(select(graph_state_entry.c.entry_key))
                     )
-                    states = list(
-                        await reader.scalars(
-                            select(fan_out_item.c.status).where(
-                                fan_out_item.c.state_key == "seen_videos"
+                    items = {
+                        row.child_node_prefix: (
+                            row.entry_key,
+                            row.status,
+                            row.error_class,
+                        )
+                        for row in await reader.execute(
+                            select(
+                                fan_out_item.c.child_node_prefix,
+                                fan_out_item.c.entry_key,
+                                fan_out_item.c.status,
+                                fan_out_item.c.error_class,
+                            ).where(
+                                fan_out_item.c.run_id == run[4:],
+                                fan_out_item.c.state_key == "seen_videos",
                             )
                         )
-                    )
+                    }
                     delivery = (
                         (await reader.execute(select(personal_notification_delivery)))
                         .mappings()
                         .one()
                     )
-                claims = [delivered.get_nowait() for _ in range(delivered.qsize())]
-                attempt = next(
-                    claim
-                    for claim in claims
-                    if claim.resolved_config.get("media_mode") == "frames"
-                )
-                trace = (
+                first_frames = _frames_claims(delivered, run)
+                invalid_claim = first_frames[invalid_path]
+                invalid_outline = (
                     await client.attempt_trace(
-                        "default", run, "att_" + attempt.attempt_id, view="turns"
+                        "default", run, "att_" + invalid_claim.attempt_id
                     )
-                ).response.model_dump_json()
-                (media / "demo" / "9.mp4").write_bytes(data + b"9")
-                await start_run(client, request.graph, "again", params)
+                ).response
+                assert isinstance(invalid_outline, AttemptTraceOutlineResponse)
+                with pytest.raises(ApiError) as refused:
+                    await client.attempt_trace(
+                        "default",
+                        run,
+                        "att_" + invalid_claim.attempt_id,
+                        view="turns",
+                    )
+                valid_traces = {
+                    path: await _verified_turns_trace(client, run, claim)
+                    for path, claim in first_frames.items()
+                    if path != invalid_path
+                }
+                (media / "demo" / "0.mp4").write_bytes(data + b"0")
+                again = await start_run(client, request.graph, "again", params)
+                ((repaired_path, repaired_claim),) = _frames_claims(
+                    delivered, again
+                ).items()
+                repaired_trace = await _verified_turns_trace(
+                    client, again, repaired_claim
+                )
                 await start_run(client, request.graph, "empty", params)
     finally:
         await database.close_sqlite_serving()
 
     assert not missing.response.installation.valid
     assert "ffmpeg" in str(missing.response.installation.errors)
+    valid_paths = {f"analysis__item{i}" for i in range(1, 10)}
+    assert set(first_frames) == {invalid_path, *valid_paths}
+    assert set(valid_traces) == valid_paths
+    assert repaired_path == "analysis__item0"
+    assert invalid_outline.attempt_id == "att_" + invalid_claim.attempt_id
+    assert invalid_outline.node_path == invalid_path
+    assert invalid_outline.status == "failed"
+    assert invalid_outline.error_class == "harness_error"
+    assert invalid_outline.request_state == "prepared"
+    assert invalid_outline.sections["prompt"].availability == "present"
+    assert invalid_outline.sections["turns"].availability == "unavailable"
+    assert invalid_outline.sections["raw_output"].availability == "unavailable"
+    assert invalid_outline.turn_count is None
+    assert str(media) not in invalid_outline.model_dump_json()
+    assert (refused.value.status, refused.value.code) == (404, "API001")
+    assert child(refused.value.body, "error", "details") == {
+        "reason": "trace_unavailable"
+    }
     label = "Image 1 at 0.000000 s SHA-256 " + sha256(JPEG_FRAME).hexdigest()
-    for text in (*turns, trace):
+    for text in (
+        *turns,
+        *(page.model_dump_json() for page in valid_traces.values()),
+        repaired_trace.model_dump_json(),
+    ):
         assert label in text
         assert "Video mode frames. Audio was not inspected." in text
         assert str(media) not in text
-    assert seen == {f"demo/{i}.mp4" for i in range(9)}
-    assert states.count("succeeded") == 9
-    assert states.count("failed") == 1
+    assert seen == {f"demo/{i}.mp4" for i in range(1, 10)}
+    assert items == {
+        invalid_path: ("demo/0.mp4", "failed", "harness_error"),
+        **{
+            f"analysis__item{i}": (f"demo/{i}.mp4", "succeeded", None)
+            for i in range(1, 10)
+        },
+    }
     assert len(turns) == 10
-    assert '"id":"demo/9.mp4"' in turns[-1]
+    assert '"id":"demo/0.mp4"' in turns[-1]
     assert not any(path.exists() for path in staged)
     assert len(inbox.response.items) == 1
     assert len(host.comments) == 1

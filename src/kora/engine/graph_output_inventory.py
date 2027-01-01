@@ -17,12 +17,13 @@ from kora.engine.graph_output_policy import (
     OutputPublicationBinding,
     read_output_policy,
 )
-from kora.engine.graph_output_sources import object_at, output_path
+from kora.engine.graph_output_sources import object_at
 from kora.engine.graph_output_values import (
     CheckedInventorySources,
     DecodedOutputInputs,
     GraphOutputContract,
     check_inventory_sources,
+    output_path,
     read_output_source_records,
     saved_array,
 )
@@ -113,7 +114,7 @@ def _restore_output(
         text = derive_native_output(inputs, inventory_texts=native_texts)
         return GraphOutputContract.from_text(text)
     policy = read_output_policy(contract.get("schema_validation"))
-    text = derive_output(inputs, policy)
+    text = derive_output(inputs, policy, checked=checked)
     return prepared_output(ir_text, types_text, text, limit, checked=checked)
 
 
