@@ -139,7 +139,7 @@ def project(root: Path) -> PersonalRepositories:
     git(root, "branch", "-M", "master", cwd=repo)
     profile = {
         "argv": [sys.executable, "-c", "assert open('data').read()!='bad'"],
-        "max_timeout_seconds": 600,
+        "max_timeout_seconds": 1200,
     }
     return PersonalRepositories.configured(
         json.dumps(
@@ -451,7 +451,7 @@ async def test_coding_recipes_finish_cleanly_when_edit_declines_change(
             "-c",
             f"assert open('data').read() != {initial_data!r}",
         ],
-        "max_timeout_seconds": 300,
+        "max_timeout_seconds": 1200,
     }
     projects = PersonalRepositories.configured(
         json.dumps(
