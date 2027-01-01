@@ -1,5 +1,6 @@
 import hashlib
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import cast
 
 from kora.db.graph_value_json import (
@@ -9,17 +10,79 @@ from kora.db.graph_value_json import (
     render_object,
 )
 from kora.db.types import DIGEST_LENGTH
-from kora.engine.graph_output_sources import output_path
 from kora.engine.graph_type_references import array_text
 from kora.engine.graph_types import (
     decode_admitted_object,
+    invalid_schema,
     read_document,
     read_graph_type_contracts,
 )
 from kora.ir.json import JsonObject, JsonValue
 from kora.ir.output_schemas import validate_output_schemas
+from kora.ir.schema_keywords import KeywordValidation
+from kora.ir.schema_locations import Location, SavedReferences
+from kora.ir.schema_validation import validate_schema
 
 _CHECKED_INVENTORY_SOURCES = object()
+_KEY_BUDGET_FLOOR = 4096
+_MAX_VALIDATED_INLINE_SCHEMAS = 64
+
+
+def output_path(value: JsonValue) -> list[str]:
+    if not isinstance(value, list) or not all(type(item) is str for item in value):
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    path = cast(list[str], value)
+    if not (
+        len(path) == 5
+        and path[0:2] == ["graph", "nodes"]
+        and path[3] == "outputs"
+        or len(path) == 5
+        and path[:2] == ["graph", "subgraphs"]
+        and path[3] == "outputs"
+        or len(path) == 7
+        and path[0:2] == ["graph", "subgraphs"]
+        and path[3] == "nodes"
+        and path[5] == "outputs"
+    ):
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return path
+
+
+def _inline_schema_validator(
+    ir_text: str,
+) -> Callable[[JsonObject, dict[str, JsonObject], Location], None]:
+    texts: set[str] = set()
+    used_bytes = 0
+    max_bytes = len(ir_text) + _KEY_BUDGET_FLOOR
+    key_limit = max(len(ir_text), _KEY_BUDGET_FLOOR)
+
+    def validate(
+        schema: JsonObject, roots: dict[str, JsonObject], location: Location
+    ) -> None:
+        nonlocal used_bytes
+        try:
+            key: str | None = render_object(schema, TextBudget(key_limit))
+        except GraphValueRejected:
+            key = None
+        if key is not None and key in texts:
+            return
+        counts = validate_schema(
+            schema,
+            location,
+            SavedReferences(roots),
+            KeywordValidation(invalid_schema),
+            invalid_schema,
+        )
+        if (
+            key is not None
+            and counts.references == 0
+            and len(texts) < _MAX_VALIDATED_INLINE_SCHEMAS
+            and used_bytes + len(key) <= max_bytes
+        ):
+            texts.add(key)
+            used_bytes += len(key)
+
+    return validate
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -80,6 +143,9 @@ class OutputInputs:
 class CheckedInventorySources:
     _ir_text: str
     _types_text: str
+    _validate_inline: Callable[[JsonObject, dict[str, JsonObject], Location], None] = (
+        field(compare=False, hash=False)
+    )
 
     def __init__(self, ir_text: str, types_text: str, *, issuer: object) -> None:
         if hasattr(self, "_ir_text"):
@@ -88,17 +154,52 @@ class CheckedInventorySources:
             raise TypeError("inventory sources require complete verification")
         object.__setattr__(self, "_ir_text", ir_text)
         object.__setattr__(self, "_types_text", types_text)
+        object.__setattr__(self, "_validate_inline", _inline_schema_validator(ir_text))
 
     def require_match(self, ir_text: str, types_text: str) -> None:
         if ir_text != self._ir_text or types_text != self._types_text:
             raise GraphValueRejected(GraphValueFailure.INVALID)
 
+    def validate_inline_schema(
+        self, schema: JsonObject, roots: dict[str, JsonObject], location: Location
+    ) -> None:
+        self._validate_inline(schema, roots, location)
+
+
+def require_checked_inventory_sources(
+    checked: CheckedInventorySources | None,
+) -> CheckedInventorySources | None:
+    if checked is not None and type(checked) is not CheckedInventorySources:
+        raise GraphValueRejected(GraphValueFailure.INVALID)
+    return checked
+
+
+def validate_inventory_inline_schema(
+    schema: JsonObject,
+    roots: dict[str, JsonObject],
+    location: Location,
+    *,
+    checked: CheckedInventorySources | None = None,
+) -> None:
+    verified = require_checked_inventory_sources(checked)
+    if verified is not None:
+        verified.validate_inline_schema(schema, roots, location)
+        return
+    validate_schema(
+        schema,
+        location,
+        SavedReferences(roots),
+        KeywordValidation(invalid_schema),
+        invalid_schema,
+    )
+
 
 def read_output_source_records(
     ir_text: str, types_text: str, *, checked: CheckedInventorySources | None = None
 ) -> list[JsonObject]:
-    if checked is not None:
-        checked.require_match(ir_text, types_text)
+    verified = require_checked_inventory_sources(checked)
+    if verified is not None:
+        verified.require_match(ir_text, types_text)
         return cast(list[JsonObject], saved_array(types_text))
     document = read_document(ir_text, TextBudget(len(ir_text)))
     records = cast(list[JsonObject], saved_array(types_text))

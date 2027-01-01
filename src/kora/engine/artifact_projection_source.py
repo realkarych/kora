@@ -16,7 +16,7 @@ from kora.engine.graph_execution_contract import (
     CheckedExecutionContract,
     structured_output_preparation_reservation,
 )
-from kora.engine.graph_output_sources import output_path
+from kora.engine.graph_output_values import output_path
 from kora.engine.graph_schema_preparation import select_records
 from kora.engine.graph_types import decode_admitted_object
 from kora.ir.json import JsonObject, JsonValue

@@ -21,6 +21,7 @@ from kora.engine.graph_output_values import (
     admit_output_inputs,
     general_closure,
     read_output_text,
+    require_checked_inventory_sources,
     saved_array,
 )
 from kora.engine.graph_output_values import (
@@ -145,12 +146,18 @@ def effective_text(
     )
 
 
-def derive_output(inputs: DecodedOutputInputs, policy: JsonObject) -> str:
+def derive_output(
+    inputs: DecodedOutputInputs,
+    policy: JsonObject,
+    *,
+    checked: CheckedInventorySources | None = None,
+) -> str:
+    verified = require_checked_inventory_sources(checked)
     roots = {
         cast(str, record["name"]): cast(JsonObject, record["schema"])
         for record in inputs.records
     }
-    source = graph_output_source(inputs.raw, inputs.path, roots)
+    source = graph_output_source(inputs.raw, inputs.path, roots, checked=verified)
     return effective_text(source, inputs.records, TextBudget(inputs.remaining), policy)
 
 

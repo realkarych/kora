@@ -1,13 +1,26 @@
 import cProfile
+from collections.abc import Callable
 from typing import cast
 
 import pytest
 
-from kora.db.graph_value_json import GraphValueFailure, GraphValueRejected, TextBudget
-from kora.engine.graph_output_values import check_inventory_sources
-from kora.engine.graph_schema_preparation import prepare_graph_schema
+from kora.db.graph_value_json import (
+    GraphValueFailure,
+    GraphValueRejected,
+    TextBudget,
+    render_object,
+)
+from kora.engine.graph_output_sources import checked_schema
+from kora.engine.graph_output_values import (
+    CheckedInventorySources,
+    DecodedOutputInputs,
+    check_inventory_sources,
+)
+from kora.engine.graph_outputs import derive_output
+from kora.engine.graph_schema_preparation import checked_inline, prepare_graph_schema
 from kora.engine.graph_type_references import array_text
 from kora.ir.json import JsonObject, JsonValue
+from kora.ir.schema_validation import validate_schema
 from kora.ir.structured_schema_evaluation_policy import EvaluationRefused
 from kora.ir.structured_schema_input import (
     PreparedStructuredSchemaInput,
@@ -331,3 +344,183 @@ def test_checked_schema_requires_the_exact_graph_and_type_bytes() -> None:
     assert unchecked.value.reason is GraphValueFailure.INVALID
     assert changed_graph.value.reason is GraphValueFailure.INVALID
     assert changed_types.value.reason is GraphValueFailure.INVALID
+
+
+def _count_validate_calls(operation: Callable[[], object]) -> int:
+    profile = cProfile.Profile()
+    profile.runcall(operation)
+    return sum(
+        entry.callcount
+        for entry in profile.getstats()
+        if not isinstance(entry.code, str) and entry.code is validate_schema.__code__
+    )
+
+
+def test_checked_inline_reuse_distinguishes_bool_int_and_changed_roots() -> None:
+    ir, records = saved_types({})
+    text = array_text(records, TextBudget(100_000))
+    checked, _ = check_inventory_sources(ir, text)
+    referenced: JsonObject = {"$ref": "urn:kora:artifact:example:Item#"}
+    roots: dict[str, JsonObject] = {"example/Item": {"type": "string"}}
+
+    checked_schema({"type": "string", "minLength": 1}, {}, checked=checked)
+    cached_hit = _count_validate_calls(
+        lambda: checked_schema({"type": "string", "minLength": 1}, {}, checked=checked)
+    )
+    float_distinct = _count_validate_calls(
+        lambda: checked_schema(
+            {"type": "string", "minLength": 1.0}, {}, checked=checked
+        )
+    )
+    with pytest.raises(GraphValueRejected) as bool_collision:
+        checked_schema({"type": "string", "minLength": True}, {}, checked=checked)
+    checked_schema(referenced, roots, checked=checked)
+    with pytest.raises(GraphValueRejected) as missing_root:
+        checked_schema(referenced, {}, checked=checked)
+
+    assert cached_hit == 0
+    assert float_distinct == 1
+    assert bool_collision.value.reason is GraphValueFailure.INVALID
+    assert missing_root.value.reason is GraphValueFailure.INVALID
+
+
+def _sized_schema(label: str, total_bytes: int) -> JsonObject:
+    shell: JsonObject = {"type": "string", "title": label, "description": ""}
+    padding = total_bytes - len(render_object(shell, TextBudget(100_000)))
+    assert padding >= 0
+    return {"type": "string", "title": label, "description": "a" * padding}
+
+
+def test_checked_inline_reuse_enforces_entry_per_key_and_total_byte_bounds() -> None:
+    ir, records = saved_types({})
+    text = array_text(records, TextBudget(100_000))
+    key_limit = max(len(ir), 4096)
+    total_limit = len(ir) + 4096
+    entry_checked, _ = check_inventory_sources(ir, text)
+    per_key_checked, _ = check_inventory_sources(ir, text)
+    byte_checked, _ = check_inventory_sources(ir, text)
+    small: JsonObject = {"type": "string", "title": "small"}
+    over_key = _sized_schema("k", key_limit + 1)
+    chunk_size = (total_limit // 2) + 1
+    first_chunk = _sized_schema("c1", chunk_size)
+    second_chunk = _sized_schema("c2", chunk_size)
+
+    for index in range(65):
+        checked_schema(
+            {"type": "string", "title": f"s{index}"}, {}, checked=entry_checked
+        )
+    entry_hit = _count_validate_calls(
+        lambda: checked_schema(
+            {"type": "string", "title": "s0"}, {}, checked=entry_checked
+        )
+    )
+    entry_miss = _count_validate_calls(
+        lambda: checked_schema(
+            {"type": "string", "title": "s64"}, {}, checked=entry_checked
+        )
+    )
+    checked_schema(over_key, {}, checked=per_key_checked)
+    over_key_repeat = _count_validate_calls(
+        lambda: checked_schema(over_key, {}, checked=per_key_checked)
+    )
+    checked_schema(small, {}, checked=per_key_checked)
+    per_key_small_hit = _count_validate_calls(
+        lambda: checked_schema(small, {}, checked=per_key_checked)
+    )
+    checked_schema(first_chunk, {}, checked=byte_checked)
+    checked_schema(second_chunk, {}, checked=byte_checked)
+    checked_schema(small, {}, checked=byte_checked)
+    first_chunk_hit = _count_validate_calls(
+        lambda: checked_schema(first_chunk, {}, checked=byte_checked)
+    )
+    second_chunk_miss = _count_validate_calls(
+        lambda: checked_schema(second_chunk, {}, checked=byte_checked)
+    )
+    byte_small_hit = _count_validate_calls(
+        lambda: checked_schema(small, {}, checked=byte_checked)
+    )
+
+    assert key_limit < len(render_object(over_key, TextBudget(100_000))) <= total_limit
+    assert chunk_size <= key_limit
+    assert entry_hit == 0
+    assert entry_miss == 1
+    assert over_key_repeat == 1
+    assert per_key_small_hit == 0
+    assert first_chunk_hit == 0
+    assert second_chunk_miss == 1
+    assert byte_small_hit == 0
+
+
+def test_checked_inline_reuse_handles_deep_nesting_and_large_integers() -> None:
+    ir, records = saved_types({})
+    text = array_text(records, TextBudget(100_000))
+    checked, _ = check_inventory_sources(ir, text)
+    deep_candidate = schema_candidate({"type": "string", "x-deep": deep_data(1100)})
+    big_candidate = schema_candidate({"type": "string", "x-big": 10**4400 - 1})
+
+    deep_result = prepare_graph_schema(
+        ir,
+        text,
+        deep_candidate,
+        max_encoded_bytes=input_size(ir, records, deep_candidate),
+        checked=checked,
+    )
+    big_result = prepare_graph_schema(
+        ir,
+        text,
+        big_candidate,
+        max_encoded_bytes=input_size(ir, records, big_candidate),
+        checked=checked,
+    )
+
+    assert deep_result == StructuredSchemaPreparationRefusal("preparation_exhausted")
+    assert big_result == StructuredSchemaPreparationRefusal("unsupported_schema")
+
+
+def test_checked_inventory_sources_hash_equality_and_forgery() -> None:
+    ir, records = saved_types({})
+    text = array_text(records, TextBudget(100_000))
+    first, _ = check_inventory_sources(ir, text)
+    second, _ = check_inventory_sources(ir, text)
+    candidate = schema_candidate({"type": "string"})
+    size = input_size(ir, records, candidate)
+
+    class ForgedSources(CheckedInventorySources):
+        def __init__(self) -> None:
+            pass
+
+    forged = ForgedSources()
+
+    checked_schema({"type": "string"}, {}, checked=first)
+    with pytest.raises(AttributeError):
+        first.__init__(ir, text, issuer=object())
+    with pytest.raises(TypeError):
+        CheckedInventorySources(ir, text, issuer=object())
+    with pytest.raises(GraphValueRejected) as forged_prepare:
+        prepare_graph_schema(
+            ir, text, candidate, max_encoded_bytes=size, checked=forged
+        )
+    with pytest.raises(GraphValueRejected) as forged_inline:
+        checked_inline(
+            {"source": None, "schema": {"type": "string"}}, {}, checked=forged
+        )
+    with pytest.raises(GraphValueRejected) as forged_schema:
+        checked_schema({"type": "string"}, {}, checked=forged)
+    with pytest.raises(GraphValueRejected) as forged_derive:
+        derive_output(
+            DecodedOutputInputs(
+                {},
+                cast(list[JsonObject], records),
+                ["graph", "nodes", "a", "outputs", "b"],
+                100,
+            ),
+            {},
+            checked=forged,
+        )
+
+    assert first == second
+    assert hash(first) == hash(second)
+    assert forged_prepare.value.reason is GraphValueFailure.INVALID
+    assert forged_inline.value.reason is GraphValueFailure.INVALID
+    assert forged_schema.value.reason is GraphValueFailure.INVALID
+    assert forged_derive.value.reason is GraphValueFailure.INVALID

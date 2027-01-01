@@ -8,17 +8,19 @@ from kora.db.graph_value_json import (
     render_object,
 )
 from kora.engine.graph_output_policy import GraphOutputRefusal, OutputPublicationBinding
-from kora.engine.graph_output_values import CheckedInventorySources, saved_array
+from kora.engine.graph_output_values import (
+    CheckedInventorySources,
+    require_checked_inventory_sources,
+    saved_array,
+    validate_inventory_inline_schema,
+)
 from kora.engine.graph_type_references import array_text
 from kora.engine.graph_types import (
     decode_admitted_object,
-    invalid_schema,
     read_graph_type_contracts,
 )
 from kora.ir.json import JsonObject, JsonValue
-from kora.ir.schema_keywords import KeywordValidation
-from kora.ir.schema_locations import Location, SavedReferences, schema_sites
-from kora.ir.schema_validation import validate_schema
+from kora.ir.schema_locations import Location, schema_sites
 from kora.ir.standard_output_preparation import (
     PreparedStandardOutput,
     StandardOutputInput,
@@ -57,11 +59,10 @@ def admit_inputs(
     *,
     checked: CheckedInventorySources | None = None,
 ) -> tuple[str, str]:
+    verified = require_checked_inventory_sources(checked)
     budget = TextBudget(max_encoded_bytes)
     types_text = (
-        type_contracts
-        if type(type_contracts) is str and type(checked) is CheckedInventorySources
-        else None
+        type_contracts if type(type_contracts) is str and verified is not None else None
     )
     if type(ir_text) is not str or (
         types_text is None and type(type_contracts) is not list
@@ -75,13 +76,16 @@ def admit_inputs(
     else:
         budget.reserve(len(types_text))
     candidate_text = render_object(cast(dict[object, object], candidate), budget)
-    if checked is not None:
-        checked.require_match(ir_text, types_text)
+    if verified is not None:
+        verified.require_match(ir_text, types_text)
     return types_text, candidate_text
 
 
 def checked_inline(
-    value: JsonValue, roots: dict[str, JsonObject]
+    value: JsonValue,
+    roots: dict[str, JsonObject],
+    *,
+    checked: CheckedInventorySources | None = None,
 ) -> JsonObject | bool | None:
     if value is None:
         return None
@@ -92,12 +96,8 @@ def checked_inline(
         return schema
     if not isinstance(schema, dict):
         raise GraphValueRejected(GraphValueFailure.INVALID)
-    validate_schema(
-        schema,
-        Location(("inline_schema",)),
-        SavedReferences(roots),
-        KeywordValidation(invalid_schema),
-        invalid_schema,
+    validate_inventory_inline_schema(
+        schema, roots, Location(("inline_schema",)), checked=checked
     )
     return schema
 
@@ -176,7 +176,7 @@ def checked_graph_schema_input(
         cast(str, record["name"]): cast(JsonObject, record["schema"])
         for record in records
     }
-    inline = checked_inline(owned["inline_schema"], roots)
+    inline = checked_inline(owned["inline_schema"], roots, checked=checked)
     selected = select_records(records, owned["declared_type"], inline)
     return StandardOutputInput(
         declared_type=owned["declared_type"],
