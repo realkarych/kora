@@ -40,7 +40,76 @@ const first = { ...pin, next_cursor: null, items: [
 ] }
 const empty = { availability: 'unavailable', source_bytes: null, retained_bytes: null, digest: null }
 
+async function checkOverviewPaging() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const overview = button('Run overview')
+    const account = page.getByRole('button', { name: /Account and access/u })
+    const retry = button('Retry page')
+    const release = new AbortController()
+    const held = once(release.signal, 'abort')
+    let fail = false
+    await page.route(version, route => route.fulfill({ json: topology }))
+    await page.route(endpoint, async (route, request) => {
+      const cursor = new URL(request.url()).searchParams.get('cursor')
+      if (cursor === 'middle') await held
+      if (cursor === 'first' && fail) {
+        fail = false
+        await route.fulfill({ status: 503, json: { error: {
+          code: 'API011', message: 'Required service is unavailable.', location: null, details: {}, request_id: 'req_reread', retryable: true,
+        } } })
+        return
+      }
+      await route.fulfill({ json: cursor === 'first' ? first : cursor === 'middle' ? middle : latest })
+    })
+    await page.goto(url)
+    await overview.waitFor()
+
+    try {
+      await button('Earlier events').press('Enter')
+      await page.locator('.timing-panel[inert]').waitFor()
+      await account.press('Enter')
+      await page.getByRole('dialog', { name: 'Account and access' }).waitFor()
+
+      assert.equal(await page.locator('.overview-controls, .timing-panel, .graph-stage').count(), 0)
+    } finally {
+      release.abort()
+    }
+    await page.locator('.timeline-observed').getByText('4 on this page').waitFor()
+    await page.keyboard.press('Escape')
+    await overview.waitFor()
+
+    await checkKeyboardFocus(account)
+    assert.equal(await overview.getAttribute('aria-pressed'), 'false')
+    diagnostics.check()
+
+    for (const source of ['attempt', 'timing']) {
+      await button('Reload latest').press('Enter')
+      await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+      await page.locator('#map-' + step).press('Enter')
+      await overview.press('Enter')
+      await page.getByText('Complete snapshot').waitFor()
+      if (source === 'timing') await page.locator('.timing-panel summary').press('Enter')
+      const opener = source === 'attempt' ? button('Inspect attempt ' + prior)
+        : page.getByRole('region', { name: 'Run timing' }).getByRole('button', { name: /Inspect attempt.*111111/u })
+
+      fail = true
+      await opener.press('Enter')
+      await retry.waitFor()
+
+      await checkKeyboardFocus(retry)
+      assert.equal(await page.locator('#event-inspector, .overview-controls, .timing-panel').count(), 0)
+      await retry.press('Enter')
+      await page.locator('.timeline-observed').getByText('5 on this page').waitFor()
+      await checkKeyboardFocus(page.getByRole('heading', { name: 'Events', exact: true }))
+      assert.equal(await overview.getAttribute('aria-pressed'), 'false')
+    }
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  }, true, true)
+}
+
 export async function checkRunOverview(output: string) {
+  await checkOverviewPaging()
   await journey('disabled', async (page, diagnostics) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const inspect = (id: string) => button('Inspect attempt ' + id)

@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import Icon from './Icon'
 import { shortId } from './identifiers'
-import './eventId.css'
 
 function Abbreviation({ id, peers }: { id: string; peers: string[] }) {
   const [prefix, suffix] = shortId(id, peers).split('…')

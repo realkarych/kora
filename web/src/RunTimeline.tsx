@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type Re
 import { flushSync } from 'react-dom'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import EventInspector, { AttemptHistory, HistoryTime } from './EventInspector'
+import './eventId.css'
 import { attemptOutcome, eventReason, failureReason, settlement, terminal, waitTimedOut } from './runStates'
 import { stepKind } from './stepEvidence'
 import EventRow from './EventRow'
@@ -267,7 +268,8 @@ export default function RunTimeline({
         follow(null)
       }
       const active = document.activeElement
-      if ((active && (active === earlier.current || active === latest.current || active === retryButton.current
+      const lostOpener = typeof action === 'object' && (!active || active === document.body || active.id === action.exact?.opener)
+      if (lostOpener || (active && (active === earlier.current || active === latest.current || active === retryButton.current
         || active.closest('.history-layout, .open-run, .run-destination, .run-cost')))
         || stepFocusEligible()) {
         restore.current = 'history'
@@ -454,7 +456,8 @@ export default function RunTimeline({
   const permitted = !suspended && access !== 'checking' && access !== 'unavailable'
   const inspectable = permitted && (view.kind === 'ready' || quiet) && !stale
   const paging = busy && !!page && !view.revalidating && !quiet
-  const topology = useTopology(scope, page, inspectable || (permitted && paging))
+  const showEvidence = !unlisted && (inspectable || (paging && permitted))
+  const topology = useTopology(scope, page, showEvidence)
   useLayoutEffect(() => {
     if (topology.definition && heading.current?.matches(':focus-visible')) {
       heading.current.scrollIntoView({ block: 'nearest' })
@@ -492,7 +495,7 @@ export default function RunTimeline({
     refreshed()
   }
 
-  const overview = useRunOverview(scope, permitted && (inspectable || paging) && !unlisted ? page : undefined,
+  const overview = useRunOverview(scope, showEvidence ? page : undefined,
     historical, requestId => { denyHistory({ kind: 'denied', requestId }) })
   const snapshot = overview.snapshot
   function inspectRecorded(event: RunEvent, opener?: string) {
@@ -609,11 +612,11 @@ export default function RunTimeline({
     return page?.items.length === 0 ? 'No events yet.' : null
   }
 
-  const overviewControls = page && (historical || cursor || overview.state) && (inspectable || paging)
+  const overviewControls = page && showEvidence && (historical || cursor || overview.state)
     && <RunOverview overview={overview} busy={busy || !!origin || !!selection} />
   const commands = !source && !origin && page && inspectable
   const more = !source && !origin && page && !suspended
-  const stepPaging = !source && !origin && !selection && (inspectable || (permitted && paging))
+  const stepPaging = !source && !origin && !selection && showEvidence
   return <>
     <div className="run-graph run-header">
       <RunIdentity run={run} page={page} historical={historical} observedEnd={observedEnd}
@@ -685,7 +688,7 @@ export default function RunTimeline({
           inspectStep={inspectNode} setFinalAttempt={setFinalAttempt}
           access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
           inspecting={!inspectingStep && (!!source || !!origin)} />}
-        {page && (inspectable || (paging && permitted)) && !unlisted && <TimingPanel
+        {page && showEvidence && <TimingPanel
           overview={overview} page={page} historical={historical} inspect={inspectRecorded}
           busy={busy || !!origin || !!selection} />}
       </div>
