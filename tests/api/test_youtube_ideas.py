@@ -76,6 +76,14 @@ async def test_online_ideas_retry_unavailable_and_remember_only_watched(
     available = False
     invalid = True
 
+    def check_diagnostics() -> None:
+        records = api_capture.reader.drain_records()
+        assert all(isinstance(record.get("event"), str) for record in records)
+        diagnostics = json.dumps(records)
+        assert str(root) not in diagnostics
+        assert "query-canary" not in diagnostics
+        assert MISSING not in diagnostics
+
     def inspect(space: AgentWorkspace) -> None:
         assert not space.media
         assert not space.video
@@ -184,6 +192,7 @@ async def test_online_ideas_retry_unavailable_and_remember_only_watched(
                     )
                 assert not before
                 assert host.issue is None
+                check_diagnostics()
                 invalid = False
                 first = await start_run(
                     client, request.graph, "mixed", {"query": "query-canary"}
@@ -193,10 +202,13 @@ async def test_online_ideas_retry_unavailable_and_remember_only_watched(
                         await action(client, first)
                     ).notification_status != "delivered":
                         await asyncio.sleep(0.05)
+                check_diagnostics()
                 pending = await start_run(client, request.graph, "missing", {})
                 refusal = (await client.get_run_result("default", pending)).response
+                check_diagnostics()
                 available = True
                 await start_run(client, request.graph, "recovered", {})
+                check_diagnostics()
                 again = await start_run(client, request.graph, "again", {})
                 empty = (await client.get_run_result("default", again)).response
                 inbox = await client.list_personal_inbox("default", status="unread")
@@ -209,6 +221,7 @@ async def test_online_ideas_retry_unavailable_and_remember_only_watched(
                         )
                     )
 
+                check_diagnostics()
                 assert views == [
                     *VIDEOS[:10],
                     *VIDEOS[:10],
