@@ -3411,14 +3411,26 @@ export async function checkReviewPhases() {
     const cancelledMatrix = { ...runningMatrix, state: 'cancelled', completed: 1 }
     let entries: { key: string; [name: string]: unknown }[] = []
     let getMode: 'ok' | '503' | '403' = 'ok'
+    let holdGet: { arrived: () => void; release: Promise<void>; snapshot: { key: string; [name: string]: unknown }[] } | null = null
     let holdRun: { arrived: () => void; release: Promise<void> } | null = null
     let holdStop: { arrived: () => void; release: Promise<void> } | null = null
     let holdPreview: { arrived: () => void; release: Promise<void> } | null = null
-    let stopWrongKey = false
+    let stopFault: 'none' | 'wrong_target' | 'wrong_key' | 'missing_report' = 'none'
     await page.route(pagePath, route => route.fulfill({ json: history }))
     await page.route(version, route => route.fulfill({ json: topology }))
     await page.route(origin + root + 'runs/' + run + '/review', async route => {
       if (route.request().method() === 'GET') {
+        if (holdGet) {
+          const gate = holdGet
+          holdGet = null
+          gate.arrived()
+          await gate.release
+          await route.fulfill({ json: { run_id: run, version_id: pin.graph_version_id, graph: 'ci_decision', sample: [run],
+            elapsed_seconds: null, work_seconds: null, active_seconds: null, human_minutes: null, usd_estimate: null,
+            known_usd: null, evidence_expires_at: null, steps: [], pending: [], intervals: [], entries: gate.snapshot, causes: [],
+            can_review: true, judge_enabled: false } })
+          return
+        }
         const mode = getMode
         if (mode === '503') {
           getMode = 'ok'
@@ -3477,16 +3489,20 @@ export async function checkReviewPhases() {
         return
       }
       if (operation.action === 'stop') {
-        const targetKey = stopWrongKey ? 'other-benchmark' : String(operation.benchmark_key)
-        stopWrongKey = false
+        const fault = stopFault
+        stopFault = 'none'
+        const targetKey = fault === 'wrong_target' ? 'other-benchmark' : String(operation.benchmark_key)
+        const entryKey = fault === 'wrong_key' ? 'other-request-key' : key
         if (holdStop) {
           const gate = holdStop
           holdStop = null
           gate.arrived()
           await gate.release
         }
-        await route.fulfill({ json: { run_id: run, key, entry: { run_id: run, version_id: pin.graph_version_id,
-          at: '2026-12-29T10:01:00.000000Z', action: 'stop', key, benchmark_key: targetKey, matrix: cancelledMatrix } } })
+        const entryBody: Record<string, unknown> = { run_id: run, version_id: pin.graph_version_id,
+          at: '2026-12-29T10:01:00.000000Z', action: 'stop', key: entryKey, benchmark_key: targetKey }
+        if (fault !== 'missing_report') entryBody.matrix = cancelledMatrix
+        await route.fulfill({ json: { run_id: run, key, entry: entryBody } })
         return
       }
       await route.fulfill({ status: 400, json: { error: { code: 'API003', message: 'unexpected', retryable: false } } })
@@ -3533,17 +3549,47 @@ export async function checkReviewPhases() {
     await button('Refresh review').press('Enter')
     await page.getByRole('button', { name: /Stop comparison/u }).waitFor()
 
-    stopWrongKey = true
-    await button('Stop benchmark').press('Enter')
-    await page.locator('.benchmark-builder').getByText('Stop unconfirmed. Refresh review to check progress.').waitFor()
-    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 1)
+    for (const fault of ['wrong_target', 'wrong_key', 'missing_report'] as const) {
+      stopFault = fault
+      await button('Stop benchmark').press('Enter')
+      await page.locator('.benchmark-builder').getByText('Stop unconfirmed. Refresh review to check progress.').waitFor()
+      assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 1)
+    }
+
+    let staleRunGetArrived!: () => void
+    const staleRunGetStarted = new Promise<void>(resolve => { staleRunGetArrived = resolve })
+    let releaseStaleRunGet!: () => void
+    const staleRunGetGate = new Promise<void>(resolve => { releaseStaleRunGet = resolve })
+    holdGet = { arrived: staleRunGetArrived, release: staleRunGetGate, snapshot: [...entries] }
+    await button('Refresh review').press('Enter')
+    await staleRunGetStarted
 
     getMode = '503'
     releaseRun1()
     await page.getByText(/finished · 2 of 2 trials/u).waitFor()
-    await page.getByText('Service unavailable. Refresh review and retry.').waitFor()
-    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
     await page.locator('.benchmark-builder fieldset:not([disabled])').first().waitFor()
+    releaseStaleRunGet()
+    await page.getByText('Service unavailable. Refresh review and retry.').waitFor()
+    assert(await page.getByText(/finished · 2 of 2 trials/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
+
+    await button('Preview benchmark').press('Enter')
+    await button('Check recordings').waitFor()
+    let emptyGetArrived!: () => void
+    const emptyGetStarted = new Promise<void>(resolve => { emptyGetArrived = resolve })
+    let releaseEmptyGet!: () => void
+    const emptyGetGate = new Promise<void>(resolve => { releaseEmptyGet = resolve })
+    holdGet = { arrived: emptyGetArrived, release: emptyGetGate, snapshot: [] }
+    await button('Refresh review').press('Enter')
+    await emptyGetStarted
+
+    getMode = '503'
+    await button('Check recordings').press('Enter')
+    await page.locator('.benchmark-builder fieldset:not([disabled])').first().waitFor()
+    releaseEmptyGet()
+    await page.getByText('Service unavailable. Refresh review and retry.').waitFor()
+    assert(await page.getByText(/finished · 2 of 2 trials/u).isVisible())
+    assert.equal(await page.getByRole('button', { name: /Stop comparison/u }).count(), 0)
 
     await button('Preview benchmark').press('Enter')
     await button('Check recordings').waitFor()
@@ -3560,6 +3606,20 @@ export async function checkReviewPhases() {
     let releaseStop!: () => void
     const stopGate = new Promise<void>(resolve => { releaseStop = resolve })
     holdStop = { arrived: stopArrived, release: stopGate }
+    const stopSettled = new Promise<string>(resolve => {
+      const done = (req: { method: () => string; postDataJSON: () => unknown }, kind: string) => {
+        if (req.method() !== 'POST') return
+        const body = req.postDataJSON() as { operation?: { action?: string } } | null
+        if (body?.operation?.action !== 'stop') return
+        page.off('requestfailed', onFailed)
+        page.off('requestfinished', onFinished)
+        resolve(kind)
+      }
+      const onFailed = (req: { method: () => string; postDataJSON: () => unknown }) => { done(req, 'aborted') }
+      const onFinished = (req: { method: () => string; postDataJSON: () => unknown }) => { done(req, 'finished') }
+      page.on('requestfailed', onFailed)
+      page.on('requestfinished', onFinished)
+    })
     await button('Stop benchmark').press('Enter')
     await stopStarted
 
@@ -3574,7 +3634,7 @@ export async function checkReviewPhases() {
     assert.equal(await page.locator('section.benchmark').count(), 0)
 
     releaseStop()
-    await page.evaluate(() => new Promise<void>(resolve => { window.setTimeout(resolve, 25) }))
+    assert.equal(await stopSettled, 'aborted')
     assert.equal(await page.locator('section.benchmark').count(), 0)
     assert(await page.getByText('Check Operator and transcript access.').isVisible())
   }, false, true)

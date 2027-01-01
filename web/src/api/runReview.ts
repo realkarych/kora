@@ -298,60 +298,80 @@ function isDecisionOlder(
   return !candidate.reject && current.reject
 }
 
-export function reconcileStop(view: Review, benchmarkKey: string, entry?: Record<string, unknown> | null): Review {
-  if (entry != null) {
-    if (!isRecord(entry) || entry.action !== 'stop' || entry.benchmark_key !== benchmarkKey) throw new Error()
-    if (entry.matrix != null && (!isRecord(entry.matrix) || entry.matrix.state !== 'cancelled')) throw new Error()
-    if (entry.comparison != null && (!isRecord(entry.comparison) || entry.comparison.state !== 'cancelled')) throw new Error()
+export function reconcileStop(
+  view: Review,
+  benchmarkKey: string,
+  entry: Record<string, unknown>,
+  expectedKey?: string,
+): Review {
+  if (!isRecord(entry) || entry.action !== 'stop' || entry.benchmark_key !== benchmarkKey
+    || typeof entry.key !== 'string' || !text(entry.key) || !instant(entry.at)
+    || (expectedKey !== undefined && entry.key !== expectedKey)) {
+    throw new Error()
   }
+  const hasMatrix = entry.matrix != null
+  const hasComparison = entry.comparison != null
+  if (hasMatrix === hasComparison) throw new Error()
   const expires = earliestExpiry(view.expires, entry)
   const running = view.running.filter(id => id !== benchmarkKey)
-  const matrices = isRecord(entry) && isRecord(entry.matrix)
-    ? (() => {
-      const existing = view.matrices.find(report => report.key === benchmarkKey)
-      const at = existing?.at ?? (typeof entry.at === 'string' && instant(entry.at) ? entry.at : undefined)
-      const stopped = matrix(entry.matrix, benchmarkKey, at)
-      return existing
-        ? view.matrices.map(report => report.key === benchmarkKey ? stopped : report)
-        : [stopped, ...view.matrices]
-    })()
-    : view.matrices.map(report =>
-      report.key === benchmarkKey && report.state === 'running' ? { ...report, state: 'cancelled' } : report)
-  let unscored: Review['unscored']
-  let comparisons: Review['comparisons']
-  if (isRecord(entry) && isRecord(entry.comparison)) {
-    const report = entry.comparison
-    if (!rows(report.scores).length) {
-      const nextUnscored = {
-        key: benchmarkKey,
-        checker: text(report.checker),
-        trials: count(report.trials),
-        state: 'cancelled' as const,
-        reason: member(report.reason, ['result_unavailable', 'stopped'] as const),
-      }
-      const had = view.unscored.some(item => item.key === benchmarkKey)
-      unscored = had
-        ? view.unscored.map(item => item.key === benchmarkKey ? nextUnscored : item)
-        : [nextUnscored, ...view.unscored]
-      comparisons = view.comparisons.filter(item => item.key !== benchmarkKey)
-    } else {
-      const nextScored = comparison(report, benchmarkKey)
-      const had = view.comparisons.some(item => item.key === benchmarkKey)
-      comparisons = had
-        ? view.comparisons.map(item => item.key === benchmarkKey ? nextScored : item)
-        : [nextScored, ...view.comparisons]
-      unscored = view.unscored.filter(item => item.key !== benchmarkKey)
-    }
-  } else {
-    unscored = view.unscored.map(report =>
-      report.key === benchmarkKey && report.state === 'running'
-        ? { ...report, state: 'cancelled' as const, reason: 'stopped' as const } : report)
-    comparisons = view.comparisons.map(item =>
-      item.key === benchmarkKey
-        ? { ...item, decision: item.decision.replace(/^Manual release · running · [^·]+/u, 'Manual release · cancelled · stopped') }
-        : item)
+  if (hasMatrix) {
+    if (!isRecord(entry.matrix) || entry.matrix.state !== 'cancelled') throw new Error()
+    const existing = view.matrices.find(report => report.key === benchmarkKey)
+    const at = existing?.at ?? entry.at
+    const stopped = matrix(entry.matrix, benchmarkKey, at)
+    const matrices = existing
+      ? view.matrices.map(report => report.key === benchmarkKey ? stopped : report)
+      : [stopped, ...view.matrices]
+    return { ...view, running, matrices, expires }
   }
-  return { ...view, running, matrices, unscored, comparisons, expires }
+  if (!isRecord(entry.comparison) || entry.comparison.state !== 'cancelled') throw new Error()
+  const report = entry.comparison
+  if (!rows(report.scores).length) {
+    const nextUnscored = {
+      key: benchmarkKey,
+      checker: text(report.checker),
+      trials: count(report.trials),
+      state: 'cancelled' as const,
+      reason: member(report.reason, ['result_unavailable', 'stopped'] as const),
+    }
+    const had = view.unscored.some(item => item.key === benchmarkKey)
+    const unscored = had
+      ? view.unscored.map(item => item.key === benchmarkKey ? nextUnscored : item)
+      : [nextUnscored, ...view.unscored]
+    const comparisons = view.comparisons.filter(item => item.key !== benchmarkKey)
+    return { ...view, running, unscored, comparisons, expires }
+  }
+  const nextScored = comparison(report, benchmarkKey)
+  const had = view.comparisons.some(item => item.key === benchmarkKey)
+  const comparisons = had
+    ? view.comparisons.map(item => item.key === benchmarkKey ? nextScored : item)
+    : [nextScored, ...view.comparisons]
+  const unscored = view.unscored.filter(item => item.key !== benchmarkKey)
+  return { ...view, running, unscored, comparisons, expires }
+}
+
+export function reconcileMatrixRun(
+  view: Review,
+  benchmarkKey: string,
+  entry: Record<string, unknown>,
+  expectedKey?: string,
+): Review {
+  if (!isRecord(entry) || entry.action !== 'matrix_run' || entry.key !== benchmarkKey
+    || !instant(entry.at) || !isRecord(entry.matrix)
+    || (expectedKey !== undefined && entry.key !== expectedKey)) {
+    throw new Error()
+  }
+  const expires = earliestExpiry(view.expires, entry)
+  const completed = matrix(entry.matrix, benchmarkKey, entry.at)
+  const running = completed.state === 'running'
+    ? (view.running.includes(benchmarkKey) ? view.running : [benchmarkKey, ...view.running])
+    : view.running.filter(id => id !== benchmarkKey)
+  const existing = view.matrices.some(report => report.key === benchmarkKey)
+  const matrices = existing
+    ? view.matrices.map(report => report.key === benchmarkKey ? completed : report)
+    : [completed, ...view.matrices]
+  const entryKeys = view.entryKeys.includes(benchmarkKey) ? view.entryKeys : [benchmarkKey, ...view.entryKeys]
+  return { ...view, entryKeys, expires, running, matrices }
 }
 
 export function reconcileReviewReceipt(
@@ -367,24 +387,19 @@ export function reconcileReviewReceipt(
   }
   if (!isRecord(response.entry)) return view
   const expires = earliestExpiry(view.expires, response.entry)
+  const expectedKey = typeof response.key === 'string' ? text(response.key) : undefined
   const key = typeof response.entry.key === 'string' ? text(response.entry.key) : null
+  if (expectedKey !== undefined && key !== expectedKey) throw new Error()
   const entryAt = typeof response.entry.at === 'string' && instant(response.entry.at) ? response.entry.at : null
   const alreadyKnown = key !== null && view.entryKeys.includes(key)
   const entryKeys = key && !alreadyKnown ? [key, ...view.entryKeys] : view.entryKeys
-  if (action === 'stop' && isRecord(operation) && typeof operation.benchmark_key === 'string') {
-    return { ...reconcileStop(view, operation.benchmark_key, response.entry), entryKeys, expires }
+  if (action === 'stop') {
+    if (!isRecord(operation) || typeof operation.benchmark_key !== 'string') throw new Error()
+    return { ...reconcileStop(view, operation.benchmark_key, response.entry, expectedKey), entryKeys }
   }
   if (action === 'matrix_run') {
-    if (response.entry.action !== 'matrix_run' || !key || !entryAt || !isRecord(response.entry.matrix)) throw new Error()
-    const completed = matrix(response.entry.matrix, key, entryAt)
-    const running = completed.state === 'running'
-      ? (view.running.includes(key) ? view.running : [key, ...view.running])
-      : view.running.filter(id => id !== key)
-    const existing = view.matrices.some(report => report.key === key)
-    const matrices = existing
-      ? view.matrices.map(report => report.key === key ? completed : report)
-      : [completed, ...view.matrices]
-    return { ...view, entryKeys, expires, running, matrices }
+    if (!key) throw new Error()
+    return reconcileMatrixRun(view, key, response.entry, expectedKey)
   }
   if (action === 'assess' && response.entry.assessment) {
     const saved = assessment(scope.run, response.entry.assessment)
@@ -522,6 +537,12 @@ export async function exchangeReview(scope: ReviewScope, signal: AbortSignal, co
     budget.check()
     if (marker !== csrfToken()) { expireOnce(); throw new Error() }
     if (!isRecord(result) || result.run_id !== run || (command && result.key !== command.key)) throw new Error()
+    if (command && result.entry != null) {
+      if (!isRecord(result.entry) || result.entry.run_id !== run || result.entry.version_id !== scope.version
+        || result.entry.key !== command.key || result.entry.action !== action || !instant(result.entry.at)) {
+        throw new Error()
+      }
+    }
     return result
   } catch (error) {
     if (signal.aborted) throw new RunEventsFailure('cancelled')

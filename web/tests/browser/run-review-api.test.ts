@@ -68,6 +68,19 @@ await test('review actions use the scoped console route, send CSRF and reject st
   assert.equal(new Headers(calls[0].init.headers).get('x-csrf-token'), scope.marker)
   assert.equal(calls[0].init.cache, 'no-store')
   assert.equal(calls[0].init.redirect, 'error')
+
+  for (const badEntry of [
+    { run_id: scope.run, version_id: scope.version, key: 'other', action: 'stop', at: '2026-12-29T10:00:00.000000Z' },
+    { run_id: scope.run, version_id: scope.version, key: 'expected', action: 'assess', at: '2026-12-29T10:00:00.000000Z' },
+    { run_id: scope.run, version_id: 'gv_' + '9'.repeat(26), key: 'expected', action: 'stop', at: '2026-12-29T10:00:00.000000Z' },
+  ]) {
+    Object.assign(globalThis, {
+      document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+      window: { location: new URL('http://127.0.0.1:8100'), fetch: () =>
+        Promise.resolve(Response.json({ run_id: scope.run, key: 'expected', entry: badEntry })) },
+    })
+    await assert.rejects(exchangeReview(scope, new AbortController().signal, { key: 'expected', operation: { action: 'stop', benchmark_key: 'm-1' } }))
+  }
 })
 
 await test('an unreadable run history needs different guidance from an invalid review action', async () => {
@@ -428,13 +441,25 @@ await test('reconcileReviewReceipt applies confirmed stop progress, assessment, 
   assert.equal(completedMatrix.state, 'finished')
   assert.equal(completedMatrix.completed, 2)
   assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
-    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-b', action: 'stop', benchmark_key: 'm-other',
+    { action: 'stop', benchmark_key: 'm-1' }, { key: 'stop-b', entry: { key: 'stop-b', action: 'stop', benchmark_key: 'm-other',
       at: '2026-12-29T10:01:00.000000Z', matrix: cancelledMatrix } }))
   assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
-    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-run', action: 'stop', benchmark_key: 'm-1',
+    { action: 'stop', benchmark_key: 'm-1' }, { key: 'stop-expected', entry: { key: 'stop-nested-other', action: 'stop', benchmark_key: 'm-1',
+      at: '2026-12-29T10:01:00.000000Z', matrix: cancelledMatrix } }))
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { key: 'stop-empty', entry: { key: 'stop-empty', action: 'stop', benchmark_key: 'm-1',
+      at: '2026-12-29T10:01:00.000000Z' } }))
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { key: 'stop-both', entry: { key: 'stop-both', action: 'stop', benchmark_key: 'm-1',
+      at: '2026-12-29T10:01:00.000000Z', matrix: cancelledMatrix, comparison: cancelledPair } }))
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'p-1' }, { key: 'stop-pair-run', entry: { key: 'stop-pair-run', action: 'stop', benchmark_key: 'p-1',
+      at: '2026-12-29T10:01:00.000000Z', comparison: runningPair } }))
+  assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { key: 'stop-run', entry: { key: 'stop-run', action: 'stop', benchmark_key: 'm-1',
       at: '2026-12-29T10:01:00.000000Z', matrix: runningMatrix } }))
   assert.throws(() => reconcileReviewReceipt(scope, initial, 'stop',
-    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-wrong', action: 'matrix_run', benchmark_key: 'm-1',
+    { action: 'stop', benchmark_key: 'm-1' }, { key: 'stop-wrong', entry: { key: 'stop-wrong', action: 'matrix_run', benchmark_key: 'm-1',
       at: '2026-12-29T10:01:00.000000Z', matrix: cancelledMatrix } }))
   assert.throws(() => parseReview(scope, {
     ...report, evidence_expires_at: null,

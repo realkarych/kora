@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { classifyReviewFailure, earliestExpiry, exchangeReview, isExpired, parseReview, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
+import { classifyReviewFailure, earliestExpiry, exchangeReview, isExpired, parseReview, reconcileMatrixRun, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
 import { csrfToken } from './api/currentSession'
 import { plainLabel, recordingLimit, type Matrix } from './api/benchmark'
 import { isRecord } from './api/runEvents'
@@ -16,6 +16,13 @@ import TaskWait from './TaskWait'
 import { useExpiry } from './useExpiry'
 
 type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offset: number) => boolean }
+type TerminalRecord = {
+  action: 'stop' | 'matrix_run'
+  cancelled: boolean
+  receipt: Record<string, unknown> | null
+  seq: number
+  expires: number | null
+}
 type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null; expires: number | null }
 
 function matrixSummary(report: Matrix) {
@@ -41,7 +48,7 @@ export default function RunReview(scope: Props) {
   const owner = useRef<AbortController | null>(null)
   const currentView = useRef<Review | null>(null)
   const requestSeq = useRef(0)
-  const stoppedKeys = useRef(new Map<string, { receipt: Record<string, unknown> | null; seq: number; expires: number | null }>())
+  const terminalBenchmarks = useRef(new Map<string, TerminalRecord>())
   const section = useRef<HTMLElement>(null)
   const restoreHistoryKey = useRef<string | null>(null)
   const queuedRefresh = useRef(false)
@@ -66,14 +73,25 @@ export default function RunReview(scope: Props) {
   }
 
   function syncCancelledKeys() {
-    const keys = [...stoppedKeys.current.keys()]
+    const keys = [...terminalBenchmarks.current.entries()]
+      .filter(([, record]) => record.cancelled)
+      .map(([key]) => key)
     setCancelledKeys(previous => {
       if (previous.size === keys.length && keys.every(item => previous.has(item))) return previous
       return new Set(keys)
     })
   }
 
-  function markCancelled(key: string, entry: Record<string, unknown> | null = null) {
+  function rememberTerminal(key: string, record: TerminalRecord) {
+    terminalBenchmarks.current.set(key, record)
+    if (terminalBenchmarks.current.size > 32) {
+      const oldest = terminalBenchmarks.current.keys().next().value
+      if (oldest !== undefined && oldest !== key) terminalBenchmarks.current.delete(oldest)
+    }
+    syncCancelledKeys()
+  }
+
+  function markCancelled(key: string, entry: Record<string, unknown>) {
     if (!currentView.current || !currentView.current.operator || scope.marker !== csrfToken()) return
     const entryExpires = earliestExpiry(null, entry)
     const reconciled = reconcileStop(currentView.current, key, entry)
@@ -82,18 +100,7 @@ export default function RunReview(scope: Props) {
       return
     }
     setReview(reconciled)
-    const seq = ++requestSeq.current
-    const existing = stoppedKeys.current.get(key)
-    if (entry !== null || !existing) {
-      stoppedKeys.current.set(key, { receipt: entry, seq, expires: entryExpires })
-    } else {
-      stoppedKeys.current.set(key, { ...existing, seq })
-    }
-    if (stoppedKeys.current.size > 32) {
-      const oldest = stoppedKeys.current.keys().next().value
-      if (oldest !== undefined && oldest !== key) stoppedKeys.current.delete(oldest)
-    }
-    syncCancelledKeys()
+    rememberTerminal(key, { action: 'stop', cancelled: true, receipt: entry, seq: ++requestSeq.current, expires: entryExpires })
   }
 
   function applyReview(next: Review) {
@@ -131,17 +138,29 @@ export default function RunReview(scope: Props) {
 
   function markFinished(entry: Record<string, unknown>) {
     if (!currentView.current || !currentView.current.operator || scope.marker !== csrfToken()) return
-    const reconciled = reconcileReviewReceipt(reviewScope, currentView.current, 'matrix_run', { action: 'matrix_run' }, { entry })
-    if (!reconciled) return
-    if (isExpired(reconciled.expires)) {
+    if (typeof entry.key !== 'string') throw new Error()
+    const key = entry.key
+    const entryExpires = earliestExpiry(null, entry)
+    const reconciled = reconcileMatrixRun(currentView.current, key, entry)
+    if (isExpired(reconciled.expires) || isExpired(entryExpires)) {
       expireReview()
       return
     }
     applyReview(reconciled)
+    const completed = reconciled.matrices.find(report => report.key === key)
+    if (completed && completed.state !== 'running') {
+      rememberTerminal(key, {
+        action: 'matrix_run',
+        cancelled: completed.state === 'cancelled',
+        receipt: entry,
+        seq: ++requestSeq.current,
+        expires: entryExpires,
+      })
+    }
   }
 
   function clearCancelled() {
-    stoppedKeys.current.clear()
+    terminalBenchmarks.current.clear()
     setCancelledKeys(previous => previous.size ? new Set() : previous)
   }
 
@@ -286,35 +305,39 @@ export default function RunReview(scope: Props) {
           const now = Date.now()
           const hasBenchmarks = next.matrices.length > 0 || next.running.length > 0
             || next.unscored.length > 0 || next.comparisons.length > 0
-          for (const [stoppedKey, record] of [...stoppedKeys.current.entries()]) {
+          for (const [benchKey, record] of [...terminalBenchmarks.current.entries()]) {
             if (record.expires !== null && record.expires <= now) {
-              stoppedKeys.current.delete(stoppedKey)
+              terminalBenchmarks.current.delete(benchKey)
               continue
             }
-            const stale = next.running.includes(stoppedKey)
-              || next.matrices.some(item => item.key === stoppedKey && item.state === 'running')
-              || next.unscored.some(item => item.key === stoppedKey && item.state === 'running')
-              || next.comparisons.some(item => item.key === stoppedKey && /^Manual release · running · /u.test(item.decision))
-            const present = next.running.includes(stoppedKey)
-              || next.matrices.some(item => item.key === stoppedKey)
-              || next.unscored.some(item => item.key === stoppedKey)
-              || next.comparisons.some(item => item.key === stoppedKey)
+            const stale = next.running.includes(benchKey)
+              || next.matrices.some(item => item.key === benchKey && item.state === 'running')
+              || next.unscored.some(item => item.key === benchKey && item.state === 'running')
+              || next.comparisons.some(item => item.key === benchKey && /^Manual release · running · /u.test(item.decision))
+            const present = next.running.includes(benchKey)
+              || next.matrices.some(item => item.key === benchKey)
+              || next.unscored.some(item => item.key === benchKey)
+              || next.comparisons.some(item => item.key === benchKey)
             if (record.seq > startedAt) {
-              if (stale || (!present && record.receipt !== null)) {
-                next = reconcileStop(next, stoppedKey, record.receipt)
+              if ((stale || !present) && record.receipt !== null) {
+                next = record.action === 'matrix_run'
+                  ? reconcileMatrixRun(next, benchKey, record.receipt)
+                  : reconcileStop(next, benchKey, record.receipt)
               }
             } else if (!hasBenchmarks || !present) {
-              stoppedKeys.current.delete(stoppedKey)
-            } else if (stale) {
-              next = reconcileStop(next, stoppedKey, record.receipt)
+              terminalBenchmarks.current.delete(benchKey)
+            } else if (stale && record.receipt !== null) {
+              next = record.action === 'matrix_run'
+                ? reconcileMatrixRun(next, benchKey, record.receipt)
+                : reconcileStop(next, benchKey, record.receipt)
             }
           }
           for (const report of next.matrices) {
-            if (report.state === 'cancelled' && !stoppedKeys.current.has(report.key)) {
-              stoppedKeys.current.set(report.key, { receipt: null, seq: startedAt, expires: next.expires })
-              if (stoppedKeys.current.size > 32) {
-                const oldest = stoppedKeys.current.keys().next().value
-                if (oldest !== undefined && oldest !== report.key) stoppedKeys.current.delete(oldest)
+            if (report.state === 'cancelled' && !terminalBenchmarks.current.has(report.key)) {
+              terminalBenchmarks.current.set(report.key, { action: 'stop', cancelled: true, receipt: null, seq: startedAt, expires: next.expires })
+              if (terminalBenchmarks.current.size > 32) {
+                const oldest = terminalBenchmarks.current.keys().next().value
+                if (oldest !== undefined && oldest !== report.key) terminalBenchmarks.current.delete(oldest)
               }
             }
           }
@@ -414,7 +437,7 @@ export default function RunReview(scope: Props) {
         scope={reviewScope}
         sample={view.sample} profiles={view.profiles} knownKeys={view.entryKeys}
         cancelledKeys={cancelledKeys}
-        isStopped={key => stoppedKeys.current.has(key)}
+        isStopped={key => terminalBenchmarks.current.get(key)?.cancelled === true}
         markStopped={markCancelled}
         markFinished={markFinished}
         refresh={requestRefresh} invalidate={clearReview} />}

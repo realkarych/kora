@@ -12,7 +12,7 @@ type Props = {
   knownKeys: string[]
   cancelledKeys: ReadonlySet<string>
   isStopped: (key: string) => boolean
-  markStopped: (key: string, entry?: Record<string, unknown> | null) => void
+  markStopped: (key: string, entry: Record<string, unknown>) => void
   markFinished: (entry: Record<string, unknown>) => void
   refresh: () => void
   invalidate: (expired: boolean, notice?: string) => void
@@ -167,8 +167,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
       problem = 'Preview unavailable. Check retention, case pins, matching rules and access to each version.'
       const response = await exchangeReview(scope, request.signal, { key: crypto.randomUUID(), operation })
       problem = 'The preview did not match this benchmark. Refresh review and preview again.'
-      if (!isRecord(response.entry) || response.entry.action !== 'matrix_preview'
-        || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version) throw new Error()
+      if (!isRecord(response.entry)) throw new Error()
       const preview = previewMatrix(response.entry.matrix, operation, cases.map(item => item.id))
       const previewExpires = earliestExpiry(null, response.entry)
       if (!request.signal.aborted) {
@@ -202,10 +201,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
     try {
       const response = await exchangeReview(scope, request.signal, command)
       if (!request.signal.aborted && scope.marker === csrfToken()) {
-        if (!isRecord(response.entry) || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version
-          || response.entry.action !== 'matrix_run' || response.entry.key !== command.key || !isRecord(response.entry.matrix)) {
-          throw new Error()
-        }
+        if (!isRecord(response.entry)) throw new Error()
         markFinished(response.entry)
         setRetryRun(null)
         setStatus({ text: '', key: null })
@@ -256,10 +252,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, c
     try {
       const response = await exchangeReview(scope, stopRequest.signal, command)
       if (!stopRequest.signal.aborted && scope.marker === csrfToken()) {
-        if (!isRecord(response.entry) || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version
-          || response.entry.action !== 'stop' || response.entry.benchmark_key !== target) {
-          throw new Error()
-        }
+        if (!isRecord(response.entry)) throw new Error()
         markStopped(target, response.entry)
         clearStop(target)
         if (isCurrent(runRequest)) {
