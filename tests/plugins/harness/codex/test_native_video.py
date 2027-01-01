@@ -15,7 +15,17 @@ from kora.plugins.harness.codex.app_server_messages import (
 )
 from kora.plugins.harness.codex.app_server_rpc import Notification
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
-from kora.plugins.harness.codex.chatgpt import ChatGPTRefused, check_servers
+from kora.plugins.harness.codex.app_server_tools import ToolFailure
+from kora.plugins.harness.codex.app_server_turn import (
+    MAX_FINAL_MESSAGE_BYTES,
+    TurnFailure,
+)
+from kora.plugins.harness.codex.chatgpt import (
+    ChatGPTRefused,
+    StartupCall,
+    check_servers,
+    start_chatgpt_thread,
+)
 from kora.plugins.harness.codex.launch_configuration import CODEX_VERSION
 from kora.plugins.harness.codex.native_video import (
     VideoRefused,
@@ -34,21 +44,39 @@ from kora.plugins.harness.trace_capture import observing
 from kora.plugins.harness.video import Frame, VideoInput
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.attempt_trace import TRACE_VERSION
-from kora.protocols.evidence import TerminationReceipt
+from kora.protocols.evidence import NormalCompletionQuiescence, TerminationReceipt
 from kora.standalone.trace_capture import capture_for
-from tests.plugins.harness.codex.test_app_server_turn import PROMPT, STARTED, frame
+from tests.plugins.harness.codex.test_app_server_output import (
+    item,
+    terminal_frame,
+    terminal_params,
+)
+from tests.plugins.harness.codex.test_app_server_turn import (
+    PROMPT,
+    STARTED,
+    TURN,
+    frame,
+)
 from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
 from tests.plugins.harness.codex.test_chatgpt import HOME, reply, request
 from tests.plugins.harness.codex.test_coding import (
     ANSWER,
     CODING,
+    SCRATCH,
     configuration,
     mcp_update,
     observed,
     start,
     thread,
 )
+from tests.plugins.harness.codex.test_isolated_thread import (
+    EMPTY,
+    HISTORY,
+    isolated_request,
+    isolated_response,
+)
 from tests.plugins.harness.codex.test_personal import (
+    SERVER,
     SERVER_STARTUP,
     local_closure,
     server,
@@ -59,7 +87,7 @@ from tests.plugins.harness.codex.test_plugin_servers import (
     detail,
 )
 from tests.plugins.harness.codex.test_plugin_servers import installed as plugin
-from tests.plugins.harness.codex.test_selected_startup import THREAD_ID
+from tests.plugins.harness.codex.test_selected_startup import THREAD_ID, remaining_bytes
 from tests.plugins.harness.codex.wire_fixture import future_deadline, wire
 from tests.plugins.harness.test_coding_media import JPEG_FRAME, JPEG_HEADER_ONLY
 
@@ -72,6 +100,10 @@ APP = {"id": CONNECTOR, "callable": True, "enabled": True}
 ENCODED = base64.b64encode(JPEG_FRAME).decode()
 LABEL = {"type": "text", "text": "Frame at 1.720000000 seconds."}
 IMAGE = {"type": "image", "mimeType": "image/jpeg", "data": ENCODED}
+INVALID_COMMAND = observed({"type": "commandExecution", "id": "cmd"}, started=True)
+INVALID_SUMMARY = terminal_frame(
+    terminal_params([item(None)], thread=THREAD_ID, turn=TURN)
+)
 
 
 def inventory(status: str = "connected", *, wrong: bool = False) -> dict[str, object]:
@@ -132,6 +164,225 @@ def result(*blocks: object) -> dict[str, object]:
     }
 
 
+INSPECTION_STARTUP = (
+    SERVER_STARTUP
+    + f"""
+def respond(index, result):
+    print(json.dumps(dict(id=index, result=result)), flush=True)
+for index in (5, 7):
+    request("app/installed")
+    respond(index, dict(apps=[{APP!r}]))
+    if index == 5:
+        request("thread/start")
+        inspection = json.loads(responses["thread"])["result"]
+        inspection["thread"]["id"] = {INSPECTION!r}
+        respond(6, inspection)
+        sys.stdout.buffer.write(
+            {mcp_update("codex_apps", "ready", thread_id=INSPECTION)!r}
+        )
+        sys.stdout.flush()
+for index in (8, 9):
+    request("mcpServerStatus/list")
+    respond(index, dict(data=[{inventory()!r}], nextCursor=None))
+get = request("mcpServer/tool/call")
+assert get["tool"] == {METADATA!r}
+"""
+)
+
+
+def isolation_refusal_script(log: Path, refusal: str) -> str:
+    response = isolated_response()
+    malformed = {
+        "buffered-command": INVALID_COMMAND,
+        "buffered-message": observed({}),
+        "turn-command": INVALID_COMMAND,
+        "turn-message": observed(item(None)),
+        "summary-message": INVALID_SUMMARY,
+        "oversized-message": observed(item()),
+    }.get(refusal, b"").decode()
+    if refusal == "same-thread":
+        fields(response["thread"])["id"] = INSPECTION
+    elif refusal == "missing-ack":
+        del response["isolatedDynamicTools"]
+    elif not malformed:
+        assert refusal in (
+            "unsupported",
+            "unsupported-exit",
+            "history",
+            "buffered-history",
+            "premature-turn",
+        )
+    return (
+        INSPECTION_STARTUP
+        + f"""
+with open({str(log)!r}, "a") as calls:
+    print(get["arguments"]["path"], file=calls)
+respond(10, {metadata()!r})
+assert request("mcpServer/tool/call")["tool"] == {VIEW!r}
+respond(11, {result(LABEL, IMAGE)!r})
+start = request("thread/start")
+assert start["isolatedDynamicTools"] is True
+refusal = {refusal!r}
+malformed = {malformed!r}
+if refusal in ("unsupported", "unsupported-exit"):
+    error = dict(code=-32600, message="unsupported isolation")
+    print(json.dumps(dict(id=12, error=error)), flush=True)
+else:
+    response = {response!r}
+    response["cwd"] = response["thread"]["cwd"] = os.getcwd()
+    respond(12, response)
+    if malformed:
+        request("mcpServerStatus/list")
+        listing = dict(id=13, result={EMPTY!r})
+        if not refusal.startswith("buffered-"):
+            respond(13, {EMPTY!r})
+            request("turn/start")
+            listing = dict(id=14, result={STARTED!r})
+        if refusal == "oversized-message":
+            notice = json.loads(malformed)
+            notice["params"]["item"]["text"] = "x" * {MAX_FINAL_MESSAGE_BYTES + 1}
+            malformed = json.dumps(notice) + "\\n"
+        print(json.dumps(listing) + "\\n" + malformed, end="", flush=True)
+    elif refusal in ("history", "buffered-history", "premature-turn"):
+        request("mcpServerStatus/list")
+        if refusal == "premature-turn":
+            params = dict(threadId={THREAD_ID!r}, **{STARTED!r})
+            notice = dict(method="turn/started", params=params)
+        else:
+            thread = dict(response["thread"], turns={HISTORY!r})
+            notice = dict(method="thread/started", params=dict(thread=thread))
+        listing = dict(id=13, result={EMPTY!r})
+        frames = [notice, listing]
+        if refusal == "buffered-history":
+            frames.reverse()
+        print(*map(json.dumps, frames), sep="\\n", flush=True)
+assert not sys.stdin.read()
+if refusal == "unsupported-exit":
+    raise SystemExit(23)
+"""
+    )
+
+
+@pytest.mark.parametrize(
+    ("refusal", "code"),
+    [
+        ("unsupported-exit", 23),
+        ("unsupported", -signal.SIGKILL),
+        ("turn-message", 0),
+        ("summary-message", 0),
+        ("oversized-message", 0),
+    ],
+)
+@pytest.mark.asyncio
+async def test_isolation_refusal_requires_confirmed_shutdown(
+    tmp_path: Path, refusal: str, code: int
+) -> None:
+    root = tmp_path.resolve()
+    home, workspace = root / "home", root / "workspace"
+    source = root / "0.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    script = isolation_refusal_script(root / "inspections", refusal)
+    stalled = refusal == "unsupported"
+    if stalled:
+        script += "\nimport signal\nsignal.pause()\n"
+    gate = server(root, home, workspace, "refuse", script=script)
+    closure = local_closure(root)
+
+    with pytest.raises(PersonalTurnError) as refused:
+        await run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=AgentWorkspace(
+                workspace, (), (), "/usr/bin:/bin", True, video=video
+            ),
+            scratch=root / "scratch",
+            prompt=PROMPT,
+            output_schema={"type": "object"},
+            sink=PersonalUsageSink(),
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=asyncio.Event(),
+            closure=closure,
+        )
+
+    assert gate.closed
+    assert gate.returncode == code
+    assert closure.evidence is not None
+    assert not video.delivered
+    assert (root / "inspections").read_text().splitlines() == [str(source)]
+    if stalled:
+        assert refused.value.args == ("shutdown_timeout",)
+        assert isinstance(closure.evidence.runtime, TerminationReceipt)
+    else:
+        assert refused.value.stage is TurnStage.MEDIA_PROVIDER
+        assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
+
+
+@pytest.mark.parametrize("frames", [False, True], ids=["workspace", "shared-frames"])
+@pytest.mark.parametrize(
+    ("answer", "stage", "reason", "code"),
+    [
+        (INVALID_COMMAND, TurnStage.ITEM_INVALID, ToolFailure.INVALID_OBSERVATION, 0),
+        (INVALID_COMMAND, TurnStage.TURN_FAILED, "server_failed", 23),
+        (
+            INVALID_SUMMARY,
+            TurnStage.RESPONSE_INVALID,
+            TurnFailure.INVALID_COMPLETION,
+            0,
+        ),
+        (
+            observed(item(None)),
+            TurnStage.ITEM_INVALID,
+            MessageFailure.INVALID_MESSAGE,
+            0,
+        ),
+    ],
+    ids=["command", "nonzero", "summary", "notification"],
+)
+@pytest.mark.asyncio
+async def test_workspace_keeps_protocol_and_process_failures(
+    tmp_path: Path,
+    frames: bool,
+    answer: bytes,
+    stage: TurnStage,
+    reason: str,
+    code: int,
+) -> None:
+    root = tmp_path.resolve()
+    home, workspace = root / "home", root / "workspace"
+    video = VideoInput("frames") if frames else None
+    images = video.prepare((Frame(0, JPEG_FRAME),), root) if video else ()
+    gate = server(
+        root,
+        home,
+        workspace,
+        "complete",
+        images=images,
+        answer_frames=answer,
+        script=SERVER + (f"\nraise SystemExit({code})\n" if code else ""),
+    )
+
+    with pytest.raises(PersonalTurnError) as refused:
+        await run_gated_chatgpt_turn(
+            gate,
+            home=home,
+            workspace=AgentWorkspace(
+                workspace, images, (), "/usr/bin:/bin", False, video=video
+            ),
+            scratch=root / "scratch",
+            prompt="first run",
+            output_schema={"type": "object"},
+            sink=PersonalUsageSink(),
+            deadline=asyncio.get_running_loop().time() + 10,
+            stop=asyncio.Event(),
+        )
+
+    assert gate.closed
+    assert gate.returncode == code
+    assert refused.value.stage is stage
+    assert refused.value.args == (reason,)
+
+
 @pytest.mark.parametrize("early_echo", [True, False])
 @pytest.mark.asyncio
 async def test_direct_string_path_contract_requires_frames_before_model_turn(
@@ -145,9 +396,14 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
     profile = configuration("")
     config = fields(profile["config"])
     fields(config["features"])["apps"] = True
-    config["mcp_servers"] = {}
+    config["mcp_servers"] = {"local": {"command": "private-command", "enabled": True}}
     config["plugins"] = {PLUGIN: {"enabled": True}}
-    profile["origins"] = {}
+    profile["origins"] = {"mcp_servers.local.command": {"name": {"type": "user"}}}
+    inactive: dict[str, object] = {
+        "name": "local",
+        "runtimeStatus": "disabled",
+        "tools": {},
+    }
     inspection = thread("")
     fields(inspection["thread"])["id"] = INSPECTION
     target = {"threadId": INSPECTION, "server": "codex_apps", "environmentId": "local"}
@@ -203,7 +459,9 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
                     "detail": "toolsAndAuthOnly",
                 }
                 await connection.send(
-                    reply(index, {"data": [catalog(state)], "nextCursor": None})
+                    reply(
+                        index, {"data": [catalog(state), inactive], "nextCursor": None}
+                    )
                 )
             assert await request(connection, "mcpServerStatus/list") == {
                 "threadId": INSPECTION,
@@ -220,11 +478,12 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
             await connection.send(reply(12, metadata()))
             view = await request(connection, "mcpServer/tool/call")
             await connection.send(reply(13, result(LABEL, IMAGE)))
-            second = await request(connection, "thread/start")
-            await connection.send(
-                reply(14, thread("") | {"isolatedDynamicTools": True})
-            )
-            await request(connection, "mcpServerStatus/list")
+            second = await isolated_request(connection, "local")
+            await connection.send(reply(14, isolated_response()))
+            assert await request(connection, "mcpServerStatus/list") == {
+                "threadId": THREAD_ID,
+                "limit": 128,
+            }
             await connection.send(reply(15, {"data": [], "nextCursor": None}))
             model = await request(connection, "turn/start")
             echo = observed(
@@ -242,6 +501,7 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
     assert before == {"forceRefresh": False}
     assert first["config"] == {
         "apps.other.enabled": False,
+        "mcp_servers.local.enabled": False,
         "plugins.sample@local.mcp_servers.extension.enabled": False,
         "plugins.sample@local.mcp_servers.shared.enabled": False,
     }
@@ -259,8 +519,9 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
             "modalities": ["frames"],
         },
     }
-    assert second["isolatedDynamicTools"]
-    assert second["dynamicTools"] == []
+    for private in (PROMPT, video.description, REFERENCE, str(source), ENCODED):
+        assert private not in str(second)
+    assert "private-command" not in str(second)
     assert model["threadId"] == THREAD_ID
     assert model["input"] == [
         {"type": "text", "text": PROMPT + "\n\n" + video.description},
@@ -281,6 +542,41 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
     for private in (REFERENCE, str(source), ENCODED, "private-video"):
         assert private not in str(model)
         assert private.encode() not in trace.payload
+
+
+@pytest.mark.parametrize(
+    "workspace",
+    [
+        replace(CODING, images=(Path("/extra.jpg"),)),
+        replace(CODING, skills=(Path("/extra/SKILL.md"),)),
+        replace(CODING, media=(Path("/extra.mp4"),)),
+        replace(CODING, mcp_servers=("extra",)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_native_video_refuses_unrelated_inputs_before_inspection(
+    workspace: AgentWorkspace, tmp_path: Path
+) -> None:
+    source = tmp_path.resolve() / "0.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    workspace = replace(workspace, mcp=True, video=video)
+    profile = configuration("")
+    fields(fields(profile["config"])["features"])["apps"] = True
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(
+            start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+        )
+        await request(connection, "config/read")
+
+        await connection.send(reply(1, profile))
+        with pytest.raises(VideoRefused):
+            await task
+
+        assert await remaining_bytes(connection) == b""
+        assert source.exists()
+        assert not video.delivered
 
 
 @pytest.mark.asyncio
@@ -377,25 +673,10 @@ async def test_stalled_inspection_is_cancelled_and_reaped(
     source.write_bytes(b"private-video")
     video = VideoInput("native", "video-understanding", source)
     marker = root / "waiting"
-    startup = mcp_update("codex_apps", "ready")
     script = (
-        SERVER_STARTUP
+        INSPECTION_STARTUP
         + f"""
 import signal
-def respond(index, result):
-    print(json.dumps(dict(id=index, result=result)), flush=True)
-for index in (5, 7):
-    request("app/installed")
-    respond(index, dict(apps=[{APP!r}]))
-    if index == 5:
-        request("thread/start")
-        respond(6, json.loads(responses["thread"])["result"])
-        sys.stdout.buffer.write({startup!r})
-        sys.stdout.flush()
-for index in (8, 9):
-    request("mcpServerStatus/list")
-    respond(index, dict(data=[{inventory()!r}], nextCursor=None))
-assert request("mcpServer/tool/call")["tool"] == {METADATA!r}
 if sys.argv[-1] == {VIEW!r}:
     respond(10, {metadata()!r})
     assert request("mcpServer/tool/call")["tool"] == {VIEW!r}

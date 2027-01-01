@@ -367,6 +367,21 @@ class AppServerRpc:
         if not self._remaining_messages:
             raise RpcError(RpcFailure.MESSAGE_LIMIT)
 
+    async def _read_ready(self, deadline: float) -> bool:
+        self.check_deadline(deadline)
+        self._require_observation_capacity()
+        try:
+            async with asyncio.timeout(0):
+                chunk = await self._read_chunk(
+                    min(self._read_size, self._max_frame_bytes + 1), None
+                )
+        except TimeoutError:
+            return False
+        if not chunk:
+            raise RpcError(RpcFailure.DISCONNECTED)
+        self._lookahead = chunk
+        return True
+
     async def _receive_message(
         self,
         deadline: float,
@@ -452,12 +467,15 @@ class AppServerRpc:
         observe: Callable[[Notification], bool | None],
         observe_before_send: Callable[[Notification], bool | None] | None = None,
         before_write: BeforeWrite | None = None,
+        check_buffered: bool = False,
     ) -> object:
         async with self._operation(deadline):
             observe_buffered = (
                 observe if observe_before_send is None else observe_before_send
             )
-            while self._lookahead:
+            while self._lookahead or (
+                check_buffered and await self._read_ready(deadline)
+            ):
                 message_before_request = self._notification(
                     await self._receive(deadline)
                 )

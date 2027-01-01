@@ -59,7 +59,7 @@ from tests.client.support import running_app
 from tests.mcp.session import start as start_mcp
 from tests.plugins.authentication.support import AuthorityClock
 from tests.plugins.harness.claude.personal_peer import claude_peer
-from tests.plugins.harness.codex.test_personal import server
+from tests.plugins.harness.codex.test_personal import SERVER, server
 from tests.plugins.harness.pi.personal_peer import pi_peer
 from tests.support.ci_progress import progress
 
@@ -111,6 +111,7 @@ def recorded_service(
     interrupt: bool = False,
     pair: RecordedPair | None = None,
     codex_frames: bytes | None = None,
+    codex_script: str = SERVER,
     pi_frames: bytes | None = None,
     projects: PersonalRepositories | None = None,
     additional_agents: dict[PersonalHarness, Path] | None = None,
@@ -167,12 +168,18 @@ def recorded_service(
             answer_frames=codex_frames,
             images=images,
             barrier=barrier,
+            script=codex_script,
         )
         return await run_gated_chatgpt_turn(
             gate,
             home=home,
             workspace=AgentWorkspace(
-                workspace, images, (), "/usr/bin:/bin", False, video=video
+                workspace,
+                images,
+                (),
+                "/usr/bin:/bin",
+                worktree.mcp if worktree and video else False,
+                video=video,
             ),
             scratch=root / "scratch",
             prompt=prompt,

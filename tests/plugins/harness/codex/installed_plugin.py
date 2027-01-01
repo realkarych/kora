@@ -2,7 +2,8 @@ import asyncio
 import json
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import AsyncGenerator, Callable
+from contextlib import asynccontextmanager
 from itertools import count
 from pathlib import Path
 
@@ -17,7 +18,9 @@ from kora.plugins.harness.codex.chatgpt import (
     ChatGPTFailure,
     ChatGPTRefused,
     StartupCall,
+    server_names,
     start_chatgpt_thread,
+    start_isolated_thread,
 )
 from kora.plugins.harness.codex.personal import FRAME_BYTES, personal_launch
 from kora.plugins.harness.codex.selected_startup import fields, single_entry
@@ -88,6 +91,93 @@ def install_plugin(root: Path, home: Path, marker: Path) -> None:
     )
 
 
+@asynccontextmanager
+async def installed_server(
+    root: Path,
+    home: Path,
+    workspace: AgentWorkspace,
+    observe: Callable[[Notification], None] | None = None,
+) -> AsyncGenerator[RecordingStartupCall]:
+    binary = Path(os.environ["KORA_TEST_CODEX_PLUGIN"]).resolve(strict=True)
+    launch = personal_launch(binary, home, root, workspace)
+    policy = (
+        "(version 1)(allow default)(deny network*)(deny file-write*)"
+        f'(allow file-write* (subpath {json.dumps(str(root))}) (literal "/dev/null"))'
+    )
+    process = await asyncio.create_subprocess_exec(
+        "/usr/bin/sandbox-exec",
+        "-p",
+        policy,
+        *launch.argv,
+        env={entry.name: entry.value for entry in launch.environment},
+        cwd=workspace.root,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 15
+    try:
+        assert process.stdin is not None
+        assert process.stdout is not None
+        rpc = AppServerRpc(
+            process.stdout,
+            process.stdin,
+            clock=loop.time,
+            next_request_id=count(1).__next__,
+            max_frame_bytes=FRAME_BYTES,
+            max_messages=256,
+        )
+        await initialize_app_server(
+            rpc,
+            StartupIdentity("0.180.0", "macos", home, "kora", "1"),
+            deadline=deadline,
+            experimental_api=True,
+            observe=observe,
+        )
+        call = RecordingStartupCall(rpc, deadline, asyncio.Event(), observe=observe)
+        yield call
+    finally:
+        if process.stdin is not None:
+            process.stdin.close()
+        try:
+            await asyncio.wait_for(process.wait(), 5)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            raise
+
+    assert process.returncode == 0
+
+
+@pytest.mark.asyncio
+async def test_installed_isolated_thread_excludes_local_instructions_and_servers(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path.resolve()
+    home, marker = root / "codex", root / "started"
+    install_plugin(root, home, marker)
+    with (home / "config.toml").open("a") as config:
+        config.write(
+            '[mcp_servers.standalone]\ncommand = "/usr/bin/touch"\n'
+            f"args = [{json.dumps(str(marker))}]\n"
+        )
+    workspace = AgentWorkspace.scratch(root / "work", "/usr/bin:/bin")
+    (home / "AGENTS.md").write_text("Profile instructions")
+    (workspace.root / "AGENTS.md").write_text("Project instructions")
+    cwd = str(workspace.root)
+
+    async with installed_server(root, home, workspace) as call:
+        response = await call("config/read", {"cwd": cwd, "includeLayers": False})
+        names = server_names(fields(response["config"]))
+        thread = await start_isolated_thread(call, cwd, names)
+
+    assert names == {"standalone"}
+    assert thread.thread_id
+    assert call.methods == ["config/read", "thread/start", "mcpServerStatus/list"]
+    assert not marker.exists()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("control", "mcp"), [(True, False), (False, False), (False, True)]
@@ -111,25 +201,6 @@ async def test_installed_codex_plugin_startup(
     elif market == "changed":
         (root / "market/plugins/sample/.mcp.json").write_text("{}")
     workspace = AgentWorkspace.scratch(root / "work", "/usr/bin:/bin", mcp=mcp)
-    binary = Path(os.environ["KORA_TEST_CODEX_PLUGIN"]).resolve(strict=True)
-    launch = personal_launch(binary, home, root, workspace)
-    policy = (
-        "(version 1)(allow default)(deny network*)(deny file-write*)"
-        f'(allow file-write* (subpath {json.dumps(str(root))}) (literal "/dev/null"))'
-    )
-    process = await asyncio.create_subprocess_exec(
-        "/usr/bin/sandbox-exec",
-        "-p",
-        policy,
-        *launch.argv,
-        env={entry.name: entry.value for entry in launch.environment},
-        cwd=workspace.root,
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-    )
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + 15
     notices: list[str] = []
 
     def observe(notice: Notification) -> None:
@@ -138,26 +209,7 @@ async def test_installed_codex_plugin_startup(
             assert params["name"] == "fixture"
             notices.append(str(params["status"]))
 
-    try:
-        assert process.stdin is not None
-        assert process.stdout is not None
-        rpc = AppServerRpc(
-            process.stdout,
-            process.stdin,
-            clock=loop.time,
-            next_request_id=count(1).__next__,
-            max_frame_bytes=FRAME_BYTES,
-            max_messages=256,
-        )
-        await initialize_app_server(
-            rpc,
-            StartupIdentity("0.180.0", "macos", home, "kora", "1"),
-            deadline=deadline,
-            experimental_api=True,
-            observe=observe,
-        )
-        call = RecordingStartupCall(rpc, deadline, asyncio.Event(), observe=observe)
-
+    async with installed_server(root, home, workspace, observe) as call:
         if control:
             await call("thread/start", {"cwd": str(workspace.root), "ephemeral": True})
             await call.wait_until(lambda: "failed" in notices)
@@ -181,17 +233,7 @@ async def test_installed_codex_plugin_startup(
                 assert row["name"] == "fixture"
                 assert row["pluginId"] == "sample@local"
                 assert row["runtimeStatus"] == "disabled"
-    finally:
-        if process.stdin is not None:
-            process.stdin.close()
-        try:
-            await asyncio.wait_for(process.wait(), 5)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            raise
 
-    assert process.returncode == 0
     assert marker.exists() is control
     assert ("thread/start" in call.methods) is (control or market != "changed")
     assert notices == (["starting", "failed"] if control else [])

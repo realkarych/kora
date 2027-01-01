@@ -72,8 +72,16 @@ class TurnObservations:
 
 
 class AppServerTurnSession:
-    def __init__(self, thread_id: str, *, max_messages: int, max_tools: int) -> None:
+    def __init__(
+        self,
+        thread_id: str,
+        *,
+        max_messages: int,
+        max_tools: int,
+        validate_turn: Callable[[object], None] | None = None,
+    ) -> None:
         self._thread_id = thread_id
+        self._validate_turn = validate_turn
         self._messages = TurnMessages(
             thread_id,
             max_messages=max_messages,
@@ -248,6 +256,7 @@ class AppServerTurnSession:
                 stop=stop,
                 observe=accept,
                 observe_before_send=reject_premature,
+                validate_turn=self._validate_turn,
                 on_started=started,
                 on_waiting=on_waiting,
                 before_start_write=before_start_write,

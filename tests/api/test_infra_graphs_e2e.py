@@ -38,7 +38,9 @@ from tests.api.test_report_scenario import recorded_service
 from tests.cli.test_video_modes import source as video_source
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
+from tests.plugins.harness.codex.test_native_video import isolation_refusal_script
 from tests.plugins.harness.test_coding_media import JPEG_FRAME
+from tests.plugins.harness.test_video import VIDEO
 from tests.plugins.publisher.test_live import ISSUE, PAT, PR, ROOT
 from tests.plugins.vcs.git_support import git
 from tests.plugins.vcs.test_personal_worktree import checkout
@@ -533,6 +535,85 @@ async def test_native_video_preflight_checks_literal_formats(
         assert error.code == "IR028"
         assert "MP4" in str(error.hint)
         assert "WebM" in str(error.hint)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "missing-ack",
+        "same-thread",
+        "unsupported",
+        "unsupported-exit",
+        "history",
+        "buffered-history",
+        "premature-turn",
+        "buffered-command",
+        "buffered-message",
+        "turn-command",
+        "turn-message",
+        "summary-message",
+    ],
+)
+@pytest.mark.asyncio
+async def test_native_isolation_refusal_never_repeats_inspection(
+    storage_dir: Path, api_capture: Capture, preparer: DeploymentPreparer, refusal: str
+) -> None:
+    clock = SystemClock()
+    settings, exists = prepare_directory(storage_dir)
+    issued = await prepare_database(settings, exists, clock)
+    assert issued.cli_credential
+    media = storage_dir.resolve() / "media"
+    media.mkdir()
+    source = media / "clip.mp4"
+    source.write_bytes(VIDEO)
+    log = storage_dir / "inspections"
+    staged: list[Path] = []
+
+    def record(workspace: AgentWorkspace) -> None:
+        assert workspace.video
+        assert workspace.video.source
+        staged.append(workspace.video.source)
+
+    code = "from kora.policy import Retry, RetryOn\n" + video_source(
+        "codex",
+        'media=["clip.mp4"], media_mode=MediaMode.NATIVE, '
+        'media_provider="video-understanding", mcp=True, '
+        "retry=Retry(max_attempts=2, retry_on=[RetryOn.HARNESS_ERROR])",
+    )
+    request = submission(storage_dir / "graph.py", code, "repair")
+    database = Database(settings, observe_sqlite_serving=True)
+    service = recorded_service(
+        storage_dir,
+        database,
+        clock,
+        api_capture,
+        ["{}", "{}"],
+        [],
+        asyncio.Queue(),
+        edit=record,
+        codex_script=isolation_refusal_script(log, refusal),
+        environment={"HOME": str(storage_dir), "KORA_MEDIA_ROOT": str(media)},
+    )
+
+    try:
+        async with (
+            running_app(service.application(preparer)) as url,
+            running_worker(service),
+            KoraClient(url, issued.cli_credential) as client,
+        ):
+            await client.deploy("default", request)
+            run = await start_run(client, "repair", "refused", {}, fails=True)
+            events = (await client.list_run_events("default", run)).response.items
+    finally:
+        await database.close_sqlite_serving()
+
+    assert log.read_text().splitlines() == [str(path) for path in staged]
+    assert len(staged) == 1
+    assert [item.reason for item in events if item.kind == "attempt.failed"] == [
+        "config_error"
+    ]
+    assert not staged[0].exists()
+    assert source.read_bytes() == VIDEO
 
 
 def test_video_ideas_declares_required_channel_directories() -> None:

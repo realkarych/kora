@@ -33,6 +33,7 @@ from kora.plugins.harness.codex.launch_configuration import (
 from kora.plugins.harness.codex.personal import verify_binary
 from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.codex.usage_events import UsageStamp
+from kora.plugins.harness.video import Frame, VideoInput
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.protocols.harness import UsageEvent
 from kora.runner.identity import NativeIdentityReader
@@ -63,6 +64,7 @@ from tests.plugins.harness.codex.test_selected_startup import (
     remaining_bytes,
 )
 from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
+from tests.plugins.harness.test_coding_media import JPEG_FRAME
 
 HOME = Path("/fixture/codex")
 WORK = Path("/fixture/work")
@@ -254,6 +256,49 @@ async def begin(connection: Wire) -> None:
     assert params["threadId"] == THREAD_ID
     assert params["outputSchema"] == {"type": "object"}
     await connection.send(reply(7, STARTED))
+
+
+def start_with_items(items: object) -> dict[str, object]:
+    return {"turn": {**fields(STARTED["turn"]), "items": items}}
+
+
+def start_notice(response: dict[str, object]) -> bytes:
+    return frame(
+        {"method": "turn/started", "params": {"threadId": THREAD_ID, **response}}
+    )
+
+
+@pytest.mark.parametrize("frames", [False, True], ids=["workspace", "shared-frames"])
+@pytest.mark.asyncio
+async def test_workspace_turn_accepts_embedded_command_activity(
+    tmp_path: Path, frames: bool
+) -> None:
+    workspace = WORKSPACE
+    if frames:
+        video = VideoInput("frames")
+        images = video.prepare((Frame(0, JPEG_FRAME),), tmp_path)
+        workspace = replace(workspace, video=video, images=images)
+    response = start_with_items(
+        [{"type": "commandExecution", "id": "cmd", "status": "inProgress"}]
+    )
+    answer = terminal_frame(terminal_params([item(TAGS)], thread=THREAD_ID, turn=TURN))
+    async with wire() as connection:
+        task = start(
+            connection,
+            asyncio.Event(),
+            ConformanceSink(32, Trace()),
+            workspace=workspace,
+        )
+        await prepare(connection)
+        await request(connection, "turn/start")
+
+        await connection.send(start_notice(response), reply(7, response), answer)
+        turn = await task
+
+    assert turn.result.output
+    if frames:
+        assert workspace.video is not None
+        assert workspace.video.delivered
 
 
 @pytest.mark.asyncio

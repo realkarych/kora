@@ -154,6 +154,7 @@ async def observe_app_server_turn(
     deadline: float,
     observe: Callable[[Notification], bool | None] | None = None,
     observe_before_send: Callable[[Notification], bool | None] | None = None,
+    validate_turn: Callable[[object], None] | None = None,
     on_waiting: Callable[[], None] | None = None,
     on_started: Callable[[str], None] | None = None,
     stop: asyncio.Event | None = None,
@@ -187,6 +188,11 @@ async def observe_app_server_turn(
 
     def observe_pending(notification: Notification) -> bool | None:
         nonlocal completion
+        if validate_turn is not None and notification.method in (
+            "turn/started",
+            TERMINAL_METHOD,
+        ):
+            validate_turn(notification.params)
         if notification.method != TERMINAL_METHOD:
             return observe(notification) if observe is not None else None
         if completion is not None:
@@ -197,16 +203,19 @@ async def observe_app_server_turn(
         completion = terminal
         return None
 
-    turn_id = started_turn_id(
-        await rpc.call(
-            "turn/start",
-            params,
-            deadline=deadline,
-            observe=observe_pending,
-            observe_before_send=observe_buffered,
-            before_write=before_start_write,
-        )
+    reply = await rpc.call(
+        "turn/start",
+        params,
+        deadline=deadline,
+        observe=observe_pending,
+        observe_before_send=observe_buffered,
+        before_write=before_start_write,
+        check_buffered=validate_turn is not None,
     )
+    turn_id = started_turn_id(reply)
+    if validate_turn is not None:
+        validate_turn(reply)
+    del reply
     if completion is not None and completion.turn_id != turn_id:
         raise TurnError(TurnFailure.IDENTITY_MISMATCH)
     rpc.check_deadline(deadline)

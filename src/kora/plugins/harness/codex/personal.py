@@ -20,7 +20,10 @@ from pydantic import MISSING, ValidationError
 
 from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.json import JsonObject
-from kora.plugins.harness.codex.app_server_errors import NativeErrorRefused
+from kora.plugins.harness.codex.app_server_errors import (
+    NativeErrorFailure,
+    NativeErrorRefused,
+)
 from kora.plugins.harness.codex.app_server_messages import (
     MessageFailure,
     MessageRefused,
@@ -31,7 +34,7 @@ from kora.plugins.harness.codex.app_server_session import SessionRefused
 from kora.plugins.harness.codex.app_server_startup import StartupError
 from kora.plugins.harness.codex.app_server_tools import ToolFailure, ToolRefused
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
-from kora.plugins.harness.codex.app_server_usage import UsageError
+from kora.plugins.harness.codex.app_server_usage import UsageError, UsageFailure
 from kora.plugins.harness.codex.chatgpt import (
     PERSONAL_ENABLED,
     TEAM_DISABLED,
@@ -108,12 +111,27 @@ class PersonalTurnError(Exception):
         super().__init__(reason)
 
 
-def _codex_stage(error: Exception) -> TurnStage:
+def _codex_stage(error: Exception, *, isolated: bool) -> TurnStage:
     match error:
         case VideoRefused():
             return TurnStage.MEDIA_PROVIDER
         case FrameDeliveryRefused():
             return TurnStage.MEDIA_DELIVERY
+        case (
+            ChatGPTRefused()
+            | NativeErrorRefused(reason=NativeErrorFailure.PREMATURE_ERROR)
+            | MessageRefused(
+                reason=MessageFailure.PREMATURE_MESSAGE
+                | MessageFailure.INVALID_MESSAGE
+                | MessageFailure.IDENTITY_MISMATCH
+                | MessageFailure.TEXT_LIMIT
+            )
+            | ToolRefused()
+            | TurnError(reason=TurnFailure.PREMATURE_COMPLETION)
+            | UsageError(reason=UsageFailure.PREMATURE_SNAPSHOT)
+            | RpcError(reason=RpcFailure.SERVER_REQUEST)
+        ) if isolated:
+            return TurnStage.MEDIA_PROVIDER
         case (
             NativeItemRefused()
             | ToolRefused(reason=ToolFailure.INVALID_OBSERVATION)
@@ -329,6 +347,7 @@ async def finish_gate(
     closure: CodexClosure | None,
     *,
     interrupted: bool = False,
+    provider_refused: bool = False,
 ) -> None:
     retirement_id = new_operation_id() if interrupted else None
     try:
@@ -361,7 +380,7 @@ async def finish_gate(
         return
     if retirement_id is not None:
         raise PersonalTurnError("shutdown_timeout")
-    if code:
+    if code and not provider_refused:
         raise PersonalTurnError("server_failed")
 
 
@@ -403,6 +422,7 @@ async def run_gated_chatgpt_turn(
     clock = SystemClock()
     registered = None
     cancelled = False
+    provider_refused = False
     try:
         registration = await gate.prepare()
         if closure is not None:
@@ -450,9 +470,17 @@ async def run_gated_chatgpt_turn(
             try:
                 return await turn
             except TURN_FAILURES as error:
+                video = workspace.video
+                stage = _codex_stage(
+                    error,
+                    isolated=video is not None
+                    and video.mode == "native"
+                    and bool(video.hashes),
+                )
+                provider_refused = stage is TurnStage.MEDIA_PROVIDER
                 raise PersonalTurnError(
                     error.reason.value,
-                    stage=_codex_stage(error),
+                    stage=stage,
                     codex_refusal=error.reason
                     if type(error) is ChatGPTRefused
                     else None,
@@ -476,6 +504,7 @@ async def run_gated_chatgpt_turn(
                 registered,
                 interrupted=interrupted_inspection
                 or (profile is not None and stop.is_set()),
+                provider_refused=provider_refused,
             )
         )
 

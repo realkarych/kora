@@ -70,6 +70,23 @@ def completed_item(notification: Notification) -> dict[str, object] | None:
     return item if kind == "agentMessage" else None
 
 
+def agent_message_fields(
+    item: dict[str, object], *, max_text_bytes: int
+) -> tuple[str, str, MessagePhase | None]:
+    phase = item.get("phase")
+    if phase is not None and phase not in (
+        "commentary",
+        "partial_answer",
+        "final_answer",
+    ):
+        raise MessageRefused(MessageFailure.INVALID_MESSAGE)
+    return (
+        message_identity(item.get("id")),
+        bounded_text(item.get("text"), max_text_bytes, MessageFailure.TEXT_LIMIT),
+        phase,
+    )
+
+
 def decode_completed_message(
     notification: Notification, *, max_text_bytes: int
 ) -> CompletedMessage | None:
@@ -79,19 +96,10 @@ def decode_completed_message(
     if item is None:
         return None
     params = object_fields(notification.params)
-    phase = item.get("phase")
-    if phase is not None and phase not in (
-        "commentary",
-        "partial_answer",
-        "final_answer",
-    ):
-        raise MessageRefused(MessageFailure.INVALID_MESSAGE)
     return CompletedMessage(
         message_identity(params.get("threadId")),
         message_identity(params.get("turnId")),
-        message_identity(item.get("id")),
-        bounded_text(item.get("text"), max_text_bytes, MessageFailure.TEXT_LIMIT),
-        phase,
+        *agent_message_fields(item, max_text_bytes=max_text_bytes),
     )
 
 
