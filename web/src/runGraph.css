@@ -440,3 +440,33 @@
   .event-labels + ol .event-record .event-ids { grid-column: 3; }
   .event-labels + ol .event-record button { grid-column: 4; }
 }
+
+.overview-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.overview-controls button {
+  min-height: 34px;
+  padding: 5px 10px;
+  color: var(--accent);
+  border-color: var(--field);
+}
+.overview-controls button[aria-pressed="true"] { background: var(--selected); border-color: var(--focus); }
+.overview-controls strong { color: var(--text); }
+.overview-controls time + strong { color: var(--attention); }
+.step-overview .overview-attempts button {
+  display: grid;
+  width: 100%;
+  padding: 8px;
+  text-align: left;
+  gap: 4px;
+  border-color: var(--line);
+  background: var(--surface);
+}
+.overview-attempts button + button { margin-top: 6px; }
+.overview-attempts span { display: flex; flex-wrap: wrap; justify-content: space-between; color: var(--text); }
+.overview-attempts code { color: var(--accent); overflow-wrap: anywhere; }

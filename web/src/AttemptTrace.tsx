@@ -247,8 +247,15 @@ export default function AttemptTrace({ scope, attempt, denied }: Props) {
               <dt>Schema</dt><dd><code>{outline.schema_digest ?? 'Unavailable'}</code></dd>
             </dl>
           </details>
-          <dl className="trace-sections">{sections.map(key =>
-            <div key={key}><dt>{labels[key]}</dt><dd>{outline.sections[key].availability}</dd></div>)}</dl>
+          <dl className="trace-sections">{sections.map(key => {
+            const { availability } = outline.sections[key]
+            const reasonUnknown = (key === 'validation' || key === 'raw_output')
+              && (availability === 'unavailable' || availability === 'missing')
+            return <div key={key}>
+              <dt>{labels[key]}</dt>
+              <dd>{availability}{reasonUnknown && ' (reason\u00a0unknown)'}</dd>
+            </div>
+          })}</dl>
           <div className="trace-actions">
             {(['prompt', 'raw_output', 'turns'] as const).map(view => readable(outline.sections[view]) &&
               <button key={view} type="button" aria-expanded={!!evidence[view]} aria-disabled={!!busy}

@@ -8,6 +8,7 @@ These graphs can spend model quota and publish live GitHub changes. Use a truste
 | --- | --- | --- |
 | Remove code that no caller needs | [dead_code](dead_code/graph.py) scans the repository. Use `path` or `focus` to narrow the search. | One draft with a tested removal, or an explanation of why the graph stopped. |
 | Strengthen one part of the project | [component_hardening](component_hardening/graph.py) picks the next entry in `rotation`. Replace the example paths with your own. | One draft for the selected component, or an explanation. |
+| Find product ideas on YouTube | [youtube_ideas](youtube_ideas/graph.py) searches online. Optionally narrow the topic with `query`. | Up to three issues with links to the observed moments. A missing player leaves videos eligible for retry. |
 | Turn recordings into proposals | [video_ideas](video_ideas/graph.py) reads local channel folders. Supply `channels` and optionally `author_context`. | Up to three issues with examples, checks and references to the recordings. An empty selection is valid. |
 
 To see the steps without running a model or setting up a service, start in the repository root and compile a graph locally.
@@ -30,9 +31,10 @@ Configure only what your chosen graph needs.
 
 - For [dead code](dead_code/graph.py) and [component hardening](component_hardening/graph.py), register the repository as `project`. Allow the live ref `master` and a trusted `verify_change` command. Both examples give the tests 20 minutes. For example, set `KORA_REPOSITORIES` to `{"project":{"path":"/absolute/path/to/repo","refs":["master"],"commands":{"verify_change":{"argv":["uv","run","--offline","--locked","pytest"],"max_timeout_seconds":1200}}}}`. Keep local master current or configure the registered upstream. Edit the component IDs and paths to match your project.
 - If you already use the earlier `suite` profile, keep its original command and timeout. Add `verify_change` alongside it. Kora checks the original command profile when you read saved results. Changing or removing it can make them unreadable.
-- Configure [Personal publisher bindings](../../docs/src/content/docs/extensions.md) in the private file named by `KORA_PERSONAL_PUBLISHERS`. Use `github:reviews` with the matching base branch for drafts. For [video ideas](video_ideas/graph.py) use `github_issue:tracker` with existing labels `type:enhancement` and `type:design`. Both destinations send receipts to the Personal Inbox. Neither example requests a GitHub mention. Grant direct publishing only to the service. Keep credentials out of agent inputs and use a dedicated account with no publishing tools in the reader's profile.
-- Set `KORA_MEDIA_ROOT` to an absolute directory outside Git. Have a trusted local feed place complete videos in a subdirectory per channel, such as `talks/123.mp4`. Use immutable unique filenames. Kora scans those folders each run. It does not download videos. Put trusted `ffprobe` and `ffmpeg` binaries on the service PATH. The graph uses `MediaMode.FRAMES` with up to four timestamped images and no audio. Check the image hashes in the attempt trace. Keep the reader separate from GitHub publishing credentials.
-- Restart the service after changing settings. Run `kora preflight infra/graphs/video_ideas/graph.py --json` and repeat for the graphs you intend to use. Resolve missing capabilities before deploying. Local checks do not verify remote access.
+- Configure [Personal publisher bindings](../../docs/src/content/docs/extensions.md) in the private file named by `KORA_PERSONAL_PUBLISHERS`. Use `github:reviews` with the matching base branch for drafts. For either video graph use `github_issue:tracker` with existing labels `type:enhancement` and `type:design`. Both destinations send receipts to the Personal Inbox. The examples leave GitHub mentions off. Grant direct publishing only to the service. Keep credentials out of agent inputs and use a dedicated account with no publishing tools in the reader's profile.
+- For YouTube, register `project` with `master` in `KORA_REPOSITORIES` and configure Personal Codex. Search needs live web access. Viewing needs a player that can seek and return images without interactive approval. The search and viewing agents disable Codex shell tools, unified execution, subagents and hooks. The `watch` step handles the batch in one scratch context with MCP enabled. By default it can see all enabled owner-granted MCP servers. Use a dedicated profile with read-only tools suitable for untrusted public pages. A prompt alone cannot isolate tools or videos from each other. To restrict Codex to a specific enabled server, add `required_mcp=["your_player"]` next to `mcp=True`. This also makes a missing server a preflight error. No server named `your_player` ships with Kora.
+- Only for the separate recording example, set `KORA_MEDIA_ROOT` to an absolute directory outside Git. Have a trusted local feed place complete videos in a subdirectory per channel, such as `talks/123.mp4`. Use immutable unique filenames. Kora scans those folders each run. It does not download videos. Put trusted `ffprobe` and `ffmpeg` binaries on the service PATH. The graph uses `MediaMode.FRAMES` with up to four timestamped images and no audio. Check the image hashes in the attempt trace. Keep the reader separate from GitHub publishing credentials.
+- Restart the service after changing settings. Run `kora preflight infra/graphs/youtube_ideas/graph.py --json` and repeat for the graphs you intend to use. Resolve missing capabilities before deploying. Local checks do not verify remote access.
 
 ## Run a code search once
 
@@ -51,7 +53,35 @@ kora trigger dead_code --graph-version "$version" --idempotency-key cleanup-001 
 
 Copy the returned `run_id` into `kora open RUN_ID`. Select a step, inspect its attempt and open the trace. From a terminal, use `kora events RUN_ID --json` for progress, `kora result RUN_ID --json` after success and `kora actions RUN_ID --json` to check for a draft or issue. A successful run can stop at a decision without publishing anything.
 
-## Deploy and schedule video analysis
+## Search YouTube twice a week
+
+Start with one topic. Review [the graph](youtube_ideas/graph.py) and [its checker](youtube_ideas/checked.py). The checker runs with the service account’s permissions. Install it on the Personal host for every deployed version. Compare the returned digest to the graph pin.
+
+The example publishes live. For a rehearsal, name a copy `youtube_preview` in its graph definition, set `mode="dry_run"` and use that graph name when triggering it. A separate name keeps rehearsal history out of live runs.
+
+```sh
+version=$(kora deploy infra/graphs/youtube_ideas/graph.py --json | jq -er '.graph_version_id')
+kora extensions install "$version" checked infra/graphs/youtube_ideas/checked.py --json
+kora trigger youtube_ideas --graph-version "$version" \
+  --param 'query="Software factory demonstrations from Warp"' --json
+```
+
+1. `search` uses live web search and ranks up to 40 candidates. It looks for engineering talks and demonstrations from channels such as AI Engineer and Google DeepMind. Kora removes duplicate and previously watched IDs before taking up to ten. The ranking reflects the search results the agent can verify. The graph stops before playback on a reported search error or a malformed ID. Inspect the batch if you expected results.
+2. `watch` opens the selected IDs in order. Inspect its output for a player duration, visual observations and playback seconds. A transcript alone is insufficient. A visible slide or presenter can establish a viewing even if there is no demo. Such a moment has `workflow=false` and cannot support a proposal. The recipe handles recordings up to 24 hours long. For a blocked video the agent should return its attempted action and missing capability in `error`. An empty `no_new` means there was nothing new. If search failed, that step returns the search error. If nothing could be watched, `no_evidence` returns the viewing results. Both paths stop before repository access or publication. A failed tool startup or invalid agent response can also fail the run.
+3. A separate agent reads the README, design and implementation at the resolved `master` revision. The curator runs with tools off and groups evidence by user problem. It can propose zero to three changes. Keep GitHub credentials and external write tools out of the profile used by search, viewing and repository inspection. The curator has no tools.
+4. The checker matches IDs in order, checks timestamps against reported durations and builds source links from the original IDs. It cannot verify what the agent actually saw. Check the linked moments yourself. The checker merges citations for the same concept key and keeps the first three distinct references. Stable keys let the publisher reuse earlier issues. Different keys can still produce duplicates.
+5. A successful run remembers only videos with accepted observations, including those that produced no issue. An unavailable player leaves the video eligible. If the run fails, inspect `kora actions RUN_ID --json` before retrying because an earlier issue may already exist.
+
+To request a GitHub notification as well as the Personal Inbox receipt, grant the publisher the `mentions` operation, allow the recipient in its `notify_mentions` list and set `notify_mentions=["recipient"]` on the publish step. GitHub decides who receives a notification. A comment mentioning its own author may produce no alert.
+
+Once you have checked a live run, choose your time zone and days. This example runs on Mondays and Thursdays at 09:00 with the default search topic.
+
+```sh
+kora schedule set youtube_ideas --graph-version "$version" \
+  --cron '0 9 * * MON,THU' --timezone Europe/Moscow --json
+```
+
+## Analyze an existing recording collection
 
 Run these commands on the service host with its `KORA_STATE_DIR`. Review [checked.py](video_ideas/checked.py) first. It runs with the service account’s permissions. Compare the installation digest with the pin in [the graph](video_ideas/graph.py). Install the module for each deployed version before starting a run or setting a schedule.
 
@@ -100,4 +130,4 @@ Both coding graphs set `dedup_key="inputs.change.patch_sha256"`. Within the same
 
 For code, use Run Review with `expected="confirm"`. The assessment reads `refute.verdict` on the original tree. A confirmed finding scores `pass` even if a later edit is declined. A disputed finding scores `fail` even if the run correctly withheld the patch. An audit with no proposal gives `incomplete`. To measure the confirmation rate, divide confirmations by the total number of confirmed and disputed proposals. Report runs without a proposal and failures separately. The benchmark’s overall score includes incomplete cases. Compare the same revision, target and filters, and check disputed cases by hand. An independent agent can misjudge a finding.
 
-For video, use `expected="pass"`. A passing `checked` result means the checker accepted the proposals and their references. If there are no inputs, observations or proposals, the graph skips `checked` and Run Review reports `incomplete`. Inspect the actual issues to judge usefulness and duplication. The [saved run assessment](../../docs/src/content/docs/compare.md#assess-a-saved-run) needs no extra model call with `judge=false`.
+For either video graph, use `expected="pass"`. A passing `checked` result means the checker accepted the proposals and their references. Run Review reports `incomplete` when there are no inputs, observations or proposals. Inspect the actual issues to judge usefulness and duplication. The [saved run assessment](../../docs/src/content/docs/compare.md#assess-a-saved-run) needs no extra model call with `judge=false`.

@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
 import { checkKeyboardFocus } from './page.ts'
-import { journey, origin, root } from './run-list.ts'
+import { journey, origin, root, withPatchListing } from './run-list.ts'
 import { eventGraph, saved } from './run-result.ts'
 
 export async function holdDeniedTraceBody(page: Page, endpoint: string) {
@@ -72,6 +72,9 @@ export async function checkAttemptTrace(output: string) {
     const panel = page.locator('#event-inspector')
     const choose = (id: string) => panel.locator('.relation').filter({ hasText: id }).press('Enter')
     const trace = panel.locator('.attempt-trace')
+    const sections = trace.locator('.trace-sections')
+    const showsStatus = (label: string, status: string) => sections.locator('div').filter({ hasText: label })
+      .getByText(status, { exact: true }).isVisible()
     const prompt = trace.getByRole('region', { name: 'Rendered Kora prompt' })
     const inputs = trace.getByRole('region', { name: 'Resolved inputs' })
     const open = async () => {
@@ -87,16 +90,65 @@ export async function checkAttemptTrace(output: string) {
       calls.push(query)
       await route.fulfill({ json: query === '?view=outline' ? outline : query === '?view=prompt' ? first : next })
     })
-    await page.setViewportSize({ width: 390, height: 844 })
     const rounds = panel.locator('.round-history')
     const inspectAttempt = async () => {
       await Promise.all([
         page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
-        page.goto(origin + '/console/runs/default/' + run),
+        withPatchListing(page, () => page.goto(origin + '/console/runs/default/' + run)),
       ])
       await press('Inspect step node_' + key(3))
       await choose(prior)
       await page.evaluate(async () => { await document.fonts.ready })
+    }
+    for (const graph of ['linear', 'branching']) {
+      const retry = 'att_' + key(2)
+      const history = [
+        row(5, 'run.failed', 0, null),
+        { ...row(4, 'node.failed', 3, 'writer'), reason: 'harness_error' },
+        { ...row(3, 'attempt.failed', 3, 'writer', retry), reason: 'harness_error' },
+        { ...row(2, 'attempt.failed', 3, 'writer', prior), reason: 'artifact_invalid' },
+        ...(graph === 'branching' ? [{ ...row(1, 'branch.selected', 2, 'gate'), selected_targets: ['writer'] }] : []),
+      ]
+      const missing = { ...absent, availability: 'missing' }
+      const initial = { ...outline, node_path: 'writer', subgraph_attempt: 0, next_recommended_view: 'validation',
+        sections: { ...outline.sections, raw_output: missing, turns: missing } }
+      const failedRetry = { ...initial, attempt_id: retry, attempt_number: 2, error_class: 'harness_error',
+        validation_diagnosis: null, next_recommended_view: 'prompt', sections: { ...outline.sections, validation: absent } }
+      const reads: string[] = []
+      await page.route(path + '/events?**', route => route.fulfill({ json: {
+        ...eventGraph, graph, items: history, observed_at: at, next_cursor: null,
+      } }), { times: 1 })
+      for (const attempt of [initial, failedRetry]) {
+        await page.route(path + '/attempts/' + attempt.attempt_id + '/trace?**', async (route, request) => {
+          reads.push(attempt.attempt_id + new URL(request.url()).search)
+          await route.fulfill({ json: attempt })
+        }, { times: 1 })
+      }
+      await page.setViewportSize({ width: graph === 'linear' ? 320 : 390, height: 844 })
+      await page.emulateMedia({ colorScheme: graph === 'linear' ? 'light' : 'dark' })
+      await inspectAttempt()
+
+      await press('Show attempt trace')
+      await trace.getByText(diagnosis.instance_path).waitFor()
+
+      assert(await showsStatus('Validation', 'present'))
+      assert(await showsStatus('Raw output', 'missing (reason unknown)'))
+      assert(await showsStatus('Turns', 'missing'))
+
+      await panel.locator('.relation').press('Enter')
+      await choose(retry)
+      await press('Show attempt trace')
+      await sections.waitFor()
+
+      assert.match(await trace.innerText(), /Step attempt 2 \(retry\) · failed/u)
+      assert(await showsStatus('Validation', 'unavailable (reason unknown)'))
+      assert(await showsStatus('Raw output', 'unavailable (reason unknown)'))
+      assert.doesNotMatch(await trace.innerText(), /harness_error|artifact_invalid|items\/2/u)
+      assert.equal(await trace.getByRole('button', { name: /Show raw output|Show validation diagnosis/u }).count(), 0)
+      await checkKeyboardFocus(trace.getByRole('button', { name: 'Hide attempt trace' }))
+      assert(await sections.evaluate(element => element.scrollWidth <= element.clientWidth))
+      await sections.screenshot({ path: join(output, 'retry-sections-' + graph + '.png') })
+      assert.deepEqual(reads, [prior + '?view=outline', retry + '?view=outline'])
     }
     for (const [kind, message] of [
       ['subgraph.exhausted', 'The subgraph exhausted its retry limit.'],
@@ -130,7 +182,8 @@ export async function checkAttemptTrace(output: string) {
     await trace.getByText(diagnosis.instance_path).waitFor()
 
     assert.deepEqual(calls, ['?view=outline'])
-    assert.equal(await trace.getByText('unavailable', { exact: true }).count(), 2)
+    assert(await showsStatus('Raw output', 'unavailable (reason unknown)'))
+    assert(await showsStatus('Turns', 'unavailable'))
     assert.equal(await prompt.count(), 0)
 
     await press('Show prompt & inputs')
@@ -293,8 +346,10 @@ export async function checkAttemptTrace(output: string) {
     assert(await panel.getByRole('list', { name: 'Related events' }).isVisible())
     assert.doesNotMatch(await panel.innerText(), /private|test-model|items\/2/u)
 
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await page.clock.runFor(10)
+    await withPatchListing(page, async () => {
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      await page.clock.runFor(10)
+    })
     await open()
     await page.route(more, route => route.fulfill({ status: 401, body: 'private' }), { times: 1 })
 
@@ -418,6 +473,7 @@ async function checkCommandAttemptTrace(output: string) {
     const present = { availability: 'present', source_bytes: null, retained_bytes: null, digest: null }
     const diagnosis = { stage: 'schema', rule: 'type', instance_path: '/ok', expected: 'boolean', actual: 'string', line: null, column: null }
     for (const [patch, marker] of [
+      [{ sections: { ...baseOutline.sections, validation: { ...empty, availability: 'expired' } } }, 'expired'],
       [{ sections: { ...baseOutline.sections, raw_output: { ...empty, availability: 'expired' } } }, 'expired'],
       [{ sections: { ...baseOutline.sections, raw_output: { ...empty, availability: 'missing' } } }, 'missing'],
       [{ sections: { ...baseOutline.sections, raw_output: { availability: 'truncated', source_bytes: 120, retained_bytes: 64, digest: null } } }, 'Show raw output'],
@@ -442,11 +498,11 @@ async function checkCommandAttemptTrace(output: string) {
       await trace.getByRole('heading', { name: 'Kora request' }).waitFor()
 
       assert.equal(await trace.getByRole('heading', { name: 'Command step' }).count(), 0)
-      assert(await trace.getByText(marker).first().isVisible())
+      assert(await trace.getByText(marker, { exact: marker === 'expired' }).first().isVisible())
       await press('Hide attempt trace')
     }
 
-    assert.equal(calls.length, 20)
+    assert.equal(calls.length, 21)
     assert(calls.every(query => query === '?view=outline'))
     assert.deepEqual(diagnostics.events, [])
   })

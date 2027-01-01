@@ -74,6 +74,14 @@ export async function journey(marker: string, check: (page: Page, diagnostics: D
   }
 }
 
+export async function withPatchListing(page: Page, action: () => Promise<unknown>): Promise<void> {
+  const patches = origin + root + 'runs/' + saved.run_id + '/patches'
+  await Promise.all([
+    page.waitForEvent('requestfinished', request => request.url() === patches),
+    action(),
+  ])
+}
+
 export async function appearance(page: Page, output: string, name: string) {
   await page.evaluate(async () => { await document.fonts.ready })
   for (const colorScheme of ['light', 'dark'] as const) {
