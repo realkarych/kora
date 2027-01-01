@@ -4,6 +4,8 @@ import { runnerImport } from 'vite'
 import type * as Receipts from '../../src/publicationReceipts.ts'
 
 const { module: { mentionOutcome, publicationBadge } } = await runnerImport<typeof Receipts>('./src/publicationReceipts.ts')
+const deliveredNote = 'GitHub confirmed the mention comment. Recipient delivery is unknown.'
+const failedConfirmedNote = 'GitHub did not confirm the comment. Publication remains confirmed.'
 
 await test('publication badges confirm published, reused and reconciled and distinguish draft vs issue', () => {
   const generic = (['published', 'reused', 'reconciled'] as const).map(status => publicationBadge(status))
@@ -26,30 +28,37 @@ await test('publication badges confirm published, reused and reconciled and dist
   ])
 })
 
-await test('mention outcomes stay concise, omit none and keep recipient delivery unknown on absent detail', () => {
+await test('mention outcomes keep status authoritative, deduplicate warnings and preserve supplementary detail', () => {
   const none = mentionOutcome('none', null)
   const pending = mentionOutcome('pending', null)
   const requested = mentionOutcome('requested', 'GitHub mention comment requested.')
-  const delivered = mentionOutcome('delivered', null)
+  const deliveredStandard = mentionOutcome('delivered', deliveredNote)
   const deliveredBlank = mentionOutcome('delivered', '   ')
-  const failed = mentionOutcome('failed', null)
+  const deliveredEmoji = mentionOutcome('delivered', '📬')
+  const failedConfirmed = mentionOutcome('failed', failedConfirmedNote, true)
+  const failedContradictory = mentionOutcome('failed', failedConfirmedNote, false)
 
   assert.equal(none, null)
-  assert.deepEqual(pending, { shape: 'active', icon: 'queue', label: 'Comment pending', detail: null })
+  assert.deepEqual(pending, { shape: 'active', icon: 'queue', label: 'Comment pending', details: [] })
   assert.deepEqual(requested, {
-    shape: 'active', icon: 'run', label: 'Comment requested', detail: 'GitHub mention comment requested.',
+    shape: 'active', icon: 'run', label: 'Comment requested', details: ['GitHub mention comment requested.'],
   })
-  assert.deepEqual(delivered, {
-    shape: 'success', icon: 'ok', label: 'Comment confirmed',
-    detail: 'GitHub confirmed the mention comment. Recipient delivery is unknown.',
+  assert.deepEqual(deliveredStandard, {
+    shape: 'success', icon: 'ok', label: 'Comment confirmed', details: [deliveredNote],
   })
-  assert.deepEqual(deliveredBlank, delivered)
-  assert.deepEqual(failed, {
+  assert.deepEqual(deliveredBlank, deliveredStandard)
+  assert.deepEqual(deliveredEmoji, {
+    shape: 'success', icon: 'ok', label: 'Comment confirmed', details: [deliveredNote, '📬'],
+  })
+  assert.deepEqual(failedConfirmed, {
+    shape: 'failure', icon: 'error', label: 'Comment unconfirmed', details: [failedConfirmedNote],
+  })
+  assert.deepEqual(failedContradictory, {
     shape: 'failure', icon: 'error', label: 'Comment unconfirmed',
-    detail: 'GitHub did not confirm the mention comment.',
+    details: ['GitHub did not confirm the mention comment.'],
   })
-  for (const outcome of [pending, requested, delivered, failed]) {
+  for (const outcome of [pending, requested, deliveredStandard, deliveredEmoji, failedConfirmed, failedContradictory]) {
     assert(!/notification delivered/iu.test(outcome.label))
-    assert(!/notification delivered/iu.test(outcome.detail ?? ''))
+    assert(outcome.details.every(line => !/notification delivered/iu.test(line)))
   }
 })

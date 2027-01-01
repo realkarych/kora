@@ -28,7 +28,11 @@ ACTIONS_FINISHED = CATALOG.register(
 )
 
 
-_MENTION_FALLBACKS = {
+_CONFIRMED_PUBLICATIONS = frozenset({"published", "reconciled", "reused"})
+_FAILED_CONFIRMED_NOTE = (
+    "GitHub did not confirm the comment. Publication remains confirmed."
+)
+_MENTION_NOTES = {
     "pending": "GitHub mention comment queued.",
     "requested": "GitHub mention comment requested.",
     "delivered": "GitHub confirmed the mention comment. Recipient delivery is unknown.",
@@ -36,12 +40,28 @@ _MENTION_FALLBACKS = {
 }
 
 
-def _format_mention_comment(item: PublicationAction) -> str | None:
+def _format_mention_lines(item: PublicationAction) -> list[str]:
     status = item.notification_status
     if status is None or status == "none":
-        return None
-    detail = item.notification_detail.strip() if item.notification_detail else ""
-    return f"  {detail or _MENTION_FALLBACKS[status]}"
+        return []
+    confirmed = (
+        item.status in ("created", "reconciled")
+        and item.publication_status in _CONFIRMED_PUBLICATIONS
+    )
+    note = (
+        _FAILED_CONFIRMED_NOTE
+        if status == "failed" and confirmed
+        else _MENTION_NOTES[status]
+    )
+    detail = (
+        item.notification_detail.strip()
+        if confirmed and item.notification_detail
+        else ""
+    )
+    redundant = {note, _MENTION_NOTES[status]}
+    if detail and detail not in redundant:
+        return [f"  {note}", f"  Mention detail {detail}"]
+    return [f"  {note}"]
 
 
 def format_actions(page: ExternalActionPage) -> str:
@@ -63,9 +83,7 @@ def format_actions(page: ExternalActionPage) -> str:
                 lines.append(f"  Publication {item.publication_status}")
             if item.reason:
                 lines.append(f"  Reason {item.reason}")
-            mention = _format_mention_comment(item)
-            if mention is not None:
-                lines.append(mention)
+            lines.extend(_format_mention_lines(item))
             if item.approval_id is not None:
                 lines.append(f"  Approval {item.approval_id}")
             if item.number is not None:

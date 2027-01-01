@@ -3,7 +3,7 @@ import { actionKey, readActions, type Action } from './api/actionStatus'
 import type { RunScope } from './api/artifacts'
 import { HistoryTime } from './EventInspector'
 import Icon from './Icon'
-import { mentionOutcome, publicationBadge } from './publicationReceipts'
+import { isConfirmedPublication, mentionOutcome, publicationBadge } from './publicationReceipts'
 import { RunPanel } from './RunArtifacts'
 
 const labels = {
@@ -28,10 +28,12 @@ function Draft({ item }: { item: Action }) {
   if (item.action_kind !== 'draft_change_request') {
     const publication = item.personal_direct && item.publication_status
       ? publicationBadge(item.publication_status, item.action_kind) : null
+    const confirmedPublication = item.status !== 'refused' && item.status !== 'unknown'
+      && isConfirmedPublication(item.publication_status)
     const mention = item.personal_direct
-      ? mentionOutcome(item.notification_status, item.notification_detail) : null
-    const extraDetail = item.personal_direct && !mention && item.notification_detail?.trim()
-      ? item.notification_detail : null
+      ? mentionOutcome(item.notification_status, item.notification_detail, confirmedPublication) : null
+    const extraDetail = item.personal_direct && confirmedPublication && !mention && item.notification_detail?.trim()
+      ? item.notification_detail.trim() : null
     return <li>
       <h3><code>{item.step}</code> · {item.destination}</h3>
       <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
@@ -50,7 +52,7 @@ function Draft({ item }: { item: Action }) {
           <span className="run-state" data-shape={mention.shape}>
             <Icon name={mention.icon} />{mention.label}
           </span>
-          {mention.detail && <span className="draft-detail"><bdi>{mention.detail}</bdi></span>}
+          {mention.details.map((text, index) => <span key={index} className="draft-detail"><bdi>{text}</bdi></span>)}
         </dd></>}
         {extraDetail && <><dt>Mentions</dt><dd><span className="draft-detail"><bdi>{extraDetail}</bdi></span></dd></>}
         {item.reason && <><dt>Reason</dt><dd><code>{item.reason}</code></dd></>}

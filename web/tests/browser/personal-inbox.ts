@@ -14,7 +14,7 @@ const item = {
   publication_status: 'published', notification_status: 'requested', notification_detail: null,
   status: 'unread', created_at: created, acknowledged_at: null,
 }
-const read = { ...item, status: 'read', acknowledged_at: created, notification_status: 'delivered' }
+const read = { ...item, status: 'read', acknowledged_at: created, notification_status: 'delivered', notification_detail: '📬' }
 const failed = { ...read, item_id: '3'.repeat(26), title: 'Build summary', summary: '<img src=x> is plain text.',
   external_url: 'javascript:alert(1)', notification_status: 'failed',
   notification_detail: 'GitHub did not confirm the comment. Publication remains confirmed.' }
@@ -89,7 +89,8 @@ export async function personalInboxChecks(output: string) {
     assert.equal(await page.getByText('Reconciled', { exact: true }).count(), 1)
     assert.equal(await page.locator('.personal-outcomes .run-state[data-shape="unknown"]').count(), 0)
     assert.equal(await page.locator('.personal-outcomes .run-state[data-shape="success"]').count(), 4)
-    const draftRow = page.locator('.personal-inbox li', { has: page.getByRole('heading', { name: reusedDraft.title }) })
+    const draftRow = page.locator('.personal-inbox li', { has: page.getByRole('heading', { name: reusedDraft.title, exact: true }) })
+    assert.equal(await draftRow.count(), 1)
     assert.equal(await draftRow.locator('.personal-outcomes .run-state').count(), 1)
     assert.equal(await draftRow.locator('.personal-detail').count(), 0)
     assert.equal(await page.getByText(/GitHub notification/iu).count(), 0)
@@ -126,7 +127,8 @@ export async function personalInboxChecks(output: string) {
     await page.getByText('Comment confirmed', { exact: true }).waitFor()
 
     assert.equal(requests.length, 2)
-    assert(await page.getByText(/Recipient delivery is unknown/u).isVisible())
+    assert(await page.getByText('GitHub confirmed the mention comment. Recipient delivery is unknown.').isVisible())
+    assert(await page.getByText('📬', { exact: true }).isVisible())
     assert.equal(await page.getByText(/notification delivered/iu).count(), 0)
     assert(await status.isEnabled())
     assert(await button('Runs').isEnabled())

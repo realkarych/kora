@@ -12,7 +12,9 @@ export type NotificationStatus = typeof notificationStatuses[number]
 export type ReceiptShape = 'inactive' | 'active' | 'success' | 'failure' | 'unknown'
 export type ReceiptIcon = 'skip' | 'queue' | 'run' | 'ok' | 'error' | 'unknown'
 export type ReceiptBadge = { shape: ReceiptShape; icon: ReceiptIcon; label: string }
-export type MentionOutcome = ReceiptBadge & { detail: string | null }
+export type MentionOutcome = ReceiptBadge & { details: string[] }
+
+const confirmedPublications = new Set<ActionPublicationStatus>(inboxPublicationStatuses)
 
 const genericPublicationLabels: Record<ActionPublicationStatus, ReceiptBadge> = {
   reserved: { shape: 'active', icon: 'queue', label: 'Reserved' },
@@ -32,9 +34,12 @@ const mentionBadges: Record<Exclude<NotificationStatus, 'none'>, ReceiptBadge> =
   failed: { shape: 'failure', icon: 'error', label: 'Comment unconfirmed' },
 }
 
-const mentionFallbacks: Partial<Record<Exclude<NotificationStatus, 'none'>, string>> = {
-  delivered: 'GitHub confirmed the mention comment. Recipient delivery is unknown.',
-  failed: 'GitHub did not confirm the mention comment.',
+const deliveredNote = 'GitHub confirmed the mention comment. Recipient delivery is unknown.'
+const failedUnconfirmedNote = 'GitHub did not confirm the mention comment.'
+const failedConfirmedNote = 'GitHub did not confirm the comment. Publication remains confirmed.'
+
+export function isConfirmedPublication(status: ActionPublicationStatus | null | undefined): boolean {
+  return status != null && confirmedPublications.has(status)
 }
 
 export function publicationBadge(status: ActionPublicationStatus, kind?: string): ReceiptBadge {
@@ -51,8 +56,19 @@ export function publicationBadge(status: ActionPublicationStatus, kind?: string)
 export function mentionOutcome(
   status: NotificationStatus | null | undefined,
   detail: string | null | undefined,
+  confirmedPublication = true,
 ): MentionOutcome | null {
   if (!status || status === 'none') return null
-  const trimmed = detail?.trim() ? detail : null
-  return { ...mentionBadges[status], detail: trimmed ?? mentionFallbacks[status] ?? null }
+  const trimmed = confirmedPublication && detail?.trim() ? detail.trim() : null
+  if (status === 'delivered') {
+    const details = trimmed && trimmed !== deliveredNote ? [deliveredNote, trimmed] : [deliveredNote]
+    return { ...mentionBadges.delivered, details }
+  }
+  if (status === 'failed') {
+    if (!confirmedPublication) return { ...mentionBadges.failed, details: [failedUnconfirmedNote] }
+    const details = trimmed && trimmed !== failedConfirmedNote && trimmed !== failedUnconfirmedNote
+      ? [failedConfirmedNote, trimmed] : [trimmed ?? failedConfirmedNote]
+    return { ...mentionBadges.failed, details }
+  }
+  return { ...mentionBadges[status], details: trimmed ? [trimmed] : [] }
 }

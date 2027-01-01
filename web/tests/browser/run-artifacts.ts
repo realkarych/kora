@@ -818,9 +818,15 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   }
   const deliveredIssue = {
     ...personalIssue, node_instance_id: 'node_' + '7'.repeat(26), step: 'mention_issue',
-    notification_status: 'delivered', notification_detail: null,
+    notification_status: 'delivered', notification_detail: '📬',
   }
-  actions = [teamDraft, personalDraft, personalIssue, reusedDraft, reconciledDraft, skippedIssue, deliveredIssue]
+  const refusedIssue = {
+    ...personalIssue, node_instance_id: 'node_7' + '8'.repeat(25), step: 'refused_issue',
+    status: 'refused', publication_status: 'failed', reason: 'label_not_found',
+    bound_commit_sha: null, observed_head_sha: null, confirmed_draft: null,
+    external_id: null, number: null, url: null,
+  }
+  actions = [teamDraft, personalDraft, personalIssue, reusedDraft, reconciledDraft, skippedIssue, deliveredIssue, refusedIssue]
   const draft = dialog.getByRole('link', { name: 'Open draft PR #17', exact: true }).first()
   const issue = dialog.getByRole('link', { name: 'Open GitHub issue #18', exact: true }).first()
 
@@ -831,12 +837,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await issue.getAttribute('href'), personalIssue.url)
   assert.equal(await issue.getAttribute('rel'), 'noopener noreferrer')
   assert.equal(await issue.getAttribute('referrerpolicy'), 'no-referrer')
-  assert.equal(await dialog.getByText('Personal direct').count(), 6)
+  assert.equal(await dialog.getByText('Personal direct').count(), 7)
   assert.equal(await dialog.getByText('Bound commit').count(), 3)
   assert.equal(await dialog.getByText('Approved commit').count(), 1)
   assert.equal(await dialog.getByText('Observed head').count(), 1)
   assert.equal(await dialog.getByText('Informational message').count(), 0)
-  const teamRow = dialog.locator('.draft-list li', { has: dialog.getByRole('heading', { name: 'publish · github:project' }) })
+  const teamRow = dialog.locator('.draft-list li', {
+    has: page.getByRole('heading', { name: 'publish · github:project', exact: true }),
+  })
+  assert.equal(await teamRow.count(), 1)
+  assert.equal(await teamRow.getByText(teamDraft.approval_id).count(), 1)
   assert.equal(await teamRow.getByText('Publication', { exact: true }).count(), 0)
   assert.equal(await teamRow.getByText('Mentions', { exact: true }).count(), 0)
   const createdDraftRow = dialog.locator('.draft-list li', { hasText: 'report@2.publish' })
@@ -853,7 +863,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert(await failedIssueRow.getByText(personalIssue.notification_detail).isVisible())
   const deliveredIssueRow = dialog.locator('.draft-list li', { hasText: 'mention_issue' })
   assert(await deliveredIssueRow.getByText('Comment confirmed', { exact: true }).isVisible())
-  assert(await deliveredIssueRow.getByText(/Recipient delivery is unknown/u).isVisible())
+  assert(await deliveredIssueRow.getByText('GitHub confirmed the mention comment. Recipient delivery is unknown.').isVisible())
+  assert(await deliveredIssueRow.getByText('📬', { exact: true }).isVisible())
+  const refusedIssueRow = dialog.locator('.draft-list li', {
+    has: page.getByRole('heading', { name: 'refused_issue · github_issue:project', exact: true }),
+  })
+  assert.equal(await refusedIssueRow.count(), 1)
+  assert.equal(await refusedIssueRow.getByText('Publication failed', { exact: true }).count(), 1)
+  assert.equal(await refusedIssueRow.getByText('Comment unconfirmed', { exact: true }).count(), 1)
+  assert.equal(await refusedIssueRow.getByText('GitHub did not confirm the mention comment.').count(), 1)
+  assert.equal(await refusedIssueRow.getByText(/Publication remains confirmed/u).count(), 0)
   assert.equal(await dialog.getByText(/notification delivered/iu).count(), 0)
   assert.equal(await dialog.getByText(/No GitHub notification/iu).count(), 0)
   const previousViewport = page.viewportSize()

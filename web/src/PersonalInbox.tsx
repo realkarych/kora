@@ -18,7 +18,7 @@ type Props = {
 function Outcomes({ item }: { item: PersonalItem }) {
   const publication = publicationBadge(item.publication_status)
   const mention = mentionOutcome(item.notification_status, item.notification_detail)
-  const detail = mention?.detail ?? (item.notification_detail?.trim() ? item.notification_detail : null)
+  const details = mention ? mention.details : item.notification_detail?.trim() ? [item.notification_detail.trim()] : []
   return <>
     <div className="personal-outcomes">
       <span className="run-state" data-shape={publication.shape}>
@@ -28,7 +28,7 @@ function Outcomes({ item }: { item: PersonalItem }) {
         <Icon name={mention.icon} />{mention.label}
       </span>}
     </div>
-    {detail && <p className="personal-detail"><bdi>{detail}</bdi></p>}
+    {details.map((text, index) => <p key={index} className="personal-detail"><bdi>{text}</bdi></p>)}
   </>
 }
 
