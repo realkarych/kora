@@ -307,4 +307,146 @@ export async function checkAttemptTrace(output: string) {
       ...Array.from({ length: 4 }, () => ['http', 'console']).flat(), 'requestfailed', 'http', 'console', 'http', 'console',
     ])
   })
+  await checkCommandAttemptTrace(output)
+}
+
+async function checkCommandAttemptTrace(output: string) {
+  await journey('disabled', async (page, diagnostics) => {
+    const run = saved.run_id
+    const path = origin + root + 'runs/' + run
+    const start = '2026-12-16T09:00:00.081456Z'
+    const at = '2026-12-16T09:00:00.123456Z'
+    const end = '2026-12-16T09:00:00.165456Z'
+    const key = (id: number) => String(id).padStart(26, '0')
+    const step = 'verify'
+    const attempt = 'att_' + key(2)
+    const prior = 'att_' + key(1)
+    const node = 'node_' + key(2)
+    const items = [
+      { id: 'event_' + key(3), kind: 'attempt.succeeded', run_id: run, at: end, node_path: step, attempt_id: attempt,
+        actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
+      { id: 'event_' + key(2), kind: 'attempt.failed', run_id: run, at, node_path: step, attempt_id: prior,
+        reason: 'nonzero_exit', actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
+      { id: 'event_' + key(1), kind: 'node.queued', run_id: run, at: start, node_path: step, attempt_id: null,
+        actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
+    ]
+    const empty = { availability: 'unavailable', source_bytes: null, retained_bytes: null, digest: null }
+    const span = (span_id: string, status: 'ok' | 'error', started_at: string, ended_at: string) => ({
+      span_id, parent_span_id: null, kind: 'attempt', name: step, status,
+      started_at, ended_at, duration_ms: 42,
+    })
+    const baseOutline = {
+      namespace: 'default', run_id: run, attempt_id: attempt, node_path: step, node_kind: 'command',
+      attempt_number: 2, subgraph_attempt: 1, status: 'succeeded', error_class: null, view: 'outline',
+      request_state: 'unavailable', instruction_digest: null, schema_digest: null, harness_wrapper_note: null,
+      harness: null, model: null,
+      sections: { prompt: empty, validation: empty, raw_output: empty, turns: empty },
+      validation_diagnosis: null, spans: [span(attempt, 'ok', at, end)], turn_count: null, tool_call_count: null, next_recommended_view: null,
+    }
+    const failedOutline = {
+      ...baseOutline, attempt_id: prior, attempt_number: 1, status: 'failed', error_class: 'command_failed',
+      spans: [span(prior, 'error', start, at)],
+    }
+    const calls: string[] = []
+    let currentOutline: Record<string, unknown> = baseOutline
+    const panel = page.locator('#event-inspector')
+    const trace = panel.locator('.attempt-trace')
+    const press = (name: string) => page.getByRole('button', { name, exact: true }).press('Enter')
+
+    await page.route(path + '/events?**', route => route.fulfill({ json: { ...eventGraph, items, observed_at: end, next_cursor: null } }))
+    for (const id of [attempt, prior]) {
+      await page.route(path + '/attempts/' + id + '/trace?**', async (route, request) => {
+        assert.equal(currentOutline.attempt_id, id)
+        calls.push(new URL(request.url()).search)
+        await route.fulfill({ json: currentOutline })
+      })
+    }
+    await page.setViewportSize({ width: 375, height: 812 })
+    await Promise.all([
+      page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
+      page.goto(origin + '/console/runs/default/' + run),
+    ])
+    await press('Inspect step ' + node)
+    const choose = (id: string) => panel.locator('.relation').filter({ hasText: id }).press('Enter')
+    await choose(attempt)
+    await page.evaluate(async () => { await document.fonts.ready })
+
+    await press('Show attempt trace')
+    await trace.getByRole('heading', { name: 'Command step' }).waitFor()
+
+    assert.deepEqual(calls, ['?view=outline'])
+    assert.match(await trace.innerText(), /verify[\s\S]*Step attempt 2 \(retry\) · succeeded/u)
+    assert(await trace.getByRole('heading', { name: 'Timing' }).isVisible())
+    assert(await trace.getByText('This trace shows status and timing. Look for saved command output in the artifacts for this attempt or run.').isVisible())
+    assert.doesNotMatch(await trace.innerText(), /\bunavailable\b/iu)
+    assert.equal(await trace.getByRole('heading', { name: 'Kora request' }).count(), 0)
+    assert.equal(await trace.locator('details summary', { hasText: 'Request digests' }).count(), 0)
+    assert.equal(await trace.locator('.trace-sections').count(), 0)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme })
+
+      assert(await panel.evaluate(element => [element, ...element.querySelectorAll('.attempt-trace')]
+        .every(target => target.scrollWidth <= target.clientWidth)))
+      await page.screenshot({ path: join(output, 'command-trace-' + colorScheme + '.png') })
+    }
+    await press('Hide attempt trace')
+
+    await panel.locator('.relation').press('Enter')
+    await choose(prior)
+    currentOutline = failedOutline
+    await press('Show attempt trace')
+    await trace.getByRole('heading', { name: 'Command step' }).waitFor()
+
+    assert.match(await trace.innerText(), /verify[\s\S]*Step attempt 1 · failed/u)
+    assert.equal(await trace.locator('.trace-list [data-state="error"]').textContent(), 'error')
+    assert(await trace.getByText('This trace shows status and timing. Look for saved command output in the artifacts for this attempt or run.').isVisible())
+    assert.doesNotMatch(await trace.innerText(), /\bunavailable\b|access|permission|denied/iu)
+    await press('Hide attempt trace')
+
+    currentOutline = { ...failedOutline, spans: [] }
+    await press('Show attempt trace')
+    await trace.getByRole('heading', { name: 'Command step' }).waitFor()
+
+    assert.equal(await trace.getByRole('heading', { name: 'Timing' }).count(), 0)
+    assert(await trace.getByText('No timing spans were recorded. Look for saved command output in the artifacts for this attempt or run.').isVisible())
+    assert.doesNotMatch(await trace.innerText(), /\bunavailable\b/iu)
+    await press('Hide attempt trace')
+
+    await panel.locator('.relation').press('Enter')
+    await choose(attempt)
+    const present = { availability: 'present', source_bytes: null, retained_bytes: null, digest: null }
+    const diagnosis = { stage: 'schema', rule: 'type', instance_path: '/ok', expected: 'boolean', actual: 'string', line: null, column: null }
+    for (const [patch, marker] of [
+      [{ sections: { ...baseOutline.sections, raw_output: { ...empty, availability: 'expired' } } }, 'expired'],
+      [{ sections: { ...baseOutline.sections, raw_output: { ...empty, availability: 'missing' } } }, 'missing'],
+      [{ sections: { ...baseOutline.sections, raw_output: { availability: 'truncated', source_bytes: 120, retained_bytes: 64, digest: null } } }, 'Show raw output'],
+      [{ sections: { ...baseOutline.sections, turns: { ...empty, availability: 'masked' } } }, 'Show turns'],
+      [{ sections: { ...baseOutline.sections, validation: present }, validation_diagnosis: diagnosis }, 'Validation diagnosis'],
+      [{ turn_count: 1 }, 'Turns 1'],
+      [{ tool_call_count: 2 }, 'Tool calls 2'],
+      [{ request_state: 'prepared' }, 'Kora prepared the request.'],
+      [{ harness: 'codex' }, 'codex'],
+      [{ model: 'test-model' }, 'test-model'],
+      [{ instruction_digest: 'a'.repeat(64) }, 'Request digests'],
+      [{ schema_digest: 'b'.repeat(64) }, 'Request digests'],
+      [{ harness_wrapper_note: 'Wrapper note.' }, 'Wrapper note.'],
+      [{ next_recommended_view: 'prompt' }, 'Kora request'],
+      [{ sections: { ...baseOutline.sections, prompt: { ...empty, source_bytes: 12 } } }, 'Kora request'],
+      [{ node_kind: 'unknown' }, 'Kora request'],
+      [{ node_kind: 'agent' }, 'Kora request'],
+    ] as const) {
+      currentOutline = { ...baseOutline, ...patch }
+
+      await press('Show attempt trace')
+      await trace.getByRole('heading', { name: 'Kora request' }).waitFor()
+
+      assert.equal(await trace.getByRole('heading', { name: 'Command step' }).count(), 0)
+      assert(await trace.getByText(marker).first().isVisible())
+      await press('Hide attempt trace')
+    }
+
+    assert.equal(calls.length, 20)
+    assert(calls.every(query => query === '?view=outline'))
+    assert.deepEqual(diagnostics.events, [])
+  })
 }

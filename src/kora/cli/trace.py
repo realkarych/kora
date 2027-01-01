@@ -21,7 +21,12 @@ from kora.client.settings import (
 )
 from kora.client.transport import SavedAttemptTrace
 from kora.ir.node import ErrorClass, EventReason, ExecutionFailureReason
-from kora.models.attempt_trace import TracePage, ValidationDiagnosis
+from kora.models.attempt_trace import (
+    AttemptTraceOutlineResponse,
+    TracePage,
+    TraceSpanSummary,
+    ValidationDiagnosis,
+)
 from kora.models.run_events import AttemptIdentity, RunEvent
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, ProcessDiagnostics
 
@@ -198,6 +203,52 @@ def _diagnosis(diagnosis: ValidationDiagnosis | None) -> list[str]:
     return lines
 
 
+def _plain_command_outline(trace: AttemptTraceOutlineResponse) -> bool:
+    return (
+        trace.node_kind == "command"
+        and trace.request_state == "unavailable"
+        and trace.harness is None
+        and trace.model is None
+        and trace.instruction_digest is None
+        and trace.schema_digest is None
+        and trace.harness_wrapper_note is None
+        and trace.validation_diagnosis is None
+        and trace.turn_count is None
+        and trace.tool_call_count is None
+        and trace.next_recommended_view is None
+        and all(
+            status.availability == "unavailable"
+            and status.source_bytes is None
+            and status.retained_bytes is None
+            and status.digest is None
+            for status in trace.sections.values()
+        )
+    )
+
+
+def _attempt_duration_ms(spans: Sequence[TraceSpanSummary]) -> int | None:
+    roots = [
+        span for span in spans if span.kind == "attempt" and span.parent_span_id is None
+    ]
+    if len(roots) != 1:
+        return None
+    return roots[0].duration_ms
+
+
+def _command_failure_hint(context: RunContext) -> str:
+    if context.attempt_reason is ExecutionFailureReason.NONZERO_EXIT:
+        return (
+            "Command exited with nonzero_exit; output is not recorded in "
+            "attempt trace. Check the command profile, review the code, "
+            "and reproduce manually in isolation using the recorded "
+            "revision if present."
+        )
+    return (
+        "Command output is not recorded in attempt trace. "
+        "Check kora events for the recorded failure reason."
+    )
+
+
 def _summary(
     result: SavedAttemptTrace,
     options: TraceOptions,
@@ -214,11 +265,24 @@ def _summary(
     ]
     if trace.error_class is not None:
         lines.append(f"error_class: {safe_text(trace.error_class)}")
-    if trace.view == "outline" or trace.view == "prompt":
+    if trace.view == "outline" and _plain_command_outline(trace):
+        duration_ms = _attempt_duration_ms(trace.spans)
+        lines.append(
+            f"Attempt duration: {duration_ms} ms"
+            if duration_ms is not None
+            else "Attempt duration: unknown"
+        )
+        if trace.status == "failed" and trace.error_class == "command_failed":
+            lines.append(_command_failure_hint(context))
+        else:
+            lines.append(
+                "Command output is not recorded in attempt trace. "
+                "Check saved artifacts if any are available."
+            )
+    elif trace.view == "outline":
         lines.append(f"request_state: {trace.request_state}")
         if trace.harness_wrapper_note:
             lines.append(safe_text(trace.harness_wrapper_note))
-    if trace.view == "outline":
         if (
             directory is not None
             and trace.harness == "claude"
@@ -250,18 +314,7 @@ def _summary(
             and trace.status == "failed"
             and trace.error_class == "command_failed"
         ):
-            if context.attempt_reason is ExecutionFailureReason.NONZERO_EXIT:
-                lines.append(
-                    "Command exited with nonzero_exit; output is not recorded in "
-                    "attempt trace. Check the command profile, review the code, "
-                    "and reproduce manually in isolation using the recorded "
-                    "revision if present."
-                )
-            else:
-                lines.append(
-                    "Command output is not recorded in attempt trace. "
-                    "Check kora events for the recorded failure reason."
-                )
+            lines.append(_command_failure_hint(context))
         for name, status in trace.sections.items():
             lines.append(f"{name}: {status.availability}")
         if trace.validation_diagnosis is not None:
@@ -269,6 +322,9 @@ def _summary(
     elif trace.view == "validation":
         lines.extend(_diagnosis(trace.diagnosis))
     elif trace.view == "prompt":
+        lines.append(f"request_state: {trace.request_state}")
+        if trace.harness_wrapper_note:
+            lines.append(safe_text(trace.harness_wrapper_note))
         lines.append(f"prompt_chunk ({trace.offset_bytes}/{trace.total_bytes} bytes):")
         lines.append(human_json(trace.prompt_chunk))
         if trace.resolved_inputs_truncated:

@@ -1,5 +1,5 @@
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Annotated, Literal
@@ -13,7 +13,14 @@ from pydantic import (
     Field,
 )
 
-from kora.ir.config import Effort, Feature, HarnessModel, Temperature
+from kora.ir.config import (
+    CommandConfig,
+    Effort,
+    Feature,
+    HarnessModel,
+    Temperature,
+    Workspace,
+)
 from kora.ir.json import JsonObject, JsonValue, fits_utf8
 from kora.ir.record import require_array
 from kora.ir.topology import AgentNode
@@ -272,8 +279,11 @@ class CommandProfile:
         ).hexdigest()
 
 
-def command_argv(value: JsonValue) -> tuple[str, ...]:
-    if not isinstance(value, list) or not 1 <= len(value) <= 128:
+MAX_COMMAND_ARGV = 128
+
+
+def _checked_argv(value: Sequence[JsonValue]) -> tuple[str, ...]:
+    if not 1 <= len(value) <= MAX_COMMAND_ARGV:
         raise ValueError("Invalid command arguments")
     argv: list[str] = []
     for item in value:
@@ -313,6 +323,12 @@ def command_argv(value: JsonValue) -> tuple[str, ...]:
     ):
         raise ValueError("Use a direct executable")
     return tuple(argv)
+
+
+def command_argv(value: JsonValue) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ValueError("Invalid command arguments")
+    return _checked_argv(value)
 
 
 def command_profiles(value: JsonValue) -> tuple[CommandProfile, ...]:
@@ -401,6 +417,78 @@ def trusted_command(config: JsonObject) -> bool:
         and pinned_workspace(config) is not None
         and "timeout_seconds" in config
     )
+
+
+_TRUSTED_COMMAND_FIELDS = frozenset(
+    {"cmd", "workspace", "timeout_seconds", "output_file", "extensions"}
+)
+
+
+def is_pinned_command_workspace(workspace: Workspace) -> bool:
+    return (
+        not workspace.extensions
+        and workspace.rev is not MISSING
+        and project_name(workspace.repo)
+        and revision_name(workspace.rev)
+        and (workspace.from_ref is MISSING or workspace.from_ref == "inputs.change")
+    )
+
+
+def trusted_command_report_schema(
+    output_schema: JsonObject | None = None,
+) -> JsonObject:
+    properties: JsonObject = {
+        key: {"type": kind}
+        for key, kind in (
+            ("passed", "boolean"),
+            ("exit_code", "integer"),
+            ("duration_ms", "integer"),
+            ("timed_out", "boolean"),
+            ("repo", "string"),
+            ("base_commit", "string"),
+            ("command_digest", "string"),
+            ("stdout_tail", "string"),
+            ("stderr_tail", "string"),
+        )
+    }
+    for key in ("change_commit", "patch_sha256"):
+        properties[key] = {"type": ["string", "null"]}
+    if output_schema is not None:
+        properties["output"] = output_schema
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
+TRUSTED_COMMAND_REPORT_SCHEMA: JsonObject = trusted_command_report_schema()
+
+
+def trusted_command_issue(config: CommandConfig) -> str | None:
+    if (
+        config.timeout_seconds is MISSING
+        or not is_pinned_command_workspace(config.workspace)
+        or config.extensions
+        or any(
+            getattr(config, field) is not MISSING
+            for field in type(config).model_fields
+            if field not in _TRUSTED_COMMAND_FIELDS
+        )
+        or (config.output_file is not MISSING and not project_name(config.output_file))
+    ):
+        return "Use a registered workspace and a simple output filename."
+    if config.cmd[0] == "kora-profile":
+        if len(config.cmd) != 2 or not project_name(config.cmd[1]):
+            return "Use one named command profile."
+        return None
+    try:
+        _checked_argv(config.cmd)
+    except ValueError:
+        return "Use static arguments and a direct executable."
+    return None
 
 
 def authorize_command(

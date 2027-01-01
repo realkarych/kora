@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from typing import Literal
 
@@ -6,12 +7,13 @@ from pydantic import ValidationError
 
 from kora.graph import CompiledGraph, CompileFindings, compile_graph
 from kora.ir.agent_secrets import UNENFORCED
-from kora.ir.agent_workspace import RepositoryGrant
+from kora.ir.agent_workspace import CommandProfile, RepositoryGrant
 from kora.ir.config import AgentConfig
 from kora.ir.deployment_checks import DeploymentSelection, check_deployment_document
 from kora.ir.document import GraphDocument
 from kora.ir.json import JsonObject
 from tests.api.deployment_cases import DEFAULT_POLICY
+from tests.cli.process import kora
 from tests.engine.graph_output_cases import child
 
 REVISION = "0123456789abcdef" * 2 + "01234567"
@@ -301,3 +303,129 @@ def test_raw_ir_cannot_enlarge_coding_rights(tmp_path: Path, field: str) -> None
     )
 
     assert not checked.deployable
+
+
+@pytest.mark.asyncio
+async def test_compile_command_profile_branch_select_whole_report_and_refusals(
+    tmp_path: Path,
+) -> None:
+    def render(
+        branch_block: str,
+        *,
+        extra_check: str = "",
+        extra_import: str = "",
+        models: str = "",
+    ) -> str:
+        header = "from kora.graph import Input, Runtime, branch, graph, node, select"
+        return (
+            f"{extra_import}{header}\n\n\n"
+            f"{models}"
+            '@graph(namespace="default", runtime=Runtime.LOCAL)\n'
+            "def release() -> None:\n"
+            "    check = node.command(\n"
+            f'        "check", repo="project", rev="master", profile="suite"'
+            f"{extra_check}\n"
+            "    )\n"
+            '    keep = node.command("keep", repo="project", rev="master", '
+            'profile="tests")\n'
+            '    reject = node.command("reject", repo="project", rev="master", '
+            'profile="fallback")\n'
+            f"    {branch_block}\n"
+        )
+
+    select_bool = tmp_path / "select_bool.py"
+    select_bool.write_text(
+        render(
+            'branch("dispatch", inputs=[Input("ok", select(check.report, "passed"))], '
+            'when="inputs.ok", then=keep, otherwise=reject)'
+        )
+    )
+    select_int = tmp_path / "select_int.py"
+    select_int.write_text(
+        render(
+            'branch("dispatch", inputs=[Input("code", select(check.report, '
+            '"exit_code"))], when="inputs.code == 0", then=keep, otherwise=reject)'
+        )
+    )
+    whole_report = tmp_path / "whole_report.py"
+    whole_report.write_text(
+        render(
+            'branch("dispatch", inputs=[Input("check", check.report)], '
+            'when="inputs.check.passed && inputs.check.exit_code == 0", '
+            "then=keep, otherwise=reject)"
+        )
+    )
+    with_file = tmp_path / "with_file.py"
+    with_file.write_text(
+        render(
+            'branch("dispatch", inputs=[Input("ok", select(check.report, '
+            '"output.ok"))], when="inputs.ok", then=keep, otherwise=reject)',
+            extra_check=', output_file="out.json", output_schema=Out',
+            extra_import="from pydantic import BaseModel\n\n",
+            models="class Out(BaseModel):\n    ok: bool\n\n\n",
+        )
+    )
+    missing_field = tmp_path / "missing_field.py"
+    missing_field.write_text(
+        render(
+            'branch("dispatch", inputs=[Input("ok", select(check.report, "missing"))], '
+            'when="inputs.ok", then=keep, otherwise=reject)'
+        )
+    )
+    wrong_type = tmp_path / "wrong_type.py"
+    wrong_type.write_text(
+        render(
+            'branch("dispatch", inputs=[Input("code", select(check.report, '
+            '"exit_code"))], when="inputs.code", then=keep, otherwise=reject)'
+        )
+    )
+    profiles = (
+        CommandProfile("suite", ("pytest", "-q"), 300),
+        CommandProfile("tests", ("pytest", "-q"), 300),
+        CommandProfile("fallback", ("pytest", "-q"), 300),
+    )
+    authorized = DeploymentSelection(
+        "codex",
+        UNENFORCED,
+        personal=True,
+        repository_grants=(
+            RepositoryGrant("project", "master", False, commands=profiles),
+        ),
+    )
+    unauthorized = DeploymentSelection(
+        "codex",
+        UNENFORCED,
+        personal=True,
+        repository_grants=(RepositoryGrant("project", "master", False),),
+    )
+
+    cli_result = await kora(["compile", str(select_bool), "--format", "json"], {})
+    compiled_bool = compile_graph(select_bool)
+    compiled_int = compile_graph(select_int)
+    compiled_whole = compile_graph(whole_report)
+    compiled_file = compile_graph(with_file)
+    rejected_missing = compile_graph(missing_field)
+    rejected_type = compile_graph(wrong_type)
+    assert isinstance(compiled_bool, CompiledGraph)
+    preflight_ok = check_deployment_document(
+        GraphDocument.model_validate(compiled_bool.document), authorized, DEFAULT_POLICY
+    )
+    preflight_denied = check_deployment_document(
+        GraphDocument.model_validate(compiled_bool.document),
+        unauthorized,
+        DEFAULT_POLICY,
+    )
+
+    assert cli_result.code == 0
+    payload = json.loads(cli_result.stdout.decode())
+    assert payload["graph"]["nodes"]["dispatch"]["inputs"]["ok"]["path"] == "passed"
+    assert isinstance(compiled_int, CompiledGraph)
+    assert isinstance(compiled_whole, CompiledGraph)
+    assert isinstance(compiled_file, CompiledGraph)
+    assert isinstance(rejected_missing, CompileFindings)
+    assert rejected_missing.diagnostics.errors[0].code == "DSL003"
+    assert isinstance(rejected_type, CompileFindings)
+    assert rejected_type.diagnostics.errors[0].code == "IR011"
+    assert preflight_ok.deployable
+    assert not preflight_denied.deployable
+    assert preflight_denied.diagnostics.errors[0].code == "IR028"

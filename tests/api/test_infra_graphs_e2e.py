@@ -21,6 +21,7 @@ from kora.db.tables import (
     personal_notification_delivery,
 )
 from kora.graph import CompiledGraph, compile_graph
+from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
 from kora.models.graphs import DeployRequest, OpaqueObject
 from kora.models.run_cancellation import CancelRunRequest
@@ -138,7 +139,13 @@ def test_coding_recipes_publish_the_reviewed_change_and_full_report(
     review = child(nodes, "review", "inputs")
 
     assert publish["change"] == {"type": "VcsRef", "from": "edit", "output": "change"}
-    assert publish["verification"] == review["tests"]
+    assert review["tests_passed"] == child(nodes, "approved", "inputs", "tests_passed")
+    assert review["tests_passed"] == {
+        "type": "StructuredOutput",
+        "from": "verify",
+        "output": "report",
+        "path": "passed",
+    }
     assert publish["verification"] == {
         "type": "StructuredOutput",
         "from": "verify",
@@ -250,6 +257,11 @@ async def test_coding_recipes_deduplicate_verified_patches(
     assert failed_writes == 0
     reviews = [prompt for prompt in turns if prompt.startswith("Review")]
     assert len(reviews) == 4
+    for prompt in reviews:
+        data = ObjectReader(prompt.rsplit("\n", 1)[-1]).object()
+        assert data["tests_passed"] is True
+        assert "stdout_tail" not in prompt
+        assert "stderr_tail" not in prompt
     assert "unused" in reviews[0]
     assert "no callers found" in reviews[1]
     assert "no callers found" in reviews[2]

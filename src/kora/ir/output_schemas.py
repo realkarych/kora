@@ -3,8 +3,10 @@ from itertools import chain
 
 from pydantic import MISSING
 
+from kora.ir.agent_workspace import trusted_command_issue
 from kora.ir.approval_form import default_approval_form
 from kora.ir.contracts import BuiltinTypeContract, TypeContract
+from kora.ir.declarations import OutputDecl
 from kora.ir.diagnostic_collection import DiagnosticCollection, DiagnosticCollector
 from kora.ir.diagnostics import Diagnostic
 from kora.ir.document import GraphDocument
@@ -12,7 +14,7 @@ from kora.ir.graph_links import safe_source
 from kora.ir.json import JsonObject
 from kora.ir.schema_equality import compare_json
 from kora.ir.schema_locations import Path
-from kora.ir.topology import AgentNode, HumanInputNode
+from kora.ir.topology import AgentNode, CommandNode, HumanInputNode
 from kora.ir.type_declarations import COMPONENT, PUBLISHED_BUILTINS
 from kora.observability import CATALOG, EventSpec, FieldKind, Level, current_diagnostics
 
@@ -46,6 +48,29 @@ def is_native_output_role(kind: str, output: str, type_name: str) -> bool:
             and output != "session"
         )
     return kind == "command" and type_name == "CommandResult" and output == "result"
+
+
+def is_command_structured_output_role(
+    node: CommandNode, output: str, declaration: OutputDecl
+) -> bool:
+    result = node.outputs.get("result")
+    if (
+        output == "result"
+        or len(node.outputs) != 2
+        or result is None
+        or not is_native_output_role(node.kind, "result", result.type)
+        or result.schema_ is not MISSING
+        or result.collect is not MISSING
+    ):
+        return False
+    if node.config.output_file is not MISSING:
+        return True
+    return (
+        declaration.type == "StructuredOutput"
+        and declaration.schema_ is not MISSING
+        and node.config.cmd[0] != "kora-builtin"
+        and trusted_command_issue(node.config) is None
+    )
 
 
 class StructuredAncestry:

@@ -531,16 +531,20 @@ async def test_replaced_contract_and_earlier_foreign_vote_are_rejected(
         )
         changed = pair_result.model_copy(update={"baseline": foreign})
 
-        staged = await pilot.browser.post(
-            pilot.path + "/candidates",
-            json=deployment(
-                tmp_path,
-                trial(RETURNS).replace('"observed":"accept"', '"observed":"escalate"'),
-                NAME,
+        async with pilot.scheduler_turns(run_triggers=False) as turns:
+            await turns.wait_until_idle()
+            staged = await pilot.browser.post(
+                pilot.path + "/candidates",
+                json=deployment(
+                    tmp_path,
+                    trial(RETURNS).replace(
+                        '"observed":"accept"', '"observed":"escalate"'
+                    ),
+                    NAME,
+                )
+                | {"expected_revision": 1},
+                headers=pilot.author,
             )
-            | {"expected_revision": 1},
-            headers=pilot.author,
-        )
         with pytest.raises(ValidationError):
             EvaluationReport.model_validate_json(
                 report.model_copy(update={"pairs": (changed,)}).model_dump_json()
@@ -575,6 +579,7 @@ async def test_replaced_contract_and_earlier_foreign_vote_are_rejected(
 
         assert entry.label == Classification(topic="escalate")
         assert staged.status_code == 422
+        assert staged.json()["error"]["code"] == "API003"
         assert (
             substitution.status_code == hidden.status_code == details.status_code == 409
         )

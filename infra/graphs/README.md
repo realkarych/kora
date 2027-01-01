@@ -22,7 +22,7 @@ kora schedule set video_ideas --graph-version "$version" \
 
 For the coding graphs use the corresponding file, graph name and version and omit the channels parameter. Change the cron and timezone as needed. Inspect progress with `kora rotation show component_hardening --json` and `kora state show video_ideas --json`. A one-off `kora trigger component_hardening --rotation-target cli` preserves the next automatic target.
 
-The coding graphs require independent confirmation, a real patch, passing tests and changed-tree review. A clean audit produces no draft, and an unapproved edit skips `verify`, `review`, and publication to finish cleanly with a `no_change` note.
+The coding graphs require independent confirmation, a real patch, passing tests and changed-tree review. The reviewer and the publication condition use only the suite’s `passed` flag. The publisher checks the full report against the proposed change. A clean audit produces no draft, and an unapproved edit skips `verify`, `review`, and publication to finish cleanly with a `no_change` note.
 
 Both coding graphs set `dedup_key="inputs.change.patch_sha256"`. Within the same namespace, graph and destination, Kora reuses a confirmed open draft for a byte-identical verified patch even if the finding or evidence changes. Any difference in the Git diff bytes produces a distinct key. A new base commit changes the key only if it changes the diff. Earlier drafts with different, manually chosen keys stay separate, so the first run after upgrading can open another draft for the same fix.
 

@@ -55,6 +55,7 @@ from kora.ir.agent_workspace import (
     local_options,
     pinned_workspace,
     project_name,
+    trusted_command_report_schema,
 )
 from kora.ir.checked_review import ANSWER_SCHEMA, QUOTE, RULE, SOURCE, valid_params
 from kora.ir.contracts import SCHEMA_DIALECT, permits_parameter_object
@@ -2521,28 +2522,13 @@ def _command_config(
         "timeout_seconds": seconds,
         **_workspace_config(config),
     }
-    properties: JsonObject = {
-        key: {"type": kind}
-        for key, kind in (
-            ("passed", "boolean"),
-            ("exit_code", "integer"),
-            ("duration_ms", "integer"),
-            ("timed_out", "boolean"),
-            ("repo", "string"),
-            ("base_commit", "string"),
-            ("command_digest", "string"),
-            ("stdout_tail", "string"),
-            ("stderr_tail", "string"),
-        )
-    }
-    for key in ("change_commit", "patch_sha256"):
-        properties[key] = {"type": ["string", "null"]}
+    output_schema: JsonObject | None = None
     if "output_file" in config:
         file = literal(config["output_file"], call.lineno)
         if not project_name(file):
             raise SourceRefusal("Use a simple output filename.", call.lineno)
         raw["output_file"] = file
-        properties["output"] = (
+        output_schema = (
             schema_argument(config["output_schema"], models, include_dialect=False)
             if "output_schema" in config
             else {"type": "object"}
@@ -2551,13 +2537,7 @@ def _command_config(
         raise SourceRefusal(
             "Declare an output file for the JSON output schema.", call.lineno
         )
-    return raw, {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": properties,
-        "required": list(properties),
-        "additionalProperties": False,
-    }
+    return raw, trusted_command_report_schema(output_schema)
 
 
 def _bind_workspace(
