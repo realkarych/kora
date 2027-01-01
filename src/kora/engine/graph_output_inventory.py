@@ -41,6 +41,11 @@ _NATIVE_OUTPUT_TYPES = frozenset({"AgentSession", "CommandResult", "VcsRef"})
 _ENTRY_OVERHEAD = len('{"path":,"contract":,"contract_digest":""}') + DIGEST_LENGTH
 
 
+class OutputInventoryExceeded(GraphValueRejected):
+    def __init__(self) -> None:
+        super().__init__(GraphValueFailure.BUDGET)
+
+
 def capture_inventory_types(
     ir_text: str, type_contracts: object, budget: TextBudget
 ) -> str:
