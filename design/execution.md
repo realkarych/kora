@@ -115,6 +115,8 @@ After a successful native turn, the worker checks the worktree, repository and b
 
 Trusted programmatic `node.command` steps execute either operator-configured command profiles (`command_profiles.json` in Personal or opt-in local Team) or static literal `cmd=[...]` lists in Personal when the registered project enables `"commands": true`. Commands run without a shell, capture bounded logs, bind their machine-readable verification result (`CommandResult`) to the exact checked commit and optional `VcsRef` digest, and fail visibly on non-zero exit, timeout or cancellation so unverified or mismatched changes cannot be published.
 
+When [verifying a saved report](../src/kora/standalone/report_result.py), authorize the same command against the current project and compare the recorded command digest with the [profile digest](../src/kora/ir/agent_workspace.py). The digest covers the profile name, argument vector and maximum timeout. A changed profile can make an earlier result unavailable even if the step still fits the new timeout. The check does not execute the command or attest to the current contents of an executable.
+
 For an authorized handoff, the [offline patch checker](../examples/local-coding/README.md#verify-a-private-patch-offline) works on a separate trusted clone per operator. Match the successful attempt, project and revision against the run and registration. Inspect on the worker and verify the unchanged file against the expected SHA-256 on the receiving side. Compare the resulting tree IDs. The temporary Git index and object store leave both clones unchanged. The digest establishes byte equality only. An empty patch carries no edit. Review the actual diff and repeat the project checks independently.
 
 ### Team Git patch handoff
