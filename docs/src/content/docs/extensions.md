@@ -135,6 +135,25 @@ With `state_key`, the default records each success immediately, even for an empt
 
 ## Check ideas from video
 
+### Search YouTube by topic
+
+Use [`youtube_ideas`](https://github.com/realkarych/kora/tree/master/infra/graphs/youtube_ideas) to find new talks and demos. Give Personal Codex live web search and a player that can show frames without asking for approval. The viewing step enables MCP, so use a profile safe for untrusted pages. Register `project` at `master` for the separate documentation step and configure `github_issue:tracker` with the two labels in the graph. No media directory is needed.
+
+The example can open live issues. Review the graph and checker first. Run these commands from the repository root on the Personal host. Reinstall the checker for each new version.
+
+```sh
+kora preflight infra/graphs/youtube_ideas/graph.py --json
+version=$(kora deploy infra/graphs/youtube_ideas/graph.py --json | jq -er '.graph_version_id')
+kora extensions install "$version" checked infra/graphs/youtube_ideas/checked.py --json
+kora trigger youtube_ideas --graph-version "$version" --param 'query="Agent factories"' --json
+```
+
+Open the run. `search` ranks candidates, then Kora removes duplicates and watched IDs. `watch` tries up to ten videos. If a player is missing, read the agent's error under `no_evidence`. If the search fails, `no_new` shows its error. An empty `no_new` means there were no new matches.
+
+With evidence, the curator compares observations with the project and proposes up to three distinct issues. Check the timestamp links in each issue. The checker verifies IDs and time bounds, but a human can still spot a misread demo. A successful run remembers watched videos even when none suggest a change. Blocked videos stay eligible for another attempt. See [setup, mentions and scheduling](https://github.com/realkarych/kora/tree/master/infra/graphs#search-youtube-twice-a-week).
+
+### Review existing recordings
+
 The [`video_ideas` example](https://github.com/realkarych/kora/tree/master/infra/graphs) reads up to ten videos per run. Set `KORA_MEDIA_ROOT` and make `ffprobe` and `ffmpeg` available on the service PATH. The reader uses `Input("item", PARAMS)`, `media=["inputs.item.file"]` and `media_mode=MediaMode.FRAMES`. The model gets [timestamped frames](./coding.md) without audio. Both the reader and the batch curator use `tools=False`. Supply an optional `author_context` with a project description and up to eight existing, resolved or rejected ideas.
 
 After deploying, review the checker and install it for the returned version before the first run. Run from the repository root on the Personal host with the service’s `KORA_STATE_DIR`.

@@ -1178,7 +1178,7 @@ async def start_chatgpt_thread(
     overrides: dict[str, object] = {
         f"mcp_servers.{name}.enabled": False for name in sorted(names - servers.keys())
     }
-    if not call.team and not workspace.mcp:
+    if not call.team and native is None:
         overrides["features.apps"] = False
     if plugins:
         registrations = await plugin_servers(call, config.get("plugins", {}), home)
