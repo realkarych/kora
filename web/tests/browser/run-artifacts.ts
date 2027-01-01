@@ -890,8 +890,9 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
       return { codeTop: code.getBoundingClientRect().top, textTop: range.getBoundingClientRect().top }
     })
     assert(headingTops && Math.abs(headingTops.codeTop - headingTops.textTop) < 4)
-    const dialogOverflow = await dialog.evaluate(element => element.scrollWidth > element.clientWidth)
-    assert.equal(dialogOverflow, false)
+    for (const region of [dialog, dialog.locator('.inspection-body')]) {
+      assert(await region.evaluate(element => element.scrollWidth <= element.clientWidth))
+    }
   }
   if (previousViewport) await page.setViewportSize(previousViewport)
   const receipt = {
