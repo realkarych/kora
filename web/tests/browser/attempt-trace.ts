@@ -314,32 +314,39 @@ async function checkCommandAttemptTrace(output: string) {
   await journey('disabled', async (page, diagnostics) => {
     const run = saved.run_id
     const path = origin + root + 'runs/' + run
+    const start = '2026-12-16T09:00:00.081456Z'
     const at = '2026-12-16T09:00:00.123456Z'
     const end = '2026-12-16T09:00:00.165456Z'
     const key = (id: number) => String(id).padStart(26, '0')
     const step = 'verify'
     const attempt = 'att_' + key(2)
+    const prior = 'att_' + key(1)
     const node = 'node_' + key(2)
     const items = [
-      { id: 'event_' + key(2), kind: 'attempt.failed', run_id: run, at: end, node_path: step, attempt_id: attempt,
+      { id: 'event_' + key(3), kind: 'attempt.succeeded', run_id: run, at: end, node_path: step, attempt_id: attempt,
+        actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
+      { id: 'event_' + key(2), kind: 'attempt.failed', run_id: run, at, node_path: step, attempt_id: prior,
         reason: 'nonzero_exit', actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
-      { id: 'event_' + key(1), kind: 'node.queued', run_id: run, at, node_path: step, attempt_id: null,
+      { id: 'event_' + key(1), kind: 'node.queued', run_id: run, at: start, node_path: step, attempt_id: null,
         actor: { kind: 'system', component: 'scheduler' }, node_instance_id: node },
     ]
     const empty = { availability: 'unavailable', source_bytes: null, retained_bytes: null, digest: null }
-    const span = (status: 'ok' | 'error') => ({
-      span_id: attempt, parent_span_id: null, kind: 'attempt', name: step, status,
-      started_at: at, ended_at: end, duration_ms: 42,
+    const span = (span_id: string, status: 'ok' | 'error', started_at: string, ended_at: string) => ({
+      span_id, parent_span_id: null, kind: 'attempt', name: step, status,
+      started_at, ended_at, duration_ms: 42,
     })
     const baseOutline = {
       namespace: 'default', run_id: run, attempt_id: attempt, node_path: step, node_kind: 'command',
-      attempt_number: 1, subgraph_attempt: 0, status: 'succeeded', error_class: null, view: 'outline',
+      attempt_number: 2, subgraph_attempt: 1, status: 'succeeded', error_class: null, view: 'outline',
       request_state: 'unavailable', instruction_digest: null, schema_digest: null, harness_wrapper_note: null,
       harness: null, model: null,
       sections: { prompt: empty, validation: empty, raw_output: empty, turns: empty },
-      validation_diagnosis: null, spans: [span('ok')], turn_count: null, tool_call_count: null, next_recommended_view: null,
+      validation_diagnosis: null, spans: [span(attempt, 'ok', at, end)], turn_count: null, tool_call_count: null, next_recommended_view: null,
     }
-    const endpoint = path + '/attempts/' + attempt + '/trace'
+    const failedOutline = {
+      ...baseOutline, attempt_id: prior, attempt_number: 1, status: 'failed', error_class: 'command_failed',
+      spans: [span(prior, 'error', start, at)],
+    }
     const calls: string[] = []
     let currentOutline: Record<string, unknown> = baseOutline
     const panel = page.locator('#event-inspector')
@@ -347,24 +354,28 @@ async function checkCommandAttemptTrace(output: string) {
     const press = (name: string) => page.getByRole('button', { name, exact: true }).press('Enter')
 
     await page.route(path + '/events?**', route => route.fulfill({ json: { ...eventGraph, items, observed_at: end, next_cursor: null } }))
-    await page.route(endpoint + '?**', async (route, request) => {
-      calls.push(new URL(request.url()).search)
-      await route.fulfill({ json: currentOutline })
-    })
+    for (const id of [attempt, prior]) {
+      await page.route(path + '/attempts/' + id + '/trace?**', async (route, request) => {
+        assert.equal(currentOutline.attempt_id, id)
+        calls.push(new URL(request.url()).search)
+        await route.fulfill({ json: currentOutline })
+      })
+    }
     await page.setViewportSize({ width: 375, height: 812 })
     await Promise.all([
       page.waitForEvent('requestfinished', request => request.url() === origin + '/api/v1/auth/current-session?limit=100'),
       page.goto(origin + '/console/runs/default/' + run),
     ])
     await press('Inspect step ' + node)
-    await panel.locator('.relation').filter({ hasText: attempt }).press('Enter')
+    const choose = (id: string) => panel.locator('.relation').filter({ hasText: id }).press('Enter')
+    await choose(attempt)
     await page.evaluate(async () => { await document.fonts.ready })
 
     await press('Show attempt trace')
     await trace.getByRole('heading', { name: 'Command step' }).waitFor()
 
     assert.deepEqual(calls, ['?view=outline'])
-    assert.match(await trace.innerText(), /verify[\s\S]*Step attempt 1 · succeeded/u)
+    assert.match(await trace.innerText(), /verify[\s\S]*Step attempt 2 \(retry\) · succeeded/u)
     assert(await trace.getByRole('heading', { name: 'Timing' }).isVisible())
     assert(await trace.getByText('This trace shows status and timing. Look for saved command output in the artifacts for this attempt or run.').isVisible())
     assert.doesNotMatch(await trace.innerText(), /\bunavailable\b/iu)
@@ -380,7 +391,9 @@ async function checkCommandAttemptTrace(output: string) {
     }
     await press('Hide attempt trace')
 
-    currentOutline = { ...baseOutline, status: 'failed', error_class: 'nonzero_exit', spans: [span('error')] }
+    await panel.locator('.relation').press('Enter')
+    await choose(prior)
+    currentOutline = failedOutline
     await press('Show attempt trace')
     await trace.getByRole('heading', { name: 'Command step' }).waitFor()
 
@@ -390,7 +403,7 @@ async function checkCommandAttemptTrace(output: string) {
     assert.doesNotMatch(await trace.innerText(), /\bunavailable\b|access|permission|denied/iu)
     await press('Hide attempt trace')
 
-    currentOutline = { ...baseOutline, status: 'failed', spans: [] }
+    currentOutline = { ...failedOutline, spans: [] }
     await press('Show attempt trace')
     await trace.getByRole('heading', { name: 'Command step' }).waitFor()
 
@@ -399,6 +412,8 @@ async function checkCommandAttemptTrace(output: string) {
     assert.doesNotMatch(await trace.innerText(), /\bunavailable\b/iu)
     await press('Hide attempt trace')
 
+    await panel.locator('.relation').press('Enter')
+    await choose(attempt)
     const present = { availability: 'present', source_bytes: null, retained_bytes: null, digest: null }
     const diagnosis = { stage: 'schema', rule: 'type', instance_path: '/ok', expected: 'boolean', actual: 'string', line: null, column: null }
     for (const [patch, marker] of [
