@@ -321,6 +321,7 @@ async def write_reply(writer: asyncio.StreamWriter, reply: Reply, held: bool) ->
     status = HTTPStatus(reply.status)
     headers = (
         f"HTTP/1.1 {status.value} {status.phrase}\r\n"
+        "Connection: close\r\n"
         "Content-Type: application/json\r\n"
         f"Content-Length: {len(reply.body)}\r\n"
         + "".join(f"Link: {link}\r\n" for link in reply.links)

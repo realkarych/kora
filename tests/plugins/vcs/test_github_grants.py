@@ -319,7 +319,8 @@ def test_github_deadline_preserves_201_when_its_body_stalls(tmp_path: Path) -> N
                     await reader.read()
                 else:
                     writer.write(
-                        b'HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{"id":51}'
+                        b"HTTP/1.1 200 OK\r\nConnection: close\r\n"
+                        b'Content-Length: 9\r\n\r\n{"id":51}'
                     )
                     await writer.drain()
             finally:
