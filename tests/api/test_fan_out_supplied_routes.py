@@ -1,21 +1,27 @@
+import asyncio
 import copy
+from datetime import timedelta
 from pathlib import Path
 from typing import cast
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
 from kora.db.bootstrap import initialize
 from kora.db.connection import Database
-from kora.db.tables import fan_out_item, graph_state_entry, node_instance
+from kora.db.tables import fan_out_item, graph_state_entry, node_instance, wait
 from kora.graph import CompiledGraph, compile_graph
 from kora.ir.document import GraphDocument
-from kora.ir.json import JsonObject
-from kora.ir.personal_dag import dag_issue
+from kora.ir.json import JsonObject, JsonObjectField
+from kora.ir.personal_dag import dag_issue, personal_extension
+from kora.ir.personal_extensions import Signal
+from kora.ir.topology import CommandNode
 from kora.models.graphs import DeployRequest, OpaqueObject
+from kora.models.run_cancellation import CancelRunRequest, SignalRequest
+from kora.models.runs import AcceptedRun, TriggerRequest
 from kora.models.worker_claims import WorkerClaim
 from kora.protocols.time import SystemClock
 from kora.standalone._startup import prepare_directory
@@ -24,7 +30,8 @@ from kora.standalone.personal_worker import PersonalWorker
 from tests.api.personal_dag_support import api_capture, preparer, storage_dir
 from tests.api.support import lifespan
 from tests.api.test_infra_graphs_e2e import start_run
-from tests.api.test_personal_extensions import LocalService, worker
+from tests.api.test_personal_extensions import LocalService, until, worker
+from tests.db.seed import Seeder
 
 __all__ = ["api_capture", "preparer", "storage_dir"]
 ROUTED = """
@@ -65,11 +72,10 @@ def batch():
 """
 
 
-def supplied_ir(path: Path, mode: str) -> JsonObject:
-    source = ROUTED
+def supplied_ir(path: Path, mode: str, source: str = ROUTED) -> JsonObject:
     if mode == "item":
         source = (
-            ROUTED.replace(
+            source.replace(
                 '    source = node.state_filter("unseen", '
                 'items=select(PARAMS,"items"), state_key="seen")\n',
                 "",
@@ -105,7 +111,19 @@ def supplied_ir(path: Path, mode: str) -> JsonObject:
         if mode == "optional_fallback":
             fallback_inputs["data"]["optional"] = True
             nodes["fallback"]["trigger_rule"] = "one_success"
-    elif mode == "read_batch":
+    elif mode in ("read_batch", "nested_batch"):
+        if mode == "nested_batch":
+            outer = copy.deepcopy(gate)
+            outer["config"] = {
+                "cases": [{"when": "inputs.flag.collect", "to": ["gate"]}],
+                "else": ["outer_other"],
+            }
+            nodes["outer"] = outer
+            nodes["outer_other"] = {
+                **copy.deepcopy(nodes["fallback"]),
+                "depends_on": ["outer"],
+            }
+            gate["depends_on"] = ["outer"]
         nodes["analysis__batch"].pop("depends_on")
         gate_inputs = cast(dict[str, JsonObject], gate["inputs"])
         gate_inputs["batch"] = {
@@ -161,6 +179,7 @@ async def _observe(
         ("optional_batch", True),
         ("optional_fallback", True),
         ("read_batch", True),
+        ("nested_batch", True),
         ("scatter_only", True),
         ("grouped_both", True),
         ("separate_branches", True),
@@ -189,6 +208,7 @@ def test_supplied_fan_out_route_validation(
         "optional_batch",
         "optional_fallback",
         "read_batch",
+        "nested_batch",
     ],
 )
 async def test_supplied_fan_out_route_execution(
@@ -220,9 +240,13 @@ async def test_supplied_fan_out_route_execution(
     ):
         await client.deploy("default", req)
         skip_id = await start_run(
-            client, "batch", f"{mode}-skip", {**items, "run": False, "collect": True}
+            client,
+            "batch",
+            f"{mode}-skip",
+            {**items, "run": False, "collect": mode != "nested_batch"},
         )
-        skip_out = (await client.get_run_result("default", skip_id)).response.output
+        skipped_result = (await client.get_run_result("default", skip_id)).response
+        skip_out = skipped_result.output
         skipped = await _observe(database, skip_id)
         if mode == "separate_branches":
             other = await start_run(
@@ -238,12 +262,15 @@ async def test_supplied_fan_out_route_execution(
         run_out = (await client.get_run_result("default", run_id)).response.output
         ran = await _observe(database, run_id)
 
-    if mode == "read_batch":
+    if mode in ("read_batch", "nested_batch"):
         assert skipped == (["skipped", "skipped"], [], ("succeeded", "skipped"))
     else:
         assert skipped == ([], [], ("skipped", "skipped"))
     if mode == "separate_branches":
         assert alternate == skipped
+    elif mode == "nested_batch":
+        assert skipped_result.node_path == "analysis__batch"
+        assert skip_out == {"item0": {"id": "a"}, "item1": {"id": "b"}}
     else:
         assert skip_out == {"items": []}
     assert ran == (
@@ -341,3 +368,155 @@ async def test_recorded_scatter_skip_precedes_collector_decision(
     assert observed == ([], [], ("skipped", "skipped"))
     assert "later" in completed
     assert completed.isdisjoint(members)
+
+
+WAITING = """
+from pydantic import BaseModel
+from kora.graph import (
+    Export, Input, PARAMS, Runtime, branch, graph, node, select, subgraph,
+)
+
+class Decision(BaseModel):
+    run: bool
+
+@subgraph
+def wait_item():
+    reply = node.wait("reply", inputs=[Input("data", PARAMS)],
+        event="confirm", timeout_seconds=300, output_schema=Decision)
+    return Export("result", reply.output)
+
+@graph(namespace="default", runtime=Runtime.LOCAL)
+def batch():
+    result = node.fan_out("analysis", items=select(PARAMS, "items"),
+        body=wait_item, max_items=1)
+    flag = node.wait("flag", inputs=[Input("data", PARAMS)],
+        event="choose", timeout_seconds=300, output_schema=Decision)
+    fallback = node.rank("fallback", items=select(PARAMS, "items"), limit=1)
+    branch("gate", inputs=[Input("flag", flag.output)],
+        when="inputs.flag.run", then=result, otherwise=fallback)
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered", [False, True])
+async def test_earlier_operator_wait_needs_operator_cancellation(
+    database: Database,
+    storage_dir: Path,
+    api_capture: Capture,
+    preparer: DeploymentPreparer,
+    answered: bool,
+) -> None:
+    clock = SystemClock()
+    issued = await initialize(database, clock.now)
+    assert issued.cli_credential
+    prepare_directory(storage_dir)
+    raw = supplied_ir(storage_dir / "graph.py", "read_batch", WAITING)
+    reply = GraphDocument.model_validate(raw).graph.nodes["analysis__item0"]
+    assert isinstance(reply, CommandNode)
+    signal = personal_extension(reply.config.model_dump(mode="json", by_alias=True))
+    assert isinstance(signal, Signal)
+    request = DeployRequest(graph="batch", ir=OpaqueObject(raw), resources=())
+    scatter = asyncio.Event()
+    fallback = asyncio.Event()
+    response = JsonObjectField(run=True)
+
+    class ObservedWorker(PersonalWorker):
+        async def execute(self, client: PersonalClient, claim: WorkerClaim) -> None:
+            await super().execute(client, claim)
+            if claim.node_path == "analysis__batch":
+                scatter.set()
+            if claim.node_path == "fallback":
+                fallback.set()
+
+    class ObservedService(LocalService):
+        worker_type = ObservedWorker
+
+    service = ObservedService(
+        database, storage_dir / "unused", clock, api_capture.diagnostics
+    )
+    app = service.application(preparer)
+    params = TriggerRequest(params=OpaqueObject({"items": [{"id": "one"}]}))
+    async with (
+        lifespan(app),
+        KoraClient("http://127.0.0.1", issued.cli_credential, asgi_app=app) as client,
+        worker(service),
+    ):
+        await client.deploy("default", request)
+        start = (await client.trigger("default", "batch", params, "waiting")).response
+        assert isinstance(start, AcceptedRun)
+        run_id = start.run_id
+        await until(client, run_id, "wait.opened")
+        await asyncio.wait_for(scatter.wait(), 30)
+        async with database.transaction() as writer:
+            key = Seeder(writer).new_id()
+            now = clock.now()
+            node = node_instance.c
+            slot = (
+                await writer.execute(
+                    update(node_instance)
+                    .where(
+                        node.run_id == run_id[4:],
+                        node.node_path == "analysis__item0",
+                        node.status == "pending",
+                    )
+                    .values(status="waiting", updated_at=now)
+                    .returning(node.id)
+                )
+            ).scalar_one()
+            await writer.execute(
+                insert(wait).values(
+                    id=key,
+                    node_instance_id=slot,
+                    kind="admission",
+                    status="open",
+                    wake_at=now + timedelta(seconds=signal.timeout_seconds),
+                    subscription=signal.model_dump(mode="json"),
+                    reason={"kind": "operator_event"},
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        if answered:
+            await client.signal_run(
+                "default",
+                run_id,
+                SignalRequest(
+                    node="analysis__item0", event="confirm", payload=response
+                ),
+            )
+
+        await client.signal_run(
+            "default",
+            run_id,
+            SignalRequest(
+                node="flag", event="choose", payload=JsonObjectField(run=False)
+            ),
+        )
+        await asyncio.wait_for(fallback.wait(), 30)
+        async with database.read_snapshot() as reader:
+            current = (
+                await reader.execute(
+                    select(
+                        node.status,
+                        node.attempt_count,
+                        wait.c.status,
+                        wait.c.observation,
+                    )
+                    .select_from(node_instance)
+                    .join(wait, wait.c.node_instance_id == node.id)
+                    .where(wait.c.id == key)
+                )
+            ).one()
+        preview = (await client.preview_run_cancellation("default", run_id)).response
+        if preview.cancellable:
+            await client.cancel_run(
+                "default", run_id, CancelRunRequest(revision=preview.revision)
+            )
+        async with database.read_snapshot() as reader:
+            released = await reader.scalar(
+                select(wait.c.status).where(wait.c.id == key)
+            )
+
+    assert current == ("waiting", 0, "open", {"event": response} if answered else None)
+    assert preview.cancellable
+    assert released == "cancelled"

@@ -211,6 +211,12 @@ async def _unstarted_wait(context: ExpiryContext, node_id: str, status: str) -> 
         node.started_at.is_(None),
         node.consumed_versions == {},
         ~select(1).where(attempt.c.node_instance_id == node_id).exists(),
+        ~select(1)
+        .where(
+            wait.c.node_instance_id == node_id,
+            or_(wait.c.subscription.is_not(None), wait.c.observation.is_not(None)),
+        )
+        .exists(),
     )
     if await connection.scalar(unused) is None:
         return False
@@ -381,16 +387,20 @@ async def _settle_dependencies(
     if outcome in (DependencyOutcome.SATISFIED, DependencyOutcome.WAITING):
         return DependencySettlementState.UNCHANGED
     if current.status == "waiting":
-        await context.connection.execute(
+        closed = await context.connection.execute(
             update(wait)
             .where(
                 wait.c.node_instance_id == node_id,
                 wait.c.status == "open",
                 wait.c.kind == "admission",
                 wait.c.attempt_id.is_(None),
+                wait.c.subscription.is_(None),
+                wait.c.observation.is_(None),
             )
             .values(status="cancelled", updated_at=now)
         )
+        if closed.rowcount != 1:
+            return DependencySettlementState.REFUSED
     if target.mapped is not None:
         slot = fan_out_item.c
         await context.connection.execute(
