@@ -144,21 +144,35 @@ await test('attempt outcomes surface each attempt reason without borrowing acros
     { ...wait, id: 'event_' + '9'.repeat(26), kind: 'node.failed', attempt_id: second, reason: null },
     { ...wait, id: 'event_' + '7'.repeat(26), kind: 'attempt.failed', attempt_id: first, reason: 'artifact_invalid' },
   ]
+  const stepFailed: RunEvent = { ...wait, id: 'event_' + '9'.repeat(26), kind: 'node.failed', attempt_id: second, reason: 'worker_shutdown' }
+  const stepAndAttempt: RunEvent[] = [
+    stepFailed,
+    { ...wait, id: 'event_' + '8'.repeat(26), kind: 'attempt.failed', attempt_id: second, reason: 'nonzero_exit' },
+  ]
+  const stepReasonOnly: RunEvent[] = [stepFailed]
 
   const secondCard = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: second, card: true }))
   const firstSummary = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: first }))
+  const distinctCard = renderToStaticMarkup(createElement(AttemptOutcome, { events: stepAndAttempt, attempt: second, card: true }))
+  const stepOnlySummary = renderToStaticMarkup(createElement(AttemptOutcome, { events: stepReasonOnly, attempt: second }))
   const unsettled = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: active, card: true }))
   const absent = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: missing }))
 
   assert.deepEqual(attemptOutcome(pageEvents, second), { state: 'failed', reason: 'harness_error' })
   assert.deepEqual(attemptOutcome(pageEvents, first), { state: 'failed', reason: 'artifact_invalid' })
   assert.deepEqual(attemptOutcome(isolated, second), { state: 'failed', reason: null })
+  assert.deepEqual(attemptOutcome(stepAndAttempt, second), { state: 'failed', reason: 'nonzero_exit' })
+  assert.equal(failureReason(stepFailed, stepAndAttempt), 'worker_shutdown')
+  assert.deepEqual(attemptOutcome(stepReasonOnly, second), { state: 'failed', reason: null })
   assert.equal(attemptOutcome(pageEvents, active), null)
   assert.equal(attemptOutcome(pageEvents, missing), null)
   assert.match(secondCard, /Failed.*Reason harness_error/u)
   assert.doesNotMatch(secondCard, /<strong|<code/u)
   assert.match(firstSummary, /Failed.*Reason <code>artifact_invalid<\/code>/u)
   assert.doesNotMatch(firstSummary, new RegExp(first, 'u'))
+  assert.match(distinctCard, /Failed.*Reason nonzero_exit/u)
+  assert.doesNotMatch(distinctCard, /worker_shutdown/u)
+  assert.doesNotMatch(stepOnlySummary, /worker_shutdown/u)
   assert.equal(unsettled, '')
   assert.equal(absent, '')
 })

@@ -181,16 +181,25 @@ export async function runInspectionChecks(output: string) {
 
     assert(await ledger.getByText('triage #2 · failed').isVisible())
     await button('Inspect step ' + node).press('Enter')
-    await dialog.getByText('nonzero_exit').waitFor()
+    const related = dialog.getByRole('list', { name: 'Related events' })
+    const attemptButton = dialog.getByRole('button', { name: /Inspect attempt/u })
+    await related.getByText('nonzero_exit').waitFor()
 
-    assert(await dialog.getByText('worker_shutdown').isVisible())
+    assert(await related.getByText('worker_shutdown').isVisible())
+    assert.match(await attemptButton.innerText(), /Failed[\s\S]*Reason nonzero_exit/u)
+    assert.doesNotMatch(await attemptButton.innerText(), /worker_shutdown/u)
     assert(await dialog.getByText('reroute, report').isVisible())
     assert.equal(await dialog.getByText('triage', { exact: true }).count(), 4)
     assert.equal(await dialog.locator('.source-marker').textContent(), 'Inspecting')
 
-    await dialog.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+    await attemptButton.press('Enter')
+    const outcome = dialog.locator('.attempt-outcome-summary')
 
     assert(await dialog.getByText('Elapsed 1m 5s from queue').isVisible())
+    assert.match(await outcome.innerText(), /Failed[\s\S]*Reason nonzero_exit/u)
+    assert.doesNotMatch(await outcome.innerText(), /worker_shutdown/u)
+    assert(await related.getByText('worker_shutdown').isVisible())
+    assert(await related.getByText('nonzero_exit').isVisible())
 
     respond = route => route.fulfill({ json: inputs })
 
