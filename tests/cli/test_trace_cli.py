@@ -667,7 +667,7 @@ async def test_plain_command_outline_reports_unrecorded_or_ambiguous_duration(
     text = result.stdout.decode()
     assert result.code == 0
     assert paths == [f"GET {PATH}?view=outline HTTP/1.1"]
-    assert "Attempt duration: not recorded" in text
+    assert "Attempt duration: unknown" in text
     assert " ms" not in text
     assert "unavailable" not in text
 

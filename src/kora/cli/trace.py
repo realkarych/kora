@@ -270,7 +270,7 @@ def _summary(
         lines.append(
             f"Attempt duration: {duration_ms} ms"
             if duration_ms is not None
-            else "Attempt duration: not recorded"
+            else "Attempt duration: unknown"
         )
         if trace.status == "failed" and trace.error_class == "command_failed":
             lines.append(_command_failure_hint(context))
