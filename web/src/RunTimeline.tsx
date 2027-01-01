@@ -593,7 +593,7 @@ export default function RunTimeline({
     {...scope}
     denied={denyHistory} />
 
-  function jump(target: 'Result' | 'Inputs' | 'Artifacts' | 'Version') {
+  function jump(target: 'Result' | 'Inputs' | 'Artifacts' | 'Actions' | 'Version') {
     if (source) flushSync(close)
     if (target === 'Result') {
       const result = document.getElementById('run-result')
@@ -619,6 +619,7 @@ export default function RunTimeline({
     const attemptFailure = event.attempt_id ? attemptOutcome(items, event.attempt_id) : null
     const nonzero = attemptFailure?.state === 'failed' && attemptFailure.reason === 'nonzero_exit'
     let guidance: ReactNode = 'Check the events for this step.'
+    let checkExternalActions = false
     if (reason === 'artifact_invalid') {
       guidance = <>The step output failed validation. Check {canReadInputs && 'the run inputs and '}the step’s output schema.</>
     } else if (reason === 'missing_message_id') {
@@ -635,11 +636,14 @@ export default function RunTimeline({
         : 'The step process exited with a nonzero status. Check the step events and any saved records for this step.'
     } else if (waitTimedOut(event, items)) {
       guidance = 'The wait for an event timed out. A late signal cannot resume this step.'
+    } else if (kind === 'command' && reason === 'command_failed') {
+      checkExternalActions = true
     }
     return <div className="step-actions">
       <p>{guidance}</p>
       {canReadInputs && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Inputs') }}>Run inputs</button>}
       {inspector && artifacts && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Artifacts') }}>Run artifacts</button>}
+      {checkExternalActions && <button type="button" aria-haspopup="dialog" onClick={() => { jump('Actions') }}>Check external actions</button>}
     </div>
   }
 

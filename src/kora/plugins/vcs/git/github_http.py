@@ -278,7 +278,7 @@ async def github_exchange(
     pool = httpcore.AsyncConnectionPool(
         ssl_context=tls,
         max_connections=1,
-        max_keepalive_connections=0,
+        max_keepalive_connections=1,
         network_backend=backend,
         retries=0,
     )

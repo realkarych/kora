@@ -875,6 +875,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await refusedIssueRow.getByText(/Publication remains confirmed/u).count(), 0)
   assert.equal(await dialog.getByText(/notification delivered/iu).count(), 0)
   assert.equal(await dialog.getByText(/No GitHub notification/iu).count(), 0)
+  assert.equal(await dialog.getByText(/Check the destination before starting another run/u).count(), 0)
   const previousViewport = page.viewportSize()
   for (const width of [null, 375, 320]) {
     if (width !== null) await page.setViewportSize({ width, height: 812 })
@@ -895,6 +896,37 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     }
   }
   if (previousViewport) await page.setViewportSize(previousViewport)
+  const uncertainGuidance = 'Check the destination before starting another run. Refreshing this panel only reads Kora’s saved records.'
+  const uncertainIssue = {
+    ...personalIssue,
+    node_instance_id: 'node_7' + '9'.repeat(25),
+    step: 'uncertain_issue',
+    status: 'unknown',
+    publication_status: 'uncertain',
+    reason: 'publication_uncertain',
+    notification_status: 'none',
+    notification_detail: null,
+    bound_commit_sha: null,
+    observed_head_sha: null,
+    confirmed_draft: null,
+    external_id: null,
+    number: null,
+    url: null,
+  }
+  actions = [uncertainIssue]
+
+  await press(page, 'Refresh actions')
+  const uncertainRow = dialog.locator('.draft-list li', {
+    has: page.getByRole('heading', { name: 'uncertain_issue · github_issue:project', exact: true }),
+  })
+  await uncertainRow.waitFor()
+
+  assert.equal(await uncertainRow.getByText('Unknown outcome', { exact: true }).count(), 1)
+  assert.equal(await uncertainRow.locator('.run-state[data-shape="unknown"]').textContent(), 'Publication uncertain')
+  assert.equal(await uncertainRow.getByText('publication_uncertain', { exact: true }).count(), 1)
+  assert.equal(await uncertainRow.getByText(uncertainGuidance, { exact: true }).count(), 1)
+  assert.equal(await uncertainRow.getByRole('link').count(), 0)
+  assert.equal(await uncertainRow.getByText('Mentions', { exact: true }).count(), 0)
   const receipt = {
     action_kind: 'dry_run', dry_run: true, run_id: run, node_instance_id: source.node_instance_id,
     step: 'store_catalog', destination: 'confluence:warehouse', status: 'reconciled', intent_digest: 'f'.repeat(64),
@@ -908,6 +940,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await dialog.getByRole('heading', { level: 3 }).textContent(), 'store_catalog · confluence:warehouse')
   assert.equal(await dialog.getByText(receipt.intent_digest).count(), 1)
   assert.equal(await dialog.getByText('No external request was sent.').count(), 1)
+  assert.equal(await dialog.getByText(uncertainGuidance, { exact: true }).count(), 0)
   assert.equal(await dialog.getByRole('link').count(), 0)
   for (const change of [{ dry_run: false }, { run_id: peer.run_id }, { url: item.url },
     { intent_digest: 'bad' }, { status: 'pending_dispatch' }, { observed_at: at }]) {

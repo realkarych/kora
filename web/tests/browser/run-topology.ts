@@ -4357,13 +4357,19 @@ export async function checkStepActionLayout() {
     const otherAttempt = { ...matching, id: row(2, 'attempt.failed').id, attempt_id: 'att_' + '1'.repeat(26), reason: 'artifact_invalid' }
     let records: unknown[] = [row(5, 'run.failed'), failure, matching, otherAttempt, start]
     let rootGraph = chain(['validate'])
+    let actionRequests = 0
     await page.route(pagePath, route => route.fulfill({ json: { ...history, items: records } }))
     await page.route(version, route => route.fulfill({ json: { ...topology, root: rootGraph } }))
+    await page.route(origin + root + 'runs/' + run + '/actions?**', route => {
+      actionRequests += 1
+      return route.fulfill({ json: { run_id: run, items: [], observed_at: recorded, next_cursor: null } })
+    })
     await page.goto(url)
     await page.locator('#map-validate').waitFor()
 
     const harnessGuidance = 'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.'
     assert.equal(await page.locator('.step-actions p').innerText(), harnessGuidance)
+    assert.equal(await page.locator('.step-actions').getByRole('button', { name: 'Check external actions', exact: true }).count(), 0)
 
     for (const width of [390, 320]) {
       await page.setViewportSize({ width, height: 844 })
@@ -4478,22 +4484,26 @@ export async function checkStepActionLayout() {
     }
 
     rootGraph = commandRoot
-    for (const [caseRecords, expected] of [
+    for (const [caseRecords, expected, expectExternalActions] of [
       [
         [row(5, 'run.failed'), { ...commandFailure, reason: 'command_failed' }, { ...commandAttempt, reason: 'command_failed' }, start],
         'Check the events for this step.',
+        true,
       ],
       [
         [row(5, 'run.failed'), { ...commandFailure, attempt_id: null, reason: 'command_failed' }, row(3, 'wait.timed_out', 'verify', 1), start],
         'The wait for an event timed out. A late signal cannot resume this step.',
+        false,
       ],
       [
         [row(5, 'run.failed'), { ...commandFailure, reason: 'worker_shutdown' }, commandAttempt, start],
         'Check the events for this step.',
+        false,
       ],
       [
         [row(5, 'run.failed'), { ...commandFailure, reason: 'command_failed' }, { ...commandAttempt, attempt_id: 'att_' + '1'.repeat(26) }, start],
         'Check the events for this step.',
+        true,
       ],
     ] as const) {
       records = [...caseRecords]
@@ -4501,7 +4511,30 @@ export async function checkStepActionLayout() {
       await page.reload()
       await page.locator('#map-verify').waitFor()
       assert.equal(await page.locator('.step-actions p').innerText(), expected)
+      assert.equal(
+        await page.locator('.step-actions').getByRole('button', { name: 'Check external actions', exact: true }).count(),
+        expectExternalActions ? 1 : 0,
+      )
+      assert.equal(actionRequests, 0)
     }
+
+    const actionsDialog = page.getByRole('dialog', { name: 'External actions' })
+    await page.locator('.step-actions').getByRole('button', { name: 'Check external actions', exact: true }).click()
+    await actionsDialog.getByText('No external actions recorded on this page.').waitFor()
+    assert.equal(actionRequests, 1)
+    await page.keyboard.press('Escape')
+    await actionsDialog.waitFor({ state: 'detached' })
+    assert(await button('Show external actions').evaluate(element => element === document.activeElement))
+
+    await button('Inspect step and attempts').click()
+    await inspector.locator('.step-actions').getByRole('button', { name: 'Check external actions', exact: true }).waitFor()
+    assert.equal(actionRequests, 1)
+    await inspector.locator('.step-actions').getByRole('button', { name: 'Check external actions', exact: true }).click()
+    await inspector.waitFor({ state: 'detached' })
+    await actionsDialog.getByText('No external actions recorded on this page.').waitFor()
+    assert.equal(actionRequests, 2)
+    await page.keyboard.press('Escape')
+    await actionsDialog.waitFor({ state: 'detached' })
     diagnostics.check()
   }, false, true, true)
 

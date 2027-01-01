@@ -30,6 +30,8 @@ function Draft({ item }: { item: Action }) {
       ? publicationBadge(item.publication_status, item.action_kind) : null
     const confirmedPublication = item.status !== 'refused' && item.status !== 'unknown'
       && isConfirmedPublication(item.publication_status)
+    const uncertainPublication = item.status === 'unknown'
+      || (item.status !== 'refused' && item.publication_status === 'uncertain')
     const mention = item.personal_direct
       ? mentionOutcome(item.notification_status, item.notification_detail, confirmedPublication) : null
     const extraDetail = item.personal_direct && confirmedPublication && !mention && item.notification_detail?.trim()
@@ -37,6 +39,9 @@ function Draft({ item }: { item: Action }) {
     return <li>
       <h3><code>{item.step}</code> · {item.destination}</h3>
       <strong className="draft-state" data-outcome={item.status}>{labels[item.status]}</strong>
+      {uncertainPublication && <p>
+        Check the destination before starting another run. Refreshing this panel only reads Kora’s saved records.
+      </p>}
       {item.url && <a href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">
         Open {item.action_kind === 'github_issue' ? 'GitHub issue'
           : item.personal_direct && item.action_kind === 'github' ? 'draft PR' : item.action_kind} #{item.number}</a>}
