@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { checkPhase, failureSite } from './check-phase.ts'
 import { navigationResponse, type ReadResponse } from './navigation-response.ts'
 import { childEnvironment } from './ownership.ts'
+import { Diagnostics } from './page.ts'
 import { parseRunnerMode } from './runner-mode.ts'
 
 async function checkPhaseRecords() {
@@ -41,6 +42,33 @@ async function checkPhaseRecords() {
   assert(lines[3]?.includes('"topology","status":"failed"'))
 }
 
+function checkDiagnosticsSite() {
+  const diagnostics = new Diagnostics()
+  diagnostics.add('private kind', 'private detail')
+  const root = new URL('.', import.meta.url).href
+  const wrapper = `    at Diagnostics.check (${root}page.ts:31:5)`
+  const caller = `    at scenario (${root}live-run.ts:72:9)`
+  const known = new Error()
+  known.stack = `${wrapper}\n${caller}`
+  const unknown = new Error()
+  unknown.stack = `${wrapper}\n    at ${root}private.ts:2:3\n${caller}`
+  const keyboard = new Error()
+  keyboard.stack = `    at checkKeyboardFocus (${root}page.ts:55:3)\n${caller}`
+  let site: ReturnType<typeof failureSite>
+
+  try {
+    diagnostics.check()
+  } catch (error) {
+    assert(error instanceof assert.AssertionError)
+    site = failureSite(error)
+  }
+
+  assert.match(JSON.stringify(site), /^\{"source":"runner-checks","line":[1-9]\d{0,4}\}$/u)
+  assert.deepEqual(failureSite(known), { source: 'live-run', line: 72 })
+  assert.deepEqual(failureSite(unknown), { source: 'page', line: 31 })
+  assert.deepEqual(failureSite(keyboard), { source: 'page', line: 55 })
+}
+
 function checkNavigationResponse() {
   const prefix = 'https://127.0.0.1/console/api/v1/namespaces/default/runs/other/events?'
   const url = prefix + 'limit=20'
@@ -66,6 +94,7 @@ function checkNavigationResponse() {
 
 export async function runnerChecks(): Promise<void> {
   await checkPhaseRecords()
+  checkDiagnosticsSite()
   checkNavigationResponse()
   const invalid = [['--calibrate'], ['--diagnostic'], ['--control=cycle-8'], ['--smoke', '--smoke'], ['--calibrate', '--smoke'], ['--argument-marker-secret']]
   const spawned = [['--argument-marker-secret'], ['--smoke', '--smoke'], ['--smoke', '--calibrate']]

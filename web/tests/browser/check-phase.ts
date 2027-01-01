@@ -15,12 +15,23 @@ const sources = new Set([
 
 export function failureSite(error: Error): { source: string; line: number } | undefined {
   const root = new URL('.', import.meta.url).href
-  for (const frame of error.stack?.slice(0, 16384).split('\n', 64) ?? []) {
-    if (!frame.startsWith('    at ')) continue
+  const frameSite = (frame: string) => {
+    if (!frame.startsWith('    at ')) return undefined
     const start = frame.lastIndexOf(root)
-    if (start < 0) continue
+    if (start < 0) return undefined
     const match = /^([a-z-]{1,32})\.ts:([1-9]\d{0,4}):\d{1,5}\)?$/u.exec(frame.slice(start + root.length))
     if (match?.[1] && sources.has(match[1])) return { source: match[1], line: Number(match[2]) }
+    return undefined
+  }
+  const frames = error.stack?.slice(0, 16384).split('\n', 64) ?? []
+  for (const [index, frame] of frames.entries()) {
+    const site = frameSite(frame)
+    if (!site) continue
+    if (site.source === 'page' && frame.endsWith(')')
+      && frame.slice(0, frame.lastIndexOf(root)) === '    at Diagnostics.check (') {
+      return frameSite(frames[index + 1] ?? '') ?? site
+    }
+    return site
   }
   return undefined
 }
