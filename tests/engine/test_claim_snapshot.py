@@ -351,7 +351,10 @@ async def test_claim_snapshot_sealed_policy_survives_current_policy_change(
 
 
 class PausedClaimRead:
-    def __init__(self, database: Database) -> None:
+    def __init__(
+        self, database: Database, target: str = "graph_version_read_admission"
+    ) -> None:
+        self.target = target
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
         self.engine = database.reader_engine.sync_engine
@@ -370,7 +373,7 @@ class PausedClaimRead:
         statement: str,
         *arguments: object,
     ) -> None:
-        if "graph_version_read_admission" in statement and not self.entered.is_set():
+        if self.target in statement and not self.entered.is_set():
             self.entered.set()
             await_(self.release.wait())
 
