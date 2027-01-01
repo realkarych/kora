@@ -29,7 +29,13 @@ from kora.ir.topology import Graph
 from kora.protocols.worker_claim_wire import ClaimWireRejected
 from tests.db.closing import ConnectionLedger
 from tests.engine.graph_output_cases import child
-from tests.engine.join_support import LOCAL, MAX_IR, join_case, join_ir
+from tests.engine.join_support import (
+    LOCAL,
+    MAX_IR,
+    join_case,
+    join_ir,
+    prepared_graph_case,
+)
 from tests.engine.lock_support import DEADLINE, lock_inventory, wait_for_lock_waiter
 
 EMPTY = AttemptCapacity(0, 0, 0, 0, 0, 0)
@@ -180,6 +186,45 @@ async def test_ready_sibling_respects_node_and_worker_capacity(
     assert issued.outcome is ClaimOutcome.GRANTED
     assert await case.capacity(database) == EMPTY
     assert await case.outcome(database) is DependencyOutcome.SATISFIED
+
+
+@pytest.mark.asyncio
+async def test_one_success_waits_for_the_last_control_parent_before_admission(
+    database: Database,
+) -> None:
+    raw = join_ir("one_success", optional=False, slots=1, routed=False)
+    join = child(raw, "graph", "nodes", "join")
+    del child(join, "inputs")["second"]
+    join["depends_on"] = ["right"]
+    case = await prepared_graph_case(database, raw, "left", 1)
+    await case.finish(database, *await case.start(database, "left"))
+    right = await case.start(database, "right")
+    prepared = await case.prepare(database, "join")
+    before = await case.promotion.snapshot(database)
+
+    partial = await case.outcome(database)
+    early = await case.admit(database, prepared)
+    after = await case.promotion.snapshot(database)
+    occupied = await case.capacity(database)
+    async with database.read_transaction() as reader:
+        capacity_wait = await reader.scalar(select(wait.c.id))
+    await case.finish(database, *right, failed=True)
+    ready = await case.outcome(database)
+    admitted = await case.admit(database, prepared)
+    repeated = await case.admit(database, prepared)
+    _, _, events = await case.promotion.snapshot(database)
+
+    assert partial is DependencyOutcome.WAITING
+    assert early is AttemptAdmissionState.REFUSED
+    assert before == after
+    assert occupied == ONE
+    assert capacity_wait is None
+    assert ready is DependencyOutcome.SATISFIED
+    assert admitted is AttemptAdmissionState.QUEUED
+    assert repeated is AttemptAdmissionState.REFUSED
+    assert [
+        row["kind"] for row in events if row["node_instance_id"] == case.ids["join"]
+    ] == ["node.ready", "node.queued"]
 
 
 @pytest.mark.asyncio
