@@ -528,6 +528,13 @@ class PersonalWorker:
                         turn = await self._agent_attempt(
                             attempt, request, sink, cutoff, attempt_stop, closure
                         )
+                disabled = (
+                    sink.tools_disabled
+                    if isinstance(turn, SessionResult)
+                    else turn.tools_disabled
+                )
+                if disabled != (request.options.tools is False):
+                    raise PersonalResultError()
                 if isinstance(turn, SessionResult):
                     model = turn.usage[0].model if turn.usage else sink.model
                     if model is None:
@@ -556,6 +563,7 @@ class PersonalWorker:
                         price=claim.price_table,
                         duration_ms=(self.clock.monotonic_ns() - started) // 1_000_000,
                         request_digest=digest,
+                        tools_disabled=disabled,
                     )
                 else:
                     if harness != "codex":

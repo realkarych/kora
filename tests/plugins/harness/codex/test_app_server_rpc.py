@@ -527,6 +527,53 @@ async def test_ready_input_obeys_rpc_budgets_before_writing(
 
 
 @pytest.mark.asyncio
+async def test_cancelling_a_partial_tail_releases_the_reader() -> None:
+    async with wire() as connection:
+        observed = asyncio.Event()
+        connection.reader.feed_data(b'{"method":"first"}\n{')
+        operation = connection.start(
+            connection.rpc.observe_trailing(
+                deadline=future_deadline(), observe=lambda _: observed.set()
+            )
+        )
+        await observed.wait()
+
+        operation.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await operation
+        with pytest.raises(RpcError) as refused:
+            await connection.rpc.receive(deadline=future_deadline())
+        connection.reader.feed_data(b"next\n")
+        available = await connection.reader.readline()
+
+        assert refused.value.reason is RpcFailure.UNUSABLE
+        assert available == b"next\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [RpcFailure.FRAME_LIMIT, RpcFailure.DEADLINE])
+async def test_rpc_tail_stays_within_the_original_bounds(failure: RpcFailure) -> None:
+    deadline = future_deadline()
+    now = deadline - TEST_SECONDS
+    seen: list[Notification] = []
+
+    def observe(message: Notification) -> None:
+        nonlocal now
+        seen.append(message)
+        if failure is RpcFailure.DEADLINE:
+            now = deadline
+
+    async with wire(clock=lambda: now, frame_budget=64) as connection:
+        connection.reader.feed_data(b'{"method":"first"}\n' + b" " * 65 + b"\n")
+
+        with pytest.raises(RpcError) as refused:
+            await connection.rpc.observe_trailing(deadline=deadline, observe=observe)
+
+        assert refused.value.reason is failure
+        assert seen == [Notification("first", None, None)]
+
+
+@pytest.mark.asyncio
 async def test_cancelled_ready_check_releases_reader_without_writing() -> None:
     async with wire() as connection:
         observed = asyncio.Event()

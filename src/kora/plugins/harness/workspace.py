@@ -38,6 +38,15 @@ class AgentWorkspace:
     images_root: Path | None = None
     video: VideoInput | None = None
 
+    def permits_no_tools(self) -> bool:
+        return (
+            not self.mcp
+            and not self.mcp_servers
+            and not self.skills
+            and not self.media
+            and (self.video is None or self.video.mode == "frames")
+        )
+
     def __post_init__(self) -> None:
         checked_features(self.disabled_features)
 

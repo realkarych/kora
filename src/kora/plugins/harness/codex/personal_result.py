@@ -90,6 +90,7 @@ class CodexUsageSink:
 
 
 class PersonalUsageSink(CodexUsageSink):
+    tools_disabled: bool = False
     model: str | None = None
     billing = "subscription"
     message = "codex-chatgpt-turn"
@@ -110,7 +111,7 @@ class _Source(BoundaryModel):
     node_path: NodePath
     request_digest: Digest
     model: Identifier
-    source: Literal["result_text", "structured_output"]
+    source: Literal["result_text", "structured_output", "isolated_result_text"]
     summary_digest: Sha256
     session_digest: Sha256
 
@@ -123,14 +124,19 @@ def source_digest(
     summary_digest: str,
     session_digest: str,
     harness: str = "codex",
+    tools_disabled: bool = False,
 ) -> str:
+    if tools_disabled and harness not in ("pi", "codex"):
+        raise PersonalResultError()
     try:
         binding = _Source(
             attempt_id=attempt_id,
             node_path=node_path,
             request_digest=request_digest,
             model=model,
-            source="structured_output" if harness == "claude" else "result_text",
+            source="isolated_result_text"
+            if tools_disabled
+            else ("structured_output" if harness == "claude" else "result_text"),
             summary_digest=summary_digest,
             session_digest=session_digest,
         )
@@ -195,6 +201,7 @@ def prepare_personal_result(
         node_path=node_path,
         duration_ms=duration_ms,
         request_digest=request_digest,
+        tools_disabled=turn.tools_disabled,
     )
 
 
@@ -251,7 +258,10 @@ def prepare_agent_artifacts(
     duration_ms: int,
     request_digest: str,
     image_digest: str | None = None,
+    tools_disabled: bool = False,
 ) -> PersonalResult:
+    if tools_disabled and (result.turns != 1 or result.billing_class != "subscription"):
+        raise PersonalResultError()
     if result.stop_reason == "failed":
         raise _turn_failure(result.error_class)
     if result.stop_reason != "completed" or result.error_class is not None:
@@ -278,6 +288,7 @@ def prepare_agent_artifacts(
             summary_digest=sha256(output.canonical_bytes()).hexdigest(),
             session_digest=sha256(session.canonical_bytes()).hexdigest(),
             harness=result.harness,
+            tools_disabled=tools_disabled,
         )
         return PersonalResult(
             summary,

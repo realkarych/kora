@@ -61,6 +61,7 @@ from tests.plugins.harness.codex.test_chatgpt import (
     request,
     start_notice,
     start_with_items,
+    thread_settings,
 )
 from tests.plugins.harness.codex.test_coding import (
     ANSWER,
@@ -1191,4 +1192,517 @@ async def test_buffered_turn_start_invalidates_the_empty_thread() -> None:
             await task
 
         assert refused.value.reason is TurnFailure.PREMATURE_COMPLETION
+        assert await remaining_bytes(connection) == b""
+
+
+async def dispatched_turn(
+    connection: Wire,
+    requested: str | None,
+    *,
+    tier: str | None = "default",
+    effort: str = "medium",
+) -> asyncio.Task[ChatGPTTurn]:
+    response = {**isolated_response(), "reasoningEffort": effort, "serviceTier": tier}
+    call = StartupCall(
+        connection.rpc,
+        future_deadline(),
+        asyncio.Event(),
+        no_tools=True,
+        requested_effort=requested,
+    )
+    task = connection.start(start_and_submit(call))
+    await isolated_request(connection, "standalone")
+    await connection.send(reply(1, response))
+    assert await request(connection, "mcpServerStatus/list") == {
+        "threadId": THREAD_ID,
+        "limit": 128,
+    }
+    await connection.send(reply(2, EMPTY))
+    await request(connection, "turn/start")
+    return task
+
+
+@pytest.mark.parametrize("boundary", ["same-read", "next-read", "partial-frame"])
+@pytest.mark.parametrize("early", [False, True], ids=["normal", "before-start-reply"])
+@pytest.mark.asyncio
+async def test_no_tools_rejects_buffered_tool_after_completion(
+    boundary: str, early: bool
+) -> None:
+    started = reply(3, STARTED)
+    complete = ANSWER + started if early else started + ANSWER
+    if boundary != "same-read":
+        complete = complete.rjust(8192 if boundary == "next-read" else 8187)
+    tool = observed({"type": "commandExecution", "id": "cmd", "status": "completed"})
+    async with wire() as connection:
+        task = await dispatched_turn(connection, None)
+
+        connection.reader.feed_data(complete + tool)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.parametrize("early", [False, True])
+@pytest.mark.asyncio
+async def test_isolated_media_requires_no_new_activity_after_completion(
+    tmp_path: Path, early: bool
+) -> None:
+    video = VideoInput("native", "video-understanding")
+    resume = thread_status(ACTIVE)
+    start = reply(3, STARTED)
+    images = video.prepare((Frame(0, JPEG_FRAME),), tmp_path)
+    messages = ANSWER + resume + start if early else start + ANSWER + resume
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task = connection.start(start_and_submit(call, images=images, video=video))
+        await acknowledge(connection, "standalone")
+        await connection.send(reply(2, EMPTY))
+        await request(connection, "turn/start")
+
+        connection.reader.feed_data(messages)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.THREAD
+        assert not video.delivered
+        assert not owned_tasks()
+
+
+@pytest.mark.parametrize("eof", [False, True], ids=["open", "closed"])
+@pytest.mark.asyncio
+async def test_no_tools_accepts_idle_status_after_the_turn(eof: bool) -> None:
+    complete = (reply(3, STARTED) + ANSWER).rjust(8192)
+    async with wire(message_budget=5) as connection:
+        task = await dispatched_turn(connection, None)
+
+        connection.reader.feed_data(complete + thread_status(IDLE))
+        if eof:
+            connection.reader.feed_eof()
+        result = await task
+
+        assert result.tools_disabled
+        assert result.result.output
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.parametrize(
+    ("tail", "budget", "reason"),
+    [
+        (thread_status(IDLE), 4, RpcFailure.MESSAGE_LIMIT),
+        (b'{"method":', 5, RpcFailure.TRUNCATED),
+        (reply(3, STARTED), 5, RpcFailure.UNEXPECTED_REPLY),
+    ],
+    ids=["messages", "truncated", "unexpected-reply"],
+)
+@pytest.mark.asyncio
+async def test_no_tools_enforces_rpc_limits_after_the_turn(
+    tail: bytes, budget: int, reason: RpcFailure
+) -> None:
+    complete = reply(3, STARTED) + ANSWER
+    async with wire(message_budget=budget) as connection:
+        task = await dispatched_turn(connection, None)
+
+        connection.reader.feed_data(complete + tail)
+        connection.reader.feed_eof()
+        with pytest.raises(RpcError) as refused:
+            await task
+
+        assert refused.value.reason is reason
+        assert await remaining_bytes(connection) == b""
+        assert not owned_tasks()
+
+
+@pytest.mark.parametrize(
+    ("requested_effort", "start_tier", "notice"),
+    [
+        (None, "default", thread_settings()),
+        (None, "default", thread_settings(effort=None, reasoning_effort=None)),
+        (None, None, thread_settings(service_tier=None, personality="none")),
+        (None, "default", thread_settings(personality=None, summary="concise")),
+        (
+            "medium",
+            "default",
+            thread_settings(effort="medium", reasoning_effort="medium"),
+        ),
+    ],
+    ids=[
+        "implicit-effort-low",
+        "implicit-effort-null",
+        "null-service-tier",
+        "summary-enum",
+        "explicit-effort-match",
+    ],
+)
+@pytest.mark.asyncio
+async def test_no_tools_turn_accepts_confirmed_thread_settings_update(
+    requested_effort: str | None,
+    start_tier: str | None,
+    notice: bytes,
+) -> None:
+    async with wire() as connection:
+        task = await dispatched_turn(connection, requested_effort, tier=start_tier)
+
+        await connection.send(
+            thread_status(ACTIVE),
+            start_notice(STARTED),
+            reply(3, STARTED),
+            notice,
+            ANSWER,
+        )
+        result = await task
+
+        assert result.result.output
+        assert result.tools_disabled is True
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize(
+    ("requested_effort", "notice"),
+    [
+        ("medium", thread_settings(effort="low", reasoning_effort="low")),
+        ("medium", thread_settings(effort=None, reasoning_effort=None)),
+        (None, thread_settings(effort="low", reasoning_effort="medium")),
+        (None, thread_settings(effort="low", reasoning_effort=None)),
+        (None, thread_settings(effort="", reasoning_effort="")),
+        (None, thread_settings(effort=1, reasoning_effort=1)),
+        (None, thread_settings(thread_id=FOREIGN)),
+        (None, thread_settings(extra_params={"turnId": TURN})),
+        (None, thread_settings(extra_settings={"unknown": None})),
+        (None, thread_settings(omit_setting="summary")),
+        (None, thread_settings(activePermissionProfile={"id": ":workspace"})),
+        (None, thread_settings(approvalPolicy="never")),
+        (None, thread_settings(approvalsReviewer="auto_review")),
+        (
+            None,
+            thread_settings(
+                collaboration_mode={
+                    "mode": "plan",
+                    "settings": {
+                        "model": "fixture",
+                        "reasoning_effort": "low",
+                        "developer_instructions": None,
+                    },
+                }
+            ),
+        ),
+        (
+            None,
+            thread_settings(
+                collaboration_mode={
+                    "mode": "default",
+                    "settings": {
+                        "model": "other",
+                        "reasoning_effort": "low",
+                        "developer_instructions": None,
+                    },
+                }
+            ),
+        ),
+        (
+            None,
+            thread_settings(
+                collaboration_mode={
+                    "mode": "default",
+                    "settings": {
+                        "model": "fixture",
+                        "reasoning_effort": "low",
+                        "developer_instructions": "follow",
+                    },
+                }
+            ),
+        ),
+        (
+            None,
+            thread_settings(
+                collaboration_mode={
+                    "mode": "default",
+                    "extra": True,
+                    "settings": {
+                        "model": "fixture",
+                        "reasoning_effort": "low",
+                        "developer_instructions": None,
+                    },
+                }
+            ),
+        ),
+        (
+            None,
+            thread_settings(
+                collaboration_mode={
+                    "mode": "default",
+                    "settings": {
+                        "model": "fixture",
+                        "reasoning_effort": "low",
+                    },
+                }
+            ),
+        ),
+        (None, thread_settings(cwd="/other")),
+        (None, thread_settings(disabledPluginIds=["plugin-1"])),
+        (None, thread_settings(environments=[LOCAL])),
+        (None, thread_settings(model="other")),
+        (None, thread_settings(modelProvider="other")),
+        (None, thread_settings(multiAgentMode="proactive")),
+        (None, thread_settings(multiAgentMode={"custom": "delegation"})),
+        (None, thread_settings(personality="custom")),
+        (None, thread_settings(personality=0)),
+        (
+            None,
+            thread_settings(
+                sandbox_policy={"type": "workspaceWrite", "networkAccess": False}
+            ),
+        ),
+        (
+            None,
+            thread_settings(sandbox_policy={"type": "readOnly", "networkAccess": True}),
+        ),
+        (
+            None,
+            thread_settings(sandbox_policy={"type": "readOnly", "networkAccess": 0}),
+        ),
+        (
+            None,
+            thread_settings(
+                sandbox_policy={
+                    "type": "readOnly",
+                    "networkAccess": False,
+                    "writableRoots": [],
+                }
+            ),
+        ),
+        (None, thread_settings(sandbox_policy={"type": "readOnly"})),
+        (None, thread_settings(service_tier="priority")),
+        (None, thread_settings(service_tier=None)),
+        (None, thread_settings(summary="private")),
+        (None, thread_settings(summary=False)),
+    ],
+)
+@pytest.mark.asyncio
+async def test_no_tools_turn_rejects_mismatched_or_malformed_thread_settings(
+    requested_effort: str | None,
+    notice: bytes,
+) -> None:
+    async with wire() as connection:
+        task = await dispatched_turn(connection, requested_effort)
+
+        await connection.send(reply(3, STARTED), notice, ANSWER)
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize("phase", ["native_turn", "thread", "inventory", "buffered"])
+@pytest.mark.asyncio
+async def test_thread_settings_update_rejected_outside_no_tools_turn(
+    phase: str,
+) -> None:
+    notice = thread_settings()
+    response = {**isolated_response(), "serviceTier": "default"}
+    no_tools = phase != "native_turn"
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc,
+            future_deadline(),
+            asyncio.Event(),
+            no_tools=no_tools,
+        )
+        task = connection.start(start_and_submit(call))
+        await isolated_request(connection, "standalone")
+        if phase == "thread":
+            await connection.send(notice, reply(1, response))
+        else:
+            await connection.send(reply(1, response))
+            await request(connection, "mcpServerStatus/list")
+            if phase == "inventory":
+                await connection.send(notice, reply(2, EMPTY))
+            elif phase == "buffered":
+                await connection.send(reply(2, EMPTY), notice)
+            else:
+                await connection.send(reply(2, EMPTY))
+                await request(connection, "turn/start")
+                await connection.send(reply(3, STARTED), notice, ANSWER)
+
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize("bad_tier", ["", 0, False])
+@pytest.mark.asyncio
+async def test_no_tools_start_rejects_malformed_service_tier_without_affecting_native(
+    bad_tier: object,
+) -> None:
+    response = {**isolated_response(), "serviceTier": bad_tier}
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc, future_deadline(), asyncio.Event(), no_tools=True
+        )
+        task = connection.start(start_and_submit(call))
+        await isolated_request(connection, "standalone")
+
+        await connection.send(reply(1, response))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.THREAD
+        assert await remaining_bytes(connection) == b""
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc, future_deadline(), asyncio.Event(), no_tools=False
+        )
+        task = connection.start(start_and_submit(call))
+        await isolated_request(connection, "standalone")
+
+        await connection.send(reply(1, response))
+        await request(connection, "mcpServerStatus/list")
+        await connection.send(reply(2, EMPTY))
+        await request(connection, "turn/start")
+        await connection.send(reply(3, STARTED), ANSWER)
+        result = await task
+
+        assert result.result.output
+        assert await remaining_bytes(connection) == b""
+
+
+_OMIT = object()
+
+
+@pytest.mark.parametrize(
+    ("requested", "provided"),
+    [
+        *(
+            ("medium", value)
+            for value in ["low", _OMIT, None, True, False, 1, "", ["medium"]]
+        ),
+        *(
+            (None, value)
+            for value in [True, False, 0, "", "   ", ["high"], {"effort": "high"}]
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_no_tools_start_rejects_bad_effort_before_dispatch(
+    requested: str | None,
+    provided: object,
+) -> None:
+    response = {**isolated_response(), "serviceTier": "default"}
+    if provided is not _OMIT:
+        response["reasoningEffort"] = provided
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc,
+            future_deadline(),
+            asyncio.Event(),
+            no_tools=True,
+            requested_effort=requested,
+        )
+        task = connection.start(start_and_submit(call))
+        await isolated_request(connection, "standalone")
+
+        await connection.send(reply(1, response))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await task
+
+        assert refused.value.reason is ChatGPTFailure.THREAD
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize(
+    ("no_tools", "provided"),
+    [
+        (True, _OMIT),
+        (True, None),
+        (True, "low"),
+        (True, "astra custom"),
+        (False, "low"),
+        (False, _OMIT),
+        (False, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_isolated_start_accepts_client_effort(
+    no_tools: bool,
+    provided: object,
+) -> None:
+    response = {**isolated_response(), "serviceTier": "default"}
+    if provided is not _OMIT:
+        response["reasoningEffort"] = provided
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc,
+            future_deadline(),
+            asyncio.Event(),
+            no_tools=no_tools,
+            requested_effort=None if no_tools else "medium",
+        )
+        task = connection.start(start_and_submit(call))
+        await isolated_request(connection, "standalone")
+
+        await connection.send(reply(1, response))
+        await request(connection, "mcpServerStatus/list")
+        await connection.send(reply(2, EMPTY))
+        await request(connection, "turn/start")
+        await connection.send(reply(3, STARTED), ANSWER)
+        result = await task
+
+        assert result.result.output
+        assert result.tools_disabled is no_tools
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize(
+    ("requested_effort", "start_effort", "notice", "accepted"),
+    [
+        (
+            "medium",
+            "medium",
+            thread_settings(effort="medium", reasoning_effort="medium"),
+            True,
+        ),
+        (
+            None,
+            "astra custom",
+            thread_settings(effort="low", reasoning_effort="low"),
+            True,
+        ),
+        (
+            "medium",
+            "medium",
+            thread_settings(effort="low", reasoning_effort="low"),
+            False,
+        ),
+    ],
+    ids=[
+        "explicit-match-before-reply",
+        "implicit-nonstandard-start-before-reply",
+        "explicit-mismatch-before-reply",
+    ],
+)
+@pytest.mark.asyncio
+async def test_no_tools_turn_checks_settings_update_after_dispatch_before_start_reply(
+    requested_effort: str | None,
+    start_effort: str,
+    notice: bytes,
+    accepted: bool,
+) -> None:
+    async with wire() as connection:
+        task = await dispatched_turn(connection, requested_effort, effort=start_effort)
+
+        await connection.send(notice, reply(3, STARTED), ANSWER)
+        if accepted:
+            result = await task
+            assert result.result.output
+            assert result.tools_disabled is True
+        else:
+            with pytest.raises(ChatGPTRefused) as refused:
+                await task
+            assert refused.value.reason is ChatGPTFailure.TOOLS
         assert await remaining_bytes(connection) == b""

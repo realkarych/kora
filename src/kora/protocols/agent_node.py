@@ -236,6 +236,8 @@ class AgentBudget:
         limits = spec.limits
         if agent.tool_policy is MISSING:
             raise ValueError("missing tool policy")
+        if agent.tools is not MISSING:
+            raise ValueError("unsupported tools setting")
         self._tools = agent.tool_policy.allow
         self._read_only = agent.sandbox == "read_only"
         self._servers = spec.mcp_servers

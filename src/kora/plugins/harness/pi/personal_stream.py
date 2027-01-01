@@ -156,7 +156,9 @@ def _text(content: JsonValue, *, assistant: bool = False) -> str:
     return "".join(parts)
 
 
-def require_assistant_identity(message: JsonObject, *, team: bool) -> str:
+def require_assistant_identity(
+    message: JsonObject, *, team: bool, restricted_model: str | None = None
+) -> str:
     _require(message.get("role") == "assistant")
     provider = _id(message.get("provider"))
     api = _id(message.get("api"))
@@ -167,6 +169,12 @@ def require_assistant_identity(message: JsonObject, *, team: bool) -> str:
             provider == "kora-team"
             and api == "openai-responses"
             and model == response == "gpt-5.4"
+        )
+    elif restricted_model is not None:
+        _require(
+            provider == "openai-codex"
+            and api == "openai-codex-responses"
+            and model == response == restricted_model
         )
     else:
         _require(provider != "kora-team")
@@ -437,7 +445,7 @@ async def _paired(stream: PiStream, message: JsonObject) -> None:
     _match((await stream.expect("message_end")).get("message"), message)
 
 
-def _system(message: JsonObject, tools: set[str], *, mcp: bool) -> None:
+def _system(message: JsonObject, tools: set[str], *, mcp: bool, no_tools: bool) -> None:
     _require(
         isinstance(message.get("content"), str)
         and isinstance(message.get("sections", {}), dict)
@@ -459,7 +467,7 @@ def _system(message: JsonObject, tools: set[str], *, mcp: bool) -> None:
             )
         )
         tools.add(name)
-    _require(_BUILTINS <= tools)
+    _require(not tools if no_tools else _BUILTINS <= tools)
 
 
 class _Updates:
@@ -540,8 +548,11 @@ async def _assistant_response(
     updates: _Updates,
     responses: set[str],
     usage: _Usage,
+    restricted_model: str | None,
 ) -> tuple[JsonObject, str, list[JsonObject]]:
-    usage.model = require_assistant_identity(start, team=usage.team)
+    usage.model = require_assistant_identity(
+        start, team=usage.team, restricted_model=restricted_model
+    )
     _require(start.get("stopReason") == "pending" and "errorMessage" not in start)
     if "responseId" in start:
         _require(_id(start["responseId"]) not in responses)
@@ -559,7 +570,9 @@ async def _assistant_response(
     _require(
         all(message.get(key) == start.get(key) for key in ("provider", "api", "model"))
     )
-    usage.model = require_assistant_identity(message, team=usage.team)
+    usage.model = require_assistant_identity(
+        message, team=usage.team, restricted_model=restricted_model
+    )
     if isinstance(usage.sink, PersonalUsageSink):
         usage.sink.model = usage.model
     response = message.get("responseId")
@@ -676,8 +689,19 @@ async def _results(
 
 
 async def _read(
-    stream: PiStream, usage: _Usage, *, mcp: bool, images: int, video: VideoInput | None
+    stream: PiStream,
+    usage: _Usage,
+    *,
+    mcp: bool,
+    images: int,
+    video: VideoInput | None,
+    restricted_model: str | None,
 ) -> tuple[str, int]:
+    no_tools = restricted_model is not None
+    if no_tools:
+        _require(
+            not mcp and not usage.team and (video is None or video.mode == "frames")
+        )
     await stream.start()
     messages: list[JsonValue] = []
     tools: set[str] = set()
@@ -686,13 +710,15 @@ async def _read(
     for turn in range(1, MAX_PERSONAL_TURNS + 1):
         await stream.expect("turn_start")
         start = _object((await stream.expect("message_start")).get("message"))
+        if no_tools:
+            _require(turn == 1 and start.get("role") == "system")
         if start.get("role") == "system":
-            _system(start, tools, mcp=mcp)
+            _system(start, tools, mcp=mcp, no_tools=no_tools)
             await _paired(stream, start)
             messages.append(start)
             start = _object((await stream.expect("message_start")).get("message"))
         if turn == 1:
-            _require(bool(tools) and start.get("role") == "user")
+            _require((no_tools or bool(tools)) and start.get("role") == "user")
             if video is None:
                 _require(_content(start.get("content")) == images)
                 await _paired(stream, start)
@@ -701,8 +727,10 @@ async def _read(
             messages.append(start)
             start = _object((await stream.expect("message_start")).get("message"))
         message, text, calls = await _assistant_response(
-            stream, start, _Updates(tools, ids), responses, usage
+            stream, start, _Updates(tools, ids), responses, usage, restricted_model
         )
+        if no_tools:
+            _require(not calls)
         results = await _results(stream, calls, ids)
         messages.append(message)
         messages.extend(results)
@@ -725,6 +753,7 @@ async def read_pi_turn(
     *,
     team: bool = False,
     mcp: bool = False,
+    restricted_model: str | None = None,
     images: int = 0,
     video: VideoInput | None = None,
 ) -> SessionResult:
@@ -733,6 +762,7 @@ async def read_pi_turn(
             PiStream(reader),
             _Usage(sink, team=team),
             mcp=mcp,
+            restricted_model=restricted_model,
             images=images,
             video=video,
         )
@@ -742,4 +772,7 @@ async def read_pi_turn(
         fence = re.fullmatch(r"```(?:json)?\r?\n(.*)\r?\n```", text.strip(), re.DOTALL)
         if fence:
             text = fence[1]
-    return pi_result(text, sink, turns=turns, team=team)
+    result = pi_result(text, sink, turns=turns, team=team)
+    if restricted_model is not None and isinstance(sink, PersonalUsageSink):
+        sink.tools_disabled = True
+    return result

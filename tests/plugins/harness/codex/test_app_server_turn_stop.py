@@ -429,3 +429,50 @@ async def test_unrequested_stop_waiter_is_released_after_natural_completion() ->
 
         assert result.status == "completed"
         assert owned_tasks() == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("early", [True, False])
+async def test_stop_during_partial_trailing_input_releases_the_reader(
+    early: bool,
+) -> None:
+    async with wire() as connection:
+        stop = asyncio.Event()
+        observed = asyncio.Event()
+        waiting = asyncio.Event()
+        operation = connection.start(
+            observe_app_server_turn(
+                connection.rpc,
+                thread_id=THREAD,
+                prompt=PROMPT,
+                deadline=future_deadline(),
+                stop=stop,
+                on_waiting=waiting.set,
+                observe=lambda _: observed.set(),
+                validate_turn=lambda _: None,
+            )
+        )
+        await connection.peer_reader.readline()
+        if early:
+            connection.reader.feed_data(completed() + started() + NOTICE + b"{")
+        else:
+            await connection.send(started())
+            await waiting.wait()
+            connection.reader.feed_data(completed() + NOTICE + b"{")
+        await observed.wait()
+
+        stop.set()
+        with pytest.raises(TurnError) as stopped:
+            await operation
+        with pytest.raises(RpcError) as refused:
+            await connection.rpc.receive(deadline=future_deadline())
+        connection.reader.feed_data(b"available\n")
+        remainder = await connection.reader.readline()
+        connection.writer.write_eof()
+        sent = await connection.peer_reader.read()
+
+        assert stopped.value.reason is TurnFailure.STOP_DURING_VALIDATION
+        assert refused.value.reason is RpcFailure.UNUSABLE
+        assert owned_tasks() == set()
+        assert remainder == b"available\n"
+        assert sent == b""

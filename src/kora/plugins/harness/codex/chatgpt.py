@@ -1,4 +1,5 @@
 import asyncio
+import re
 import sys
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, replace
@@ -7,7 +8,9 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
+from kora.ir.json import JsonObject
 from kora.ir.structured_json import valid_unicode
+from kora.ir.structured_output import same_descriptor
 from kora.plugins.harness.codex import native_video
 from kora.plugins.harness.codex.app_server_errors import reject_premature_error
 from kora.plugins.harness.codex.app_server_messages import (
@@ -32,7 +35,7 @@ from kora.plugins.harness.codex.app_server_turn import (
     TurnFailure,
     media_prompt,
     reject_premature_completion,
-    wait_for_startup,
+    wait_for_rpc,
 )
 from kora.plugins.harness.codex.app_server_usage import (
     TokenCounts,
@@ -103,6 +106,26 @@ _NATIVE_ITEMS = (
 
 _APPS_SERVER = "codex_apps"
 _IDLE = {"type": "idle"}
+_SETTINGS_UPDATED_METHOD = "thread/settings/updated"
+_PERSONALITIES = frozenset({"none", "friendly", "pragmatic"})
+_REASONING_SUMMARIES = frozenset({"auto", "concise", "detailed", "none"})
+_REASONING_EFFORT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _valid_effort(value: object, requested: str | None) -> bool:
+    if requested is not None:
+        return type(value) is str and value == requested
+    return value is None or (
+        type(value) is str and _REASONING_EFFORT.fullmatch(value) is not None
+    )
+
+
+def _valid_start_effort(value: object, requested: str | None) -> bool:
+    if requested is not None:
+        return type(value) is str and value == requested
+    return value is None or (
+        type(value) is str and bool(value.strip()) and valid_unicode(value)
+    )
 
 
 class NativeItemRefused(ChatGPTRefused):
@@ -121,6 +144,7 @@ class ChatGPTTurn:
     result: TerminalResult
     tokens: TokenCounts | None
     usage_gap: bool
+    tools_disabled: bool = False
 
 
 @dataclass(repr=False)
@@ -130,6 +154,8 @@ class StartupCall:
     stop: asyncio.Event
     observe: Callable[[Notification], None] | None = None
     team: bool = False
+    no_tools: bool = False
+    requested_effort: str | None = None
 
     def running(self) -> None:
         if self.stop.is_set():
@@ -143,16 +169,25 @@ class StartupCall:
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
     async def __call__(
-        self, method: str, params: dict[str, object]
+        self,
+        method: str,
+        params: dict[str, object],
+        *,
+        at_send: Callable[[Notification], None] | None = None,
     ) -> dict[str, object]:
+        def ready() -> None:
+            self.running()
+            if at_send is not None:
+                self.observe = at_send
+
         return fields(
             await self.rpc.call(
                 method,
                 params,
                 deadline=self.deadline,
                 observe=self.observe_startup,
-                before_write=self.running,
-                check_buffered=method == "mcpServer/tool/call",
+                before_write=ready,
+                check_buffered=at_send is not None or method == "mcpServer/tool/call",
             )
         )
 
@@ -167,7 +202,7 @@ class StartupCall:
                     deadline=self.deadline, observe=self.observe_startup
                 )
 
-        await wait_for_startup(receive(), self.stop)
+        await wait_for_rpc(receive(), self.stop)
 
 
 @dataclass(frozen=True, repr=False)
@@ -405,10 +440,16 @@ def shell_environment(search_path: str, scratch: Path) -> dict[str, str]:
     }
 
 
+def restricted_features(disabled: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*DISABLED_FEATURES, "view_image", *disabled)))
+
+
 def _check_config(
     config: dict[str, object],
     shell: dict[str, str],
     disabled_features: tuple[str, ...] = PERSONAL_DISABLED,
+    *,
+    no_tools: bool = False,
 ) -> None:
     features = fields(config.get("features"))
     sandbox = fields(config.get("sandbox_workspace_write"))
@@ -419,14 +460,15 @@ def _check_config(
         if name.upper() in shell
     }
     if (
-        config.get("approval_policy") != "never"
+        config.get("approval_policy") != ("on-request" if no_tools else "never")
         or config.get("approvals_reviewer") != "user"
-        or config.get("sandbox_mode") != "workspace-write"
-        or sandbox.get("network_access") is not True
+        or config.get("sandbox_mode")
+        != ("read-only" if no_tools else "workspace-write")
+        or sandbox.get("network_access") is not (not no_tools)
         or sandbox.get("writable_roots") != []
         or sandbox.get("exclude_slash_tmp") is not True
         or sandbox.get("exclude_tmpdir_env_var") is not False
-        or config.get("web_search") != "live"
+        or config.get("web_search") != ("disabled" if no_tools else "live")
         or config.get("notify") != []
         or config.get("allow_login_shell") is not False
         or policy.get("inherit") != "none"
@@ -709,9 +751,13 @@ async def _start_workspace_thread(
 class _IsolatedThread:
     cwd: str
     previous_thread_id: str | None
+    no_tools: bool = False
+    requested_effort: str | None = None
+    service_tier: str | None = None
     thread_id: str | None = None
     model: str | None = None
     turn_id: str | None = None
+    completed: bool = False
 
     def _bind_thread(self, identity: object) -> None:
         if (
@@ -772,6 +818,14 @@ class _IsolatedThread:
             return
         raise ChatGPTRefused(ChatGPTFailure.TOOLS)
 
+    def observe_setup(self, notice: Notification) -> None:
+        if (
+            notice.method.startswith("thread/")
+            or fields(notice.params).get("threadId") is not None
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        self._observe_status(notice, during_turn=False)
+
     def observe_startup(self, notice: Notification) -> None:
         reject_premature_usage(notice)
         reject_premature_error(notice)
@@ -791,7 +845,67 @@ class _IsolatedThread:
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
         self.turn_id = identity
 
+    def _observe_settings(self, raw_params: object) -> None:
+        if self.thread_id is None or self.model is None or type(raw_params) is not dict:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        raw_settings = cast("dict[object, object]", raw_params).get("threadSettings")
+        if type(raw_settings) is not dict:
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        settings = cast("dict[object, object]", raw_settings)
+        effort = settings.get("effort")
+        personality = settings.get("personality")
+        summary = settings.get("summary")
+        if (
+            not _valid_effort(effort, self.requested_effort)
+            or (
+                personality is not None
+                and (type(personality) is not str or personality not in _PERSONALITIES)
+            )
+            or (
+                summary is not None
+                and (type(summary) is not str or summary not in _REASONING_SUMMARIES)
+            )
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        expected: JsonObject = {
+            "threadId": self.thread_id,
+            "threadSettings": {
+                "activePermissionProfile": None,
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "user",
+                "collaborationMode": {
+                    "mode": "default",
+                    "settings": {
+                        "model": self.model,
+                        "reasoning_effort": cast("str | None", effort),
+                        "developer_instructions": None,
+                    },
+                },
+                "cwd": self.cwd,
+                "disabledPluginIds": [],
+                "effort": cast("str | None", effort),
+                "environments": [],
+                "model": self.model,
+                "modelProvider": "openai",
+                "multiAgentMode": "explicitRequestOnly",
+                "personality": personality,
+                "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
+                "serviceTier": self.service_tier,
+                "summary": summary,
+            },
+        }
+        if not same_descriptor(cast(object, raw_params), expected):
+            raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+
     def observe_turn(self, notice: Notification) -> None:
+        if self.completed:
+            self._observe_status(notice, during_turn=False)
+            return
+        if notice.method == _SETTINGS_UPDATED_METHOD:
+            if not self.no_tools:
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            self._observe_settings(notice.params)
+            return
         params = fields(notice.params)
         if notice.method == "turn/started":
             turn = fields(params.get("turn"))
@@ -849,6 +963,8 @@ class _IsolatedThread:
             and single_entry(entries).get("type") != "agentMessage"
         ):
             raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+        if turn.get("status") in ("completed", "interrupted", "failed"):
+            self.completed = True
 
 
 def _isolated_text(value: object) -> bool:
@@ -904,8 +1020,14 @@ async def start_isolated_thread(
 ) -> ChatGPTThread:
     if call.team or not _valid_server_names(names):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
-    isolation = _IsolatedThread(cwd, previous_thread_id)
-    call.observe = isolation.observe_startup
+    isolation = _IsolatedThread(
+        cwd,
+        previous_thread_id,
+        no_tools=call.no_tools,
+        requested_effort=call.requested_effort,
+    )
+    if not call.no_tools:
+        call.observe = isolation.observe_startup
     started = await call(
         "thread/start",
         {
@@ -933,9 +1055,23 @@ async def start_isolated_thread(
                 **{f"mcp_servers.{name}.enabled": False for name in sorted(names)},
             },
         },
+        at_send=isolation.observe_startup if call.no_tools else None,
     )
     _require_tool_free_settings(started)
     thread_id, model = ephemeral_thread(started, cwd, "openai", personal=True)
+    if call.no_tools:
+        if not _valid_start_effort(
+            started.get("reasoningEffort"), call.requested_effort
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.THREAD)
+        service_tier = started.get("serviceTier")
+        if service_tier is not None and (
+            type(service_tier) is not str
+            or not service_tier
+            or not valid_unicode(service_tier)
+        ):
+            raise ChatGPTRefused(ChatGPTFailure.THREAD)
+        isolation.service_tier = service_tier
     isolation.bind_snapshot(fields(started.get("thread")), (thread_id, model))
     if (
         started.get("isolatedDynamicTools") is not True
@@ -944,7 +1080,7 @@ async def start_isolated_thread(
         or started.get("activePermissionProfile", False) is not None
     ):
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
-    listing = await wait_for_startup(
+    listing = await wait_for_rpc(
         call("mcpServerStatus/list", {"threadId": thread_id, "limit": SERVER_LIMIT}),
         call.stop,
     )
@@ -980,7 +1116,11 @@ async def start_chatgpt_thread(
         if workspace.video and workspace.video.mode == "native"
         else None
     )
-    if native is not None:
+    if call.no_tools:
+        if profile is not None or call.team or not workspace.permits_no_tools():
+            raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+        call.observe = _IsolatedThread(cwd, None).observe_setup
+    elif native is not None:
         call.observe = native_video.before_inspection
     response = await call("config/read", {"cwd": cwd, "includeLayers": False})
     config = fields(response.get("config"))
@@ -990,7 +1130,12 @@ async def start_chatgpt_thread(
         and "plugins" not in disabled
         and fields(config.get("features")).get("plugins") is not False
     )
-    _check_config(config, shell_environment(workspace.search_path, scratch), disabled)
+    _check_config(
+        config,
+        shell_environment(workspace.search_path, scratch),
+        restricted_features(disabled) if call.no_tools else disabled,
+        no_tools=call.no_tools,
+    )
     origins = fields(response.get("origins"))
     if any(
         key.partition(".")[0] in ("plugins", "hooks", "features", "apps", "skills")
@@ -1004,6 +1149,9 @@ async def start_chatgpt_thread(
     names = server_names(config, provider)
     if profile is not None and not matches_team_provider(config, profile):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+    if call.no_tools:
+        isolated = await start_isolated_thread(call, cwd, names)
+        return replace(isolated, images=workspace.images, video=workspace.video)
     if native is not None:
         if (
             call.team
@@ -1147,6 +1295,8 @@ async def run_chatgpt_turn(
     next_usage_stamp: Callable[[], UsageStamp],
     stop: asyncio.Event,
     profile: CodexLaunchProfile | None = None,
+    no_tools: bool = False,
+    requested_effort: str | None = None,
     authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> ChatGPTTurn:
     if profile is not None and (
@@ -1156,9 +1306,20 @@ async def run_chatgpt_turn(
         or workspace.video
     ):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
-    call = StartupCall(rpc, deadline, stop, team=profile is not None)
+    call = StartupCall(
+        rpc,
+        deadline,
+        stop,
+        team=profile is not None,
+        no_tools=no_tools,
+        requested_effort=requested_effort,
+    )
     video = workspace.video
-    if video is not None and video.mode == "native":
+    if no_tools:
+        if profile is not None or not workspace.permits_no_tools():
+            raise ChatGPTRefused(ChatGPTFailure.CONFIG)
+        call.observe = _IsolatedThread(str(workspace.root), None).observe_setup
+    elif video is not None and video.mode == "native":
         call.observe = native_video.before_inspection
     await initialize_app_server(
         rpc,
@@ -1192,7 +1353,7 @@ async def run_chatgpt_turn(
     del account
     startup = start_chatgpt_thread(call, workspace, scratch, profile, home=home)
     if video is not None and video.mode == "native":
-        thread = await wait_for_startup(startup, stop)
+        thread = await wait_for_rpc(startup, stop)
         prompt += "\n\n" + video.description
     else:
         thread = await startup
@@ -1317,4 +1478,6 @@ async def run_thread_turn(
     if result is None:
         raise TurnError(TurnFailure.INVALID_COMPLETION)
     counts = None if snapshot.usage is None else snapshot.usage.counts
-    return ChatGPTTurn(model, result, counts, snapshot.usage_gap)
+    if call.no_tools and thread.bind_turn is None:
+        raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+    return ChatGPTTurn(model, result, counts, snapshot.usage_gap, call.no_tools)

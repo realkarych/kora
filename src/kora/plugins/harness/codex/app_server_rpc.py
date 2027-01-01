@@ -373,9 +373,10 @@ class AppServerRpc:
         if not self._remaining_messages:
             raise RpcError(RpcFailure.MESSAGE_LIMIT)
 
-    async def _read_ready(self, deadline: float) -> bool:
+    async def _read_ready(self, deadline: float, *, terminal: bool = False) -> bool:
         self.check_deadline(deadline)
-        self._require_observation_capacity()
+        if not terminal:
+            self._require_observation_capacity()
         try:
             async with asyncio.timeout(0):
                 chunk = await self._read_chunk(
@@ -384,6 +385,8 @@ class AppServerRpc:
         except TimeoutError:
             return False
         if not chunk:
+            if terminal:
+                return False
             raise RpcError(RpcFailure.DISCONNECTED)
         self._lookahead = chunk
         return True
@@ -500,6 +503,17 @@ class AppServerRpc:
         if message.refused:
             raise RpcError(RpcFailure.REMOTE_ERROR)
         return message.result
+
+    async def observe_trailing(
+        self,
+        *,
+        deadline: float,
+        observe: Callable[[Notification], bool | None],
+    ) -> None:
+        async with self._operation(deadline):
+            while self._lookahead or await self._read_ready(deadline, terminal=True):
+                message = self._notification(await self._receive(deadline))
+                self._dispatch(message, observe)
 
     async def receive_until(
         self,

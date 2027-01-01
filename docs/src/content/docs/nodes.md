@@ -20,11 +20,11 @@ Use the [four extension node types](./extensions.md) at the top level of a graph
 
 ## Agent nodes
 
-`node.agent(node_id, ...)` runs Claude Code, Codex or Pi in personal mode and validates the final JSON answer against `output_schema`. Personal agents can use tools, a shell and the web even in an empty scratch directory. Team installations support Codex and Pi with tools disabled.
+`node.agent(node_id, ...)` runs Claude Code, Codex or Pi in personal mode and validates the final JSON answer against `output_schema`. By default, personal agents can use tools, a shell and the web even in an empty scratch directory. On scratch Personal Codex and Pi steps, you can turn tools off with `tools=False`. Team installations support Codex and Pi with tools disabled.
 
 | Keyword | Required | Default | Rules |
 | --- | --- | --- | --- |
-| `harness` | Yes | None | `Harness.CLAUDE`, `Harness.CODEX` or `Harness.PI`. Personal can mix available clients. Team requires the pinned client. |
+| `harness` | Yes | None | `Harness.CLAUDE`, `Harness.CODEX`, `Harness.PI`, or `Claude(...)`, `Codex(...)`, `Pi(...)` on Personal. Personal can mix available clients. Team requires the pinned client and rejects harness overrides. |
 | `repo`, `rev` | No | Scratch directory | Supply a [registered project](./coding.md) and full commit ID together |
 | `images` | No | `[]` | Up to four PNG, JPEG or WebP paths in that commit |
 | `skills` | No | `[]` | Up to 16 `SKILL.md` paths in that commit |
@@ -43,7 +43,51 @@ Every agent emits two ports, the native `session` (`AgentSession`) and one `Stru
 
 Personal graphs omit `tool_policy`, `permission_mode`, `sandbox` and `network_policy`. Invalid IR structure, such as a list for `tool_policy`, can produce `API003` before the installation rejects a well-formed override with `IR028`. Agents run as the local user. Kora does not inject graph secrets.
 
-Import `Pi` from `kora.harness` and pass `harness=Pi()` inside `node.agent(...)` for the client defaults. For example, `Pi(model="gpt-6-sol", effort="low", temperature=0.2)` accepts keyword arguments only. Effort is `low`, `medium`, `high` or `xhigh` and temperature ranges from 0 to 2. The selected provider must support the settings. A subscription can report all tokens without a dollar estimate.
+Import `Codex`, `Claude` or `Pi` from `kora.harness` and pass an empty constructor such as `harness=Pi()` inside `node.agent(...)` for the client defaults. Constructors accept keyword arguments only, including optional `model`, `effort` (`low`, `medium`, `high` or `xhigh`) and `temperature` (from 0 to 2). `Codex(...)` also accepts `disabled_features` as a literal list of feature names. The selected provider must support the settings. A subscription can report all tokens without a dollar estimate.
+
+### Run a step without tools
+
+Use `tools=False` when the model should work only from the text, images or sampled video frames you supply. The model still receives those inputs. Omitting `tools` or setting `tools=True` keeps the usual Personal tools available. Only Personal Codex and Pi accept this option.
+
+Choose a scratch directory. Leave out Git references, `workspace`, skills, MCP servers and native video. For a video, use `media_mode=MediaMode.FRAMES`. Each successful step must finish in one turn.
+
+- **Codex** starts an isolated, read-only thread. Kora checks the thread settings before sending the prompt. The model has no shell, network, web search or `view_image` tool. Project instructions, skills, apps and plugins are off. You can disable more features with `disabled_features`.
+- **Pi** needs an explicit model name without a provider prefix. Kora selects `openai-codex/<model>`, passes `--no-tools` and `--no-context-files`, and skips your Pi settings file. Pi cannot confirm the tool list before receiving the prompt. Use a trusted installation. Kora checks the reported provider, API and model and rejects a turn that declares or calls a tool.
+
+In this example Codex summarizes the input and Pi edits the summary.
+
+```python
+from pydantic import BaseModel
+
+from kora.graph import PARAMS, Input, Runtime, graph, node
+from kora.harness import GPT_5_4, Codex, Pi
+
+
+class Draft(BaseModel):
+    text: str
+
+
+class Review(BaseModel):
+    summary: str
+
+
+@graph(namespace="default", runtime=Runtime.LOCAL, params=Draft)
+def scratch_review() -> None:
+    read = node.agent(
+        "read",
+        harness=Codex(tools=False),
+        prompt="Summarize the supplied text without using tools.",
+        inputs=[Input("data", PARAMS)],
+        output_schema=Review,
+    )
+    _curate = node.agent(
+        "curate",
+        harness=Pi(model=GPT_5_4, tools=False),
+        prompt="Refine the summary into one clear sentence.",
+        inputs=[Input("draft", read.summary)],
+        output_schema=Review,
+    )
+```
 
 ## Built-in transforms
 

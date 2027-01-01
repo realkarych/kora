@@ -39,6 +39,7 @@ from kora.plugins.harness.codex.chatgpt import (
     ChatGPTTurn,
     FrameDeliveryRefused,
     NativeItemRefused,
+    restricted_features,
     run_chatgpt_turn,
     shell_environment,
 )
@@ -118,7 +119,9 @@ def _codex_stage(error: Exception, *, isolated: bool) -> TurnStage:
             return TurnStage.MEDIA_PROVIDER
         case FrameDeliveryRefused():
             return TurnStage.MEDIA_DELIVERY
-        case TurnError(reason=TurnFailure.STOP_BEFORE_START):
+        case TurnError(
+            reason=TurnFailure.STOP_BEFORE_START | TurnFailure.STOP_DURING_VALIDATION
+        ):
             return TurnStage.TURN_FAILED
         case (
             ChatGPTRefused()
@@ -232,6 +235,11 @@ def personal_launch(
     ):
         raise PersonalTurnError("invalid_team_settings")
     disabled = TEAM_DISABLED if team else _disabled(settings, workspace)
+    no_tools = settings.tools is False
+    if no_tools:
+        if not workspace.permits_no_tools():
+            raise PersonalTurnError("invalid_tool_settings")
+        disabled = restricted_features(disabled)
     scratch = root / "scratch"
     scratch.mkdir(mode=0o700)
     project = json.dumps(str(workspace.root), ensure_ascii=False)
@@ -249,21 +257,21 @@ def personal_launch(
         *overrides,
         "projects={" + project + '={trust_level="untrusted"}}',
         f'model_provider="{MODEL_PROVIDER if team else "openai"}"',
-        'approval_policy="never"',
+        'approval_policy="on-request"' if no_tools else 'approval_policy="never"',
         'approvals_reviewer="user"',
-        'sandbox_mode="workspace-write"',
-        "sandbox_workspace_write.network_access=true",
+        'sandbox_mode="read-only"' if no_tools else 'sandbox_mode="workspace-write"',
+        "sandbox_workspace_write.network_access=" + ("false" if no_tools else "true"),
         "sandbox_workspace_write.writable_roots=[]",
         "sandbox_workspace_write.exclude_slash_tmp=true",
         "sandbox_workspace_write.exclude_tmpdir_env_var=false",
-        'web_search="live"',
-        "project_doc_max_bytes=32768",
-        "include_environment_context=true",
+        'web_search="disabled"' if no_tools else 'web_search="live"',
+        "project_doc_max_bytes=0" if no_tools else "project_doc_max_bytes=32768",
+        "include_environment_context=" + ("false" if no_tools else "true"),
         *(("include_apps_instructions=false",) if "apps" in disabled else ()),
-        "skills.include_instructions=true",
+        "skills.include_instructions=" + ("false" if no_tools else "true"),
         *(
             ("skills.bundled.enabled=false",)
-            if team or "bundled_skills" in disabled
+            if team or no_tools or "bundled_skills" in disabled
             else ()
         ),
         "allow_login_shell=false",
@@ -425,6 +433,8 @@ async def run_gated_chatgpt_turn(
     stop: asyncio.Event,
     closure: CodexClosure | None = None,
     profile: CodexLaunchProfile | None = None,
+    no_tools: bool = False,
+    requested_effort: str | None = None,
     authorize: Callable[[], Awaitable[None]] | None = None,
 ) -> ChatGPTTurn:
     loop = asyncio.get_running_loop()
@@ -474,6 +484,8 @@ async def run_gated_chatgpt_turn(
             stop=stop,
             scratch=scratch,
             profile=profile,
+            no_tools=no_tools,
+            requested_effort=requested_effort,
             authorize=authorize,
         )
         if profile is None:
@@ -670,6 +682,8 @@ async def run_personal_turn(
                 workspace, disabled_features=_disabled(options, workspace)
             ),
             scratch=root / "scratch",
+            no_tools=options.tools is False,
+            requested_effort=None if options.effort is MISSING else options.effort,
             prompt=prompt,
             output_schema=output_schema,
             sink=sink,

@@ -375,3 +375,41 @@ def test_snapshot_binds_explicit_sampling_and_effort() -> None:
     assert SPEC.effort is SPEC.temperature is None
     assert restored.digest != review_spec(effort="high", temperature=0.25).digest
     assert restored.digest != review_spec(effort="xhigh", temperature=0.5).digest
+
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_explicit_tools_setting_is_refused_on_preflight_and_dispatch(
+    tools: bool,
+) -> None:
+    spec = review_spec(tools=tools)
+    advertises_tools = REVIEWER.model_copy(
+        update={"optional_fields": ("system_prompt_append", "tools")}
+    )
+
+    with pytest.raises(AgentRefused, match="unsupported agent policy"):
+        preflight_agent(spec, DISCOVERY, (advertises_tools,))
+    with pytest.raises(AgentRefused, match="read_only"):
+        preflight_agent(
+            spec,
+            DISCOVERY,
+            (advertises_tools,),
+            judge_policy=POLICY,
+            sources=("log",),
+        )
+    with pytest.raises(ValueError, match="unsupported tools setting"):
+        AgentBudget(spec)
+    ordinary = preflight_agent(SPEC, DISCOVERY, (advertises_tools,))
+    judge = preflight_agent(
+        SPEC,
+        DISCOVERY,
+        (advertises_tools,),
+        judge_policy=POLICY,
+        sources=("log",),
+    )
+    budget = AgentBudget(SPEC)
+
+    assert ordinary.spec == judge.spec == SPEC
+    assert ordinary.origin == "production"
+    assert judge.origin == "judge"
+    with budget.step(1) as grant:
+        assert grant.tools == ("Read", "Grep")

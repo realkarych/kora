@@ -24,6 +24,7 @@ from kora.plugins.harness.codex.chatgpt import (
     StartupCall,
     ephemeral_thread,
     run_chatgpt_turn,
+    start_chatgpt_thread,
 )
 from kora.plugins.harness.codex.launch_configuration import (
     CODEX_VERSION,
@@ -186,6 +187,65 @@ def thread(workspace: Path, *, network: bool = True) -> dict[str, object]:
             "parentThreadId": None,
         },
     }
+
+
+def thread_settings(
+    *,
+    thread_id: object = THREAD_ID,
+    model: object = "fixture",
+    effort: object = "low",
+    reasoning_effort: object = "low",
+    service_tier: object = "default",
+    personality: object = "pragmatic",
+    summary: object = None,
+    sandbox_policy: object = None,
+    collaboration_mode: object = None,
+    extra_params: dict[str, object] | None = None,
+    extra_settings: dict[str, object] | None = None,
+    omit_setting: str | None = None,
+    **overrides: object,
+) -> bytes:
+    settings: dict[str, object] = {
+        "activePermissionProfile": None,
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "user",
+        "collaborationMode": (
+            {
+                "mode": "default",
+                "settings": {
+                    "model": model,
+                    "reasoning_effort": reasoning_effort,
+                    "developer_instructions": None,
+                },
+            }
+            if collaboration_mode is None
+            else collaboration_mode
+        ),
+        "cwd": str(WORK),
+        "disabledPluginIds": [],
+        "effort": effort,
+        "environments": [],
+        "model": model,
+        "modelProvider": "openai",
+        "multiAgentMode": "explicitRequestOnly",
+        "personality": personality,
+        "sandboxPolicy": (
+            {"type": "readOnly", "networkAccess": False}
+            if sandbox_policy is None
+            else sandbox_policy
+        ),
+        "serviceTier": service_tier,
+        "summary": summary,
+        **overrides,
+    }
+    if extra_settings is not None:
+        settings.update(extra_settings)
+    if omit_setting is not None:
+        del settings[omit_setting]
+    params: dict[str, object] = {"threadId": thread_id, "threadSettings": settings}
+    if extra_params is not None:
+        params.update(extra_params)
+    return frame({"method": "thread/settings/updated", "params": params})
 
 
 async def prepare(connection: Wire, fault: str = "") -> None:
@@ -638,6 +698,36 @@ async def test_team_refuses_plugin_items(method: str, kind: str) -> None:
         await connection.send(frame({"method": method, "params": params}))
         with pytest.raises(ChatGPTRefused) as refused:
             await task
+
+        assert refused.value.reason is ChatGPTFailure.TOOLS
+        assert await remaining_bytes(connection) == b""
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "thread/started",
+        "thread/status/changed",
+        "hook/started",
+        "item/commandExecution/outputDelta",
+        "mcpServer/startupStatus/updated",
+    ],
+)
+@pytest.mark.asyncio
+async def test_no_tools_rejects_early_activity(method: str) -> None:
+    notice = frame({"method": method, "params": {}})
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc, future_deadline(), asyncio.Event(), no_tools=True
+        )
+        startup = connection.start(
+            start_chatgpt_thread(call, WORKSPACE, SCRATCH, None, home=HOME)
+        )
+        await request(connection, "config/read")
+
+        await connection.send(notice, reply(1, {}))
+        with pytest.raises(ChatGPTRefused) as refused:
+            await startup
 
         assert refused.value.reason is ChatGPTFailure.TOOLS
         assert await remaining_bytes(connection) == b""

@@ -6,7 +6,11 @@ from pathlib import Path
 
 from pydantic import MISSING
 
-from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
+from kora.ir.agent_workspace import (
+    DEFAULT_OPTIONS,
+    HarnessOptions,
+    pi_subscription_model,
+)
 from kora.ir.json import JsonObject
 from kora.ir.vcs_ref_json import canonical_bytes, decode_strict_json
 from kora.observability.errors import raise_safe
@@ -61,6 +65,10 @@ def profile_launch(
     if team and settings.model_fields_set:
         raise PersonalTurnError("invalid_team_settings")
     model = "kora-team/gpt-5.4" if team else settings.model
+    if settings.tools is False:
+        if not isinstance(model, str) or not pi_subscription_model(model):
+            raise PersonalTurnError("invalid_tool_settings")
+        model = "openai-codex/" + model
     effort = "low" if team else settings.effort
     auth = home / "auth.json"
     if not team:
@@ -114,6 +122,13 @@ def pi_launch(
     team: bool = False,
     settings: HarnessOptions = DEFAULT_OPTIONS,
 ) -> ProcessLaunch:
+    if settings.tools is False and (
+        team
+        or not workspace.permits_no_tools()
+        or workspace.disabled_features
+        or settings.disabled_features is not MISSING
+    ):
+        raise PersonalTurnError("invalid_tool_settings")
     mcp = mcp_config(home, team=team) if workspace.mcp else None
     options = [
         "--no-approve",
@@ -125,6 +140,8 @@ def pi_launch(
         "Complete the requested work. Your final answer must be exactly one JSON "
         "object matching the provided output schema. No Markdown or code fences.",
     ]
+    if settings.tools is False:
+        options.extend(("--no-tools", "--no-context-files"))
     if workspace.mcp:
         for extension in ("mcp", "codemode", "tool-search"):
             options.extend(("--extension", f"builtin:{extension}"))
@@ -151,7 +168,7 @@ def pi_launch(
     }
     if not team:
         source = home / "settings.json"
-        if source.is_file():
+        if settings.tools is not False and source.is_file():
             with source.open("rb") as stream:
                 defaults = decode_strict_json(stream.read(65537), 65536, 16)
             if isinstance(defaults, dict):
@@ -178,6 +195,7 @@ async def run_gated_pi_turn(
     closure: CodexClosure | None = None,
     authorize: Callable[[], Awaitable[None]] | None = None,
     mcp: bool = False,
+    restricted_model: str | None = None,
     images: int = 0,
     video: VideoInput | None = None,
 ) -> SessionResult:
@@ -195,6 +213,7 @@ async def run_gated_pi_turn(
             mcp=mcp,
             images=images,
             team=authorize is not None,
+            restricted_model=restricted_model,
             video=video,
         ),
         authorize=authorize,
@@ -238,6 +257,11 @@ async def run_pi_turn(
                 stop=stop,
                 closure=closure,
                 mcp=workspace.mcp,
+                restricted_model=(
+                    options.model
+                    if options.tools is False and isinstance(options.model, str)
+                    else None
+                ),
                 images=len(workspace.images),
                 video=workspace.video,
             )

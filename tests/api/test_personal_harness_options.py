@@ -24,6 +24,7 @@ from kora.plugins.harness.pi.personal import mcp_config, pi_launch
 from kora.plugins.harness.workspace import AgentWorkspace
 from kora.standalone.personal_repositories import PersonalRepositories
 from tests.api.deployment_cases import DEFAULT_POLICY
+from tests.api.test_attempt_trace_git import git_workflow
 from tests.engine.graph_output_cases import child
 from tests.plugins.harness.pi.test_personal import profile
 from tests.plugins.vcs.test_personal_worktree import SCREEN
@@ -235,3 +236,144 @@ def test_disable_personal_codex_features_without_checkout(tmp_path: Path) -> Non
     assert settings.disabled_features == ("plugins", "apps")
     assert check_deployment_document(graph, personal, DEFAULT_POLICY).deployable
     assert not check_deployment_document(graph, team, DEFAULT_POLICY).deployable
+
+
+@pytest.mark.parametrize("name", ["Codex", "Pi"])
+@pytest.mark.parametrize("tools", [True, False])
+def test_explicit_tool_setting_is_personal_only(
+    tmp_path: Path, name: str, tools: bool
+) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(source(f'harness.{name}(model="test-model", tools={tools})'))
+    personal = DeploymentSelection(name.lower(), UNENFORCED, personal=True)
+    team = DeploymentSelection(
+        name.lower(), UNENFORCED, team_agent=True, local_team=True
+    )
+    docker = DeploymentSelection(
+        name.lower(), UNENFORCED, team_agent=True, runtime_name="docker"
+    )
+
+    result = compile_graph(path)
+    assert isinstance(result, CompiledGraph), result
+    graph = GraphDocument.model_validate(result.document)
+    config = child(result.document, "graph", "nodes", "triage", "config")
+    checks = [
+        check_deployment_document(graph, selection, DEFAULT_POLICY)
+        for selection in (personal, team, docker)
+    ]
+
+    assert config["tools"] is tools
+    assert "disabled_features" not in config
+    assert [check.deployable for check in checks] == [True, False, False]
+
+
+@pytest.mark.parametrize(
+    "request_source",
+    [
+        "Pi(tools=False)",
+        'Pi(model="other/model", tools=False)',
+        'Pi(model="model:low", tools=False)',
+        'Pi(model="test-model", tools=False), mcp=True',
+        "Codex(tools=False), mcp=True",
+        'Codex(tools=False), skills=["demo/SKILL.md"]',
+        'Codex(tools=False), repo="project", rev="master"',
+        'Codex(tools=False), media=["local.mp4"]',
+        "Codex(tools=0)",
+        'Codex(tools="False")',
+        "Claude(tools=False)",
+    ],
+)
+def test_refuse_incompatible_tool_settings(tmp_path: Path, request_source: str) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(source("harness." + request_source))
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+
+
+@pytest.mark.parametrize(
+    ("name", "options"),
+    [
+        ("Claude", ""),
+        ("Pi", 'model="other/model"'),
+        ("Codex", ""),
+    ],
+)
+def test_deployment_rechecks_tools_on_supplied_ir(
+    tmp_path: Path, name: str, options: str
+) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(source(f"harness.{name}({options})"))
+    compiled = compile_graph(path)
+    assert isinstance(compiled, CompiledGraph)
+    document = compiled.document
+    config = child(document, "graph", "nodes", "triage", "config")
+    config["tools"] = False
+    if name == "Codex":
+        config["mcp"] = True
+    graph = GraphDocument.model_validate(document)
+    personal = DeploymentSelection(name.lower(), UNENFORCED, personal=True)
+
+    check = check_deployment_document(graph, personal, DEFAULT_POLICY)
+
+    assert not check.deployable
+
+
+def test_codex_feature_names_do_not_implicitly_restrict_tools(tmp_path: Path) -> None:
+    path = tmp_path / "graph.py"
+    path.write_text(source('harness.Codex(disabled_features=["tools", "plugins"])'))
+
+    result = compile_graph(path)
+    assert isinstance(result, CompiledGraph)
+    config = child(result.document, "graph", "nodes", "triage", "config")
+
+    assert "tools" not in config
+    assert config["disabled_features"] == ["tools", "plugins"]
+
+
+@pytest.mark.parametrize("workspace", [True, False])
+def test_tool_free_step_cannot_inherit_a_change(
+    tmp_path: Path, workspace: bool
+) -> None:
+    path = tmp_path / "graph.py"
+    program = (
+        git_workflow("codex", "master")
+        .replace(
+            "from kora.graph import",
+            "from kora.harness import Codex\nfrom kora.graph import",
+        )
+        .replace(
+            '"review", harness=Harness.CODEX', '"review", harness=Codex(tools=False)'
+        )
+    )
+    if not workspace:
+        program = program.replace("workspace=step.change, ", "")
+    path.write_text(program)
+
+    result = compile_graph(path)
+
+    assert isinstance(result, CompileFindings)
+    assert "without a Git workspace" in result.diagnostics.errors[0].message
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_tool_setting_controls_personal_launch(tmp_path: Path, tools: bool) -> None:
+    home = profile(tmp_path)
+    workspace = AgentWorkspace.scratch(tmp_path / "workspace", "/bin")
+    binary = tmp_path / "wrapper"
+    settings = HarnessOptions(model="test-model", tools=tools)
+
+    codex = personal_launch(binary, home, tmp_path, workspace, settings=settings)
+    pi = pi_launch(binary, home, tmp_path, workspace, settings=settings)
+
+    policy = "live" if tools else "disabled"
+    sandbox = "workspace-write" if tools else "read-only"
+    model = "test-model" if tools else "openai-codex/test-model"
+    assert f'web_search="{policy}"' in codex.argv
+    assert f'sandbox_mode="{sandbox}"' in codex.argv
+    assert pi.argv[pi.argv.index("--model") + 1] == model
+    assert "--no-extensions" in pi.argv
+    assert "--no-mcp" in pi.argv
+    assert ("--no-tools" in pi.argv) is not tools
+    assert ("--no-context-files" in pi.argv) is not tools
