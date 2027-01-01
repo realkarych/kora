@@ -14,11 +14,17 @@ from kora.plugins.harness.codex.app_server_messages import (
     MessageFailure,
     MessageRefused,
 )
-from kora.plugins.harness.codex.app_server_rpc import Notification, RpcFailure
+from kora.plugins.harness.codex.app_server_rpc import (
+    READ_SIZE,
+    Notification,
+    RpcError,
+    RpcFailure,
+)
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
 from kora.plugins.harness.codex.app_server_tools import ToolFailure
 from kora.plugins.harness.codex.app_server_turn import (
     MAX_FINAL_MESSAGE_BYTES,
+    TurnError,
     TurnFailure,
 )
 from kora.plugins.harness.codex.app_server_usage import UsageFailure
@@ -62,7 +68,7 @@ from tests.plugins.harness.codex.test_app_server_turn import (
     frame,
 )
 from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
-from tests.plugins.harness.codex.test_app_server_usage import FIRST
+from tests.plugins.harness.codex.test_app_server_usage import FIRST, notice
 from tests.plugins.harness.codex.test_chatgpt import HOME, reply, request
 from tests.plugins.harness.codex.test_coding import (
     ANSWER,
@@ -76,11 +82,15 @@ from tests.plugins.harness.codex.test_coding import (
     tokens,
 )
 from tests.plugins.harness.codex.test_isolated_thread import (
+    ACTIVE,
     EMPTY,
     HISTORY,
+    IDLE,
     isolated_request,
     isolated_response,
     moderation_metadata,
+    thread_started,
+    thread_status,
 )
 from tests.plugins.harness.codex.test_personal import (
     SERVER,
@@ -95,7 +105,7 @@ from tests.plugins.harness.codex.test_plugin_servers import (
 )
 from tests.plugins.harness.codex.test_plugin_servers import installed as plugin
 from tests.plugins.harness.codex.test_selected_startup import THREAD_ID, remaining_bytes
-from tests.plugins.harness.codex.wire_fixture import future_deadline, wire
+from tests.plugins.harness.codex.wire_fixture import Wire, future_deadline, wire
 from tests.plugins.harness.test_coding_media import JPEG_FRAME, JPEG_HEADER_ONLY
 
 CONNECTOR = "connector_openai_video_tool"
@@ -121,6 +131,21 @@ INVALID_ERROR = frame(
 )
 ACK = reply(14, STARTED)
 TURN_REFUSAL = frame({"id": 14, "error": {"code": -32602, "message": "invalid turn"}})
+INSPECTION_FAILURES = {
+    "inspection-started": frame(
+        {"method": "turn/started", "params": {"threadId": INSPECTION, **STARTED}}
+    ),
+    "inspection-moderation": moderation_metadata(threadId=INSPECTION),
+    "inspection-usage": frame(
+        {
+            "method": "thread/tokenUsage/updated",
+            "params": notice(FIRST, thread_id=INSPECTION, turn_id=TURN).params,
+        }
+    ),
+    "inspection-account": frame(
+        {"method": "account/updated", "params": {"authMode": "apikey"}}
+    ),
+}
 ISOLATED_FAILURES: dict[str, tuple[bytes, str]] = {
     "missing-turn-id": (reply(14, MISSING_ID), TurnFailure.INVALID_START),
     "wrong-turn": (ACK + WRONG_TURN, TurnFailure.IDENTITY_MISMATCH),
@@ -236,6 +261,25 @@ assert get["tool"] == {METADATA!r}
 
 
 def isolation_refusal_script(log: Path, refusal: str) -> str:
+    startup = (
+        INSPECTION_STARTUP
+        + f"""
+with open({str(log)!r}, "a") as calls:
+    print(get["arguments"]["path"], file=calls)
+"""
+    )
+    if refusal in INSPECTION_FAILURES:
+        response = reply(10, metadata()) + INSPECTION_FAILURES[refusal]
+        return (
+            startup
+            + f"""
+sys.stdout.buffer.write({response!r})
+sys.stdout.flush()
+if extra := sys.stdin.readline():
+    with open({str(log)!r}, "a") as calls:
+        print(json.loads(extra)["method"], file=calls)
+"""
+        )
     response = isolated_response()
     malformed = {
         "buffered-command": reply(13, EMPTY) + INVALID_COMMAND,
@@ -262,10 +306,8 @@ def isolation_refusal_script(log: Path, refusal: str) -> str:
             "premature-turn",
         )
     return (
-        INSPECTION_STARTUP
+        startup
         + f"""
-with open({str(log)!r}, "a") as calls:
-    print(get["arguments"]["path"], file=calls)
 respond(10, {metadata()!r})
 assert request("mcpServer/tool/call")["tool"] == {VIEW!r}
 respond(11, {result(LABEL, IMAGE)!r})
@@ -323,6 +365,7 @@ if refusal == "unsupported-exit":
         ("oversized-message", 0),
         ("disconnected", 0),
         ("truncated", 0),
+        *((name, 0) for name in INSPECTION_FAILURES),
         *((name, 0) for name in ISOLATED_FAILURES),
     ],
 )
@@ -363,6 +406,9 @@ async def test_isolation_refusal_requires_confirmed_shutdown(
     assert closure.evidence is not None
     assert not video.delivered
     assert (root / "inspections").read_text().splitlines() == [str(source)]
+    if refusal in INSPECTION_FAILURES:
+        assert source.exists()
+        assert not video.hashes
     if stalled:
         assert refused.value.args == ("shutdown_timeout",)
         assert isinstance(closure.evidence.runtime, TerminationReceipt)
@@ -532,8 +578,21 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
             await connection.send(reply(6, {"apps": [APP, other]}))
             first = await request(connection, "thread/start")
             await connection.send(
+                frame(
+                    {
+                        "method": "remoteControl/status/changed",
+                        "params": {"status": "disabled"},
+                    }
+                ),
+                frame(
+                    {
+                        "method": "thread/started",
+                        "params": {"thread": inspection["thread"]},
+                    }
+                ),
                 mcp_update("codex_apps", "starting", thread_id=INSPECTION),
                 reply(7, inspection),
+                thread_status(IDLE, INSPECTION),
                 mcp_update("codex_apps", "ready", thread_id=INSPECTION),
             )
             installed = await request(connection, "app/installed")
@@ -577,7 +636,7 @@ async def test_direct_string_path_contract_requires_frames_before_model_turn(
             echo = observed(
                 {"type": "userMessage", "id": "echo", "content": model["input"]}
             )
-            ack = reply(16, STARTED)
+            ack = moderation_metadata() + reply(16, STARTED)
             if early_echo:
                 await connection.send(echo, ack, ANSWER)
             else:
@@ -659,6 +718,47 @@ async def test_native_video_refuses_unrelated_inputs_before_inspection(
         await request(connection, "config/read")
 
         await connection.send(reply(1, profile))
+        with pytest.raises(VideoRefused):
+            await task
+
+        assert await remaining_bytes(connection) == b""
+        assert source.exists()
+        assert not video.delivered
+
+
+@pytest.mark.parametrize("phase", ["initialize", "config", "thread"])
+@pytest.mark.asyncio
+async def test_native_startup_rejects_turn_evidence_before_inventory(
+    tmp_path: Path, phase: str
+) -> None:
+    source = tmp_path.resolve() / "0.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    workspace = replace(CODING, mcp=True, video=video)
+    conflict = moderation_metadata(threadId=INSPECTION)
+    async with wire() as connection:
+        if phase == "initialize":
+            task = start(connection, PersonalUsageSink(), coding=workspace)
+            await request(connection, "initialize")
+        else:
+            call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+            task = connection.start(
+                start_chatgpt_thread(call, workspace, SCRATCH, None, home=HOME)
+            )
+            await request(connection, "config/read")
+            if phase == "thread":
+                await connection.send(reply(1, configuration("inactive_extensions")))
+                await request(connection, "plugin/installed")
+                await connection.send(reply(2, {"marketplaces": []}))
+                await request(connection, "app/installed")
+                await connection.send(reply(3, {"apps": [APP]}))
+                await request(connection, "thread/start")
+                started = thread("")
+                fields(started["thread"]).update(id=INSPECTION, status=ACTIVE)
+                conflict = reply(4, started)
+
+        await connection.send(conflict)
+        connection.peer_writer.write_eof()
         with pytest.raises(VideoRefused):
             await task
 
@@ -764,44 +864,170 @@ async def test_native_inspection_supplies_all_required_arguments(
     assert not source.exists()
 
 
+async def pending_tool(
+    connection: Wire, call: StartupCall, video: VideoInput, tool: str
+) -> tuple[asyncio.Task[tuple[Path, ...]], bytes]:
+    listing = {"data": [inventory()], "nextCursor": None}
+    call.observe = VideoStartup(INSPECTION, ready=True).observe
+    task = connection.start(
+        inspect_video(
+            call, INSPECTION, video, lambda rows: check_servers(rows, frozenset())
+        )
+    )
+    await request(connection, "app/installed")
+    await connection.send(reply(1, {"apps": [APP]}))
+    await request(connection, "mcpServerStatus/list")
+    await connection.send(reply(2, listing))
+    await request(connection, "mcpServerStatus/list")
+    response = reply(3, listing)
+    if tool == VIEW:
+        await connection.send(response)
+        get = await request(connection, "mcpServer/tool/call")
+        assert get["tool"] == METADATA
+        assert get["arguments"] == {"path": str(video.source)}
+        response = reply(4, metadata())
+    return task, response
+
+
 @pytest.mark.parametrize("next_tool", [METADATA, VIEW])
+@pytest.mark.parametrize("boundary", [False, True], ids=["buffered", "read-boundary"])
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        pytest.param(
+            mcp_update("codex_apps", "failed", thread_id=INSPECTION), id="mcp"
+        ),
+        *(pytest.param(data, id=name) for name, data in INSPECTION_FAILURES.items()),
+        pytest.param(completed(thread=INSPECTION), id="completion"),
+        pytest.param(thread_status(ACTIVE, INSPECTION), id="active"),
+        pytest.param(thread_started(id=INSPECTION, turns=HISTORY), id="history"),
+        pytest.param(
+            frame({"method": "warning", "params": {"turnId": None}}), id="turn-id"
+        ),
+        pytest.param(
+            frame({"method": "warning", "params": {"details": [{"turnId": TURN}]}}),
+            id="nested-turn-id",
+        ),
+        *(
+            pytest.param(
+                frame({"method": method, "params": {"threadId": INSPECTION}}),
+                id=method,
+            )
+            for method in (
+                "error",
+                "thread/tokenUsage/updated",
+                "turn/plan/updated",
+                "item/started",
+                "item/agentMessage/delta",
+                "model/rerouted",
+            )
+        ),
+    ],
+)
 @pytest.mark.asyncio
-async def test_buffered_startup_conflict_at_read_boundary_blocks_native_tool(
-    tmp_path: Path, next_tool: str
+async def test_buffered_startup_conflict_blocks_native_tool(
+    tmp_path: Path, next_tool: str, boundary: bool, conflict: bytes
 ) -> None:
     source = tmp_path.resolve() / "private.webm"
     source.write_bytes(b"private-video")
     video = VideoInput("native", "video-understanding", source)
-    startup = VideoStartup(INSPECTION, ready=True)
-    listing = {"data": [inventory()], "nextCursor": None}
-    conflict = mcp_update("codex_apps", "failed", thread_id=INSPECTION)
     async with wire() as connection:
-        call = StartupCall(
-            connection.rpc, future_deadline(), asyncio.Event(), startup.observe
-        )
-        task = connection.start(
-            inspect_video(
-                call, INSPECTION, video, lambda rows: check_servers(rows, frozenset())
-            )
-        )
-        await request(connection, "app/installed")
-        await connection.send(reply(1, {"apps": [APP]}))
-        await request(connection, "mcpServerStatus/list")
-        await connection.send(reply(2, listing))
-        await request(connection, "mcpServerStatus/list")
-        response = reply(3, listing)
-        if next_tool == VIEW:
-            await connection.send(response)
-            get = await request(connection, "mcpServer/tool/call")
-            assert get["tool"] == METADATA
-            response = reply(4, metadata())
-        boundary = response.rjust(8192)
-        assert len(boundary) == 8192
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task, response = await pending_tool(connection, call, video, next_tool)
+        if boundary:
+            response = response.rjust(READ_SIZE)
+            assert len(response) == READ_SIZE
 
-        connection.reader.feed_data(boundary + conflict)
+        connection.reader.feed_data(response + conflict)
         with pytest.raises(VideoRefused):
             await task
 
+        assert await remaining_bytes(connection) == b""
+        assert source.exists()
+        assert not video.hashes
+        assert not video.delivered
+
+
+@pytest.mark.parametrize("tool", [METADATA, VIEW])
+@pytest.mark.parametrize("failure", INSPECTION_FAILURES)
+@pytest.mark.asyncio
+async def test_turn_evidence_while_waiting_for_inspection_reply(
+    tmp_path: Path, tool: str, failure: str
+) -> None:
+    source = tmp_path.resolve() / "private.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task, response = await pending_tool(connection, call, video, tool)
+        await connection.send(response)
+        sent = await request(connection, "mcpServer/tool/call")
+        assert sent["tool"] == tool
+
+        await connection.send(INSPECTION_FAILURES[failure])
+        connection.peer_writer.write_eof()
+        with pytest.raises(VideoRefused):
+            await task
+
+        assert await remaining_bytes(connection) == b""
+        assert source.exists()
+        assert not video.hashes
+        assert not video.delivered
+
+
+@pytest.mark.parametrize("tool", [METADATA, VIEW])
+@pytest.mark.asyncio
+async def test_stop_before_inspection_write_remains_a_stop(
+    tmp_path: Path, tool: str
+) -> None:
+    source = tmp_path.resolve() / "private.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    async with wire() as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task, response = await pending_tool(connection, call, video, tool)
+
+        call.stop.set()
+        connection.reader.feed_data(response)
+        with pytest.raises(TurnError) as stopped:
+            await task
+
+        assert stopped.value.reason is TurnFailure.STOP_BEFORE_START
+        assert await remaining_bytes(connection) == b""
+        assert source.exists()
+        assert not video.delivered
+
+
+@pytest.mark.parametrize("tool", [METADATA, VIEW])
+@pytest.mark.parametrize(
+    "failure", [RpcFailure.DEADLINE, RpcFailure.DISCONNECTED, RpcFailure.TRUNCATED]
+)
+@pytest.mark.asyncio
+async def test_inspection_keeps_transport_failures(
+    tmp_path: Path, tool: str, failure: RpcFailure
+) -> None:
+    source = tmp_path.resolve() / "private.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    now = asyncio.get_running_loop().time()
+    async with wire(clock=lambda: now) as connection:
+        call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
+        task, response = await pending_tool(connection, call, video, tool)
+        await connection.send(response)
+        sent = await request(connection, "mcpServer/tool/call")
+        assert sent["tool"] == tool
+
+        if failure is RpcFailure.DEADLINE:
+            now = call.deadline
+            await connection.send(reply(4 if tool == METADATA else 5, {}))
+        else:
+            if failure is RpcFailure.TRUNCATED:
+                await connection.send(b"{")
+            connection.peer_writer.write_eof()
+        with pytest.raises(RpcError) as raised:
+            await task
+
+        assert raised.value.reason is failure
         assert await remaining_bytes(connection) == b""
         assert source.exists()
         assert not video.hashes

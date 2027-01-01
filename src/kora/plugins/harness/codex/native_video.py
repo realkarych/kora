@@ -1,7 +1,8 @@
 import asyncio
 import base64
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -10,11 +11,15 @@ from kora.ir.json import JsonObject
 from kora.ir.standard_schema_policy import SchemaDomain, domain_limits
 from kora.ir.standard_schema_validation import validate_standard_schema
 from kora.ir.structured_output import same_descriptor
+from kora.plugins.harness.codex.app_server_errors import ERROR_METHOD
 from kora.plugins.harness.codex.app_server_rpc import (
     Notification,
     RpcError,
+    RpcFailure,
     decode_object,
 )
+from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
+from kora.plugins.harness.codex.app_server_usage import USAGE_METHOD
 from kora.plugins.harness.codex.chatgpt_errors import ChatGPTFailure, ChatGPTRefused
 from kora.plugins.harness.codex.plugin_servers import SERVER_LIMIT
 from kora.plugins.harness.codex.selected_startup import fields, single_entry
@@ -25,6 +30,8 @@ _SERVER = "codex_apps"
 _CONNECTOR = "connector_openai_video_tool"
 _METADATA = "video_understanding.get_metadata"
 _VIEW = "video_understanding.video_view"
+_MCP_STATUS = "mcpServer/startupStatus/updated"
+_IDLE = {"type": "idle"}
 _MIN_DURATION = 0.000001
 _MAX_DURATION = 10_800
 _COMMON_KEYWORDS = {"type", "title", "description", "default", "examples", "$schema"}
@@ -44,6 +51,27 @@ Call = Callable[[str, dict[str, object]], Awaitable[dict[str, object]]]
 class VideoRefused(ChatGPTRefused):
     def __init__(self) -> None:
         super().__init__(ChatGPTFailure.TOOLS)
+
+
+@contextmanager
+def inspection_errors() -> Generator[None]:
+    try:
+        yield
+    except TurnError as error:
+        if error.reason is TurnFailure.STOP_BEFORE_START:
+            raise
+        raise VideoRefused() from None
+    except RpcError as error:
+        if error.reason in (
+            RpcFailure.DEADLINE,
+            RpcFailure.DECLINE_STOPPED,
+            RpcFailure.DISCONNECTED,
+            RpcFailure.TRUNCATED,
+        ):
+            raise
+        raise VideoRefused() from None
+    except (ChatGPTRefused, OSError, ValueError):
+        raise VideoRefused() from None
 
 
 def supports_video(provider: object, disabled: tuple[str, ...]) -> bool:
@@ -104,27 +132,76 @@ def require_profile(
         raise VideoRefused()
 
 
+def _has_turn(value: object) -> bool:
+    if isinstance(value, list):
+        return any(_has_turn(entry) for entry in cast(list[object], value))
+    if not isinstance(value, dict):
+        return False
+    data = cast("dict[str, object]", value)
+    return (
+        bool(data.keys() & {"turnId", "turn", "item"})
+        or data.get("turns", []) != []
+        or any(_has_turn(entry) for entry in data.values())
+    )
+
+
+def _reject_turn(notice: Notification) -> None:
+    if (
+        notice.method.startswith(("turn/", "item/"))
+        or notice.method in (ERROR_METHOD, USAGE_METHOD, "model/rerouted")
+        or _has_turn(notice.params)
+    ):
+        raise VideoRefused()
+
+
+def before_inspection(notice: Notification) -> None:
+    _reject_turn(notice)
+    if notice.method in (_MCP_STATUS, "thread/started", "thread/status/changed"):
+        raise VideoRefused()
+
+
 @dataclass(slots=True)
 class VideoStartup:
     thread: str | None = None
     ready: bool = False
 
-    def observe(self, notice: Notification) -> None:
-        if notice.method != "mcpServer/startupStatus/updated":
-            return
-        params = fields(notice.params)
-        thread = params.get("threadId")
+    def _bind(self, thread: object) -> None:
+        if not isinstance(thread, str) or self.thread not in (None, thread):
+            raise VideoRefused()
+        self.thread = thread
+
+    def bind_snapshot(self, response: dict[str, object]) -> None:
+        thread = fields(response.get("thread"))
         if (
-            not isinstance(thread, str)
-            or self.thread not in (None, thread)
-            or self.ready
+            thread.get("turns") != []
+            or thread.get("status", _IDLE) != _IDLE
+            or _has_turn(response)
+        ):
+            raise VideoRefused()
+        self._bind(thread.get("id"))
+
+    def observe(self, notice: Notification) -> None:
+        params = fields(notice.params)
+        if notice.method == "thread/started":
+            self.bind_snapshot(params)
+            return
+        _reject_turn(notice)
+        if notice.method == "thread/status/changed":
+            if params.get("status") != _IDLE:
+                raise VideoRefused()
+            self._bind(params.get("threadId"))
+            return
+        if notice.method != _MCP_STATUS:
+            return
+        if (
+            self.ready
             or params.get("name") != _SERVER
             or params.get("pluginId") is not None
             or params.get("environmentId") not in (None, "local")
             or params.get("status") not in ("starting", "ready")
         ):
             raise VideoRefused()
-        self.thread = thread
+        self._bind(params.get("threadId"))
         self.ready = params.get("status") == "ready"
 
 
@@ -161,11 +238,8 @@ async def _connectors(call: Call, thread: str | None = None) -> set[str]:
 
 
 async def inspection_settings(call: Call) -> dict[str, object]:
-    try:
-        others = await _connectors(call)
-        return {f"apps.{key}.enabled": False for key in sorted(others)}
-    except RpcError:
-        raise VideoRefused() from None
+    others = await _connectors(call)
+    return {f"apps.{key}.enabled": False for key in sorted(others)}
 
 
 def _input_schema(entry: object) -> dict[str, object]:
@@ -360,7 +434,7 @@ async def inspect_video(
     source = video.source
     if source is None or not source.is_absolute() or video.provider != PROVIDER:
         raise VideoRefused()
-    try:
+    with inspection_errors():
         registration, tools = await _registration(call, thread, check_others)
         metadata_schema = _input_schema(tools[_METADATA])
         view_schema = _input_schema(tools[_VIEW])
@@ -389,5 +463,3 @@ async def inspect_video(
         source.unlink()
         video.source = None
         return images
-    except (OSError, ValueError, RpcError):
-        raise VideoRefused() from None

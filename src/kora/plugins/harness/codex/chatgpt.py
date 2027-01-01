@@ -666,6 +666,8 @@ async def _start_workspace_thread(
     cwd: str,
     profile: CodexLaunchProfile | None,
     overrides: dict[str, object],
+    *,
+    inspection: native_video.VideoStartup | None = None,
 ) -> tuple[str, str]:
     provider = "openai" if profile is None else MODEL_PROVIDER
     environment = {"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}
@@ -690,6 +692,8 @@ async def _start_workspace_thread(
     if profile is not None and profile.model != model:
         raise ChatGPTRefused(ChatGPTFailure.THREAD)
     thread = fields(started.get("thread"))
+    if inspection is not None:
+        inspection.bind_snapshot(started)
     sandbox = fields(started.get("sandbox"))
     if (
         started.get("approvalPolicy") != "never"
@@ -976,6 +980,13 @@ async def start_chatgpt_thread(
     home: Path,
 ) -> ChatGPTThread:
     cwd = str(workspace.root)
+    native = (
+        workspace.video
+        if workspace.video and workspace.video.mode == "native"
+        else None
+    )
+    if native is not None:
+        call.observe = native_video.before_inspection
     response = await call("config/read", {"cwd": cwd, "includeLayers": False})
     config = fields(response.get("config"))
     disabled = TEAM_DISABLED if call.team else workspace.disabled_features
@@ -998,11 +1009,6 @@ async def start_chatgpt_thread(
     names = server_names(config, provider)
     if profile is not None and not matches_team_provider(config, profile):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
-    native = (
-        workspace.video
-        if workspace.video and workspace.video.mode == "native"
-        else None
-    )
     if native is not None:
         if (
             call.team
@@ -1051,12 +1057,13 @@ async def start_chatgpt_thread(
     del config, response, origins
     if native is not None:
         startup = native_video.VideoStartup()
-        call.observe = startup.observe
-        overrides.update(await native_video.inspection_settings(call))
-        inspection, _ = await _start_workspace_thread(call, cwd, profile, overrides)
-        await call.wait_until(lambda: startup.ready)
-        if startup.thread != inspection:
-            raise native_video.VideoRefused()
+        with native_video.inspection_errors():
+            overrides.update(await native_video.inspection_settings(call))
+            call.observe = startup.observe
+            inspection, _ = await _start_workspace_thread(
+                call, cwd, profile, overrides, inspection=startup
+            )
+            await call.wait_until(lambda: startup.ready)
         images = await native_video.inspect_video(
             call, inspection, native, lambda rows: check_servers(rows, names)
         )
@@ -1155,6 +1162,9 @@ async def run_chatgpt_turn(
     ):
         raise ChatGPTRefused(ChatGPTFailure.CONFIG)
     call = StartupCall(rpc, deadline, stop, team=profile is not None)
+    video = workspace.video
+    if video is not None and video.mode == "native":
+        call.observe = native_video.before_inspection
     await initialize_app_server(
         rpc,
         StartupIdentity(
@@ -1185,7 +1195,6 @@ async def run_chatgpt_turn(
     ):
         raise ChatGPTRefused(ChatGPTFailure.AUTH)
     del account
-    video = workspace.video
     startup = start_chatgpt_thread(call, workspace, scratch, profile, home=home)
     if video is not None and video.mode == "native":
         thread = await call.while_running(startup)

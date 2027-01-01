@@ -39,6 +39,7 @@ from tests.cli.test_video_modes import source as video_source
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
 from tests.plugins.harness.codex.test_native_video import (
+    INSPECTION_FAILURES,
     ISOLATED_FAILURES,
     isolation_refusal_script,
 )
@@ -557,6 +558,7 @@ async def test_native_video_preflight_checks_literal_formats(
         "turn-command",
         "turn-message",
         "summary-message",
+        *INSPECTION_FAILURES,
         *ISOLATED_FAILURES,
     ],
 )
