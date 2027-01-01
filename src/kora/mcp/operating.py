@@ -59,7 +59,6 @@ from kora.protocols.inbox import (
 
 SCHEDULE_TOOL = "kora_schedule"
 BOUND_INBOX_TOOL = "kora_bound_inbox"
-BOUND_RESPOND_TOOL = "kora_bound_respond"
 TRIGGER_TOOL = "kora_trigger"
 RUNS_TOOL = "kora_runs"
 LIST_FILTERS = frozenset({"graph", "target", "status", "since", "until"})
@@ -762,14 +761,23 @@ class OperatingTools:
                     schema=BoundInboxArguments.model_json_schema,
                     handler=OperatingTools._bound_inbox,
                 ),
-                _Tool(
-                    name=BOUND_RESPOND_TOOL,
+                _command(
+                    name="kora_bound_respond",
                     description="Submit the user's explicit approval or rejection "
                     "for an exact commit-bound approval revision. "
                     "Requires commit-bound review routes, unavailable in personal "
                     "mode even when the session shows approve=true." + OPTIONAL_ROUTE,
-                    schema=BoundAnswerArguments.model_json_schema,
-                    handler=OperatingTools._bound_respond,
+                    model=BoundAnswerArguments,
+                    usage=RESPONSE_USAGE,
+                    execute=lambda client, args: client.respond_bound_inbox(
+                        args.namespace,
+                        args.item,
+                        BoundInboxAnswer(
+                            revision=args.revision,
+                            decision=args.decision,
+                            comments=args.comments,
+                        ),
+                    ),
                 ),
                 _command(
                     name="kora_admin_members",
@@ -876,25 +884,6 @@ class OperatingTools:
                 bound_page.namespace,
                 cursor=bound_page.cursor,
                 status=bound_page.status,
-            ),
-        )
-
-    async def _bound_respond(
-        self, arguments: dict[str, object]
-    ) -> types.CallToolResult:
-        try:
-            bound_reply = BoundAnswerArguments.model_validate(arguments)
-        except ValidationError:
-            return usage_error(RESPONSE_USAGE)
-        bound_answer = BoundInboxAnswer(
-            revision=bound_reply.revision,
-            decision=bound_reply.decision,
-            comments=bound_reply.comments,
-        )
-        return await self.invoke(
-            BOUND_RESPOND_TOOL,
-            self.client.respond_bound_inbox(
-                bound_reply.namespace, bound_reply.item, bound_answer
             ),
         )
 

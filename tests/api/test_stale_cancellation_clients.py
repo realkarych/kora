@@ -8,7 +8,7 @@ from kora.api.routes import RouteName
 from kora.conformance.capture import Capture
 from kora.db.connection import Database
 from kora.db.tables import run
-from kora.ir.json import JsonObject, parse_json_object
+from kora.ir.json import JsonObject, JsonValue, parse_json_object
 from kora.models.run_cancellation import CancellationPreview
 from tests.api.run_read_support import VIEWER_CREDENTIAL, token
 from tests.api.support import api_capture
@@ -32,6 +32,9 @@ async def test_stale_cancellation_requires_a_new_confirmation(
     await token(database, case.namespace_id)
     app = application(database, api_capture, AuthorityClock())
     run_id = "run_" + case.run_id
+    cli_codes: list[int] = []
+    mcp_errors: list[JsonValue] = []
+    close_code: int | None = None
     async with running_app(app) as origin:
         session = None
         if client == "mcp":
@@ -39,16 +42,14 @@ async def test_stale_cancellation_requires_a_new_confirmation(
                 {"KORA_URL": origin, "KORA_MCP_TOKEN": VIEWER_CREDENTIAL}, "operating"
             )
 
-        async def cancel(
-            revision: str | None = None, *, expect_error: bool = False
-        ) -> JsonObject:
+        async def cancel(revision: str | None = None) -> JsonObject:
             if session is None:
                 flags = ["--preview"] if revision is None else ["--revision", revision]
                 result = await kora(
                     ["cancel", run_id, "--namespace", "default", "--json", *flags],
                     {"KORA_URL": origin, "KORA_TOKEN": VIEWER_CREDENTIAL},
                 )
-                assert result.code == (1 if expect_error else 0)
+                cli_codes.append(result.code)
                 return parse_json_object(json.loads(result.stdout))
             arguments: JsonObject = {"namespace": "default", "run_id": run_id}
             if revision is not None:
@@ -57,7 +58,7 @@ async def test_stale_cancellation_requires_a_new_confirmation(
                 "tools/call", {"name": "kora_cancel", "arguments": arguments}
             )
             tool = child(reply, "result")
-            assert tool["isError"] is expect_error
+            mcp_errors.append(tool["isError"])
             return child(tool, "structuredContent")
 
         try:
@@ -70,14 +71,13 @@ async def test_stale_cancellation_requires_a_new_confirmation(
                 )
             before = await case.snapshot()
 
-            refused = await cancel(preview.revision, expect_error=True)
+            refused = await cancel(preview.revision)
             after = await case.snapshot()
             fresh = CancellationPreview.model_validate(await cancel())
             receipt = await cancel(fresh.revision)
         finally:
             if session is not None:
-                code, _ = await session.close()
-                assert code == 0
+                close_code, _ = await session.close()
     final, events, _ = await case.snapshot()
     requests = [
         record
@@ -85,6 +85,13 @@ async def test_stale_cancellation_requires_a_new_confirmation(
         if record["event"] == "api.request.completed"
     ]
 
+    if client == "cli":
+        assert cli_codes == [0, 1, 0, 0]
+    else:
+        for actual, expected in zip(
+            mcp_errors, (False, True, False, False), strict=True
+        ):
+            assert actual is expected
     assert [(r["route"], r["status"]) for r in requests] == [
         (RouteName.CANCEL_PREVIEW, 200),
         (RouteName.CANCEL_RUN, 409),
@@ -116,3 +123,4 @@ async def test_stale_cancellation_requires_a_new_confirmation(
         "run.cancelled",
     ]
     assert events[0]["payload"] == {"revision": fresh.revision, "reason": None}
+    assert close_code == (0 if client == "mcp" else None)
