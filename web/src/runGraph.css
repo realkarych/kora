@@ -294,8 +294,8 @@
 .step-outcome:has([data-shape="failure"]) { background: var(--danger-bg); color: var(--danger); }
 .step-outcome:has([data-shape="person"]) { background: var(--attention-bg); color: var(--attention); }
 .step-outcome .run-state { font-size: 14px; }
-.review-queues { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.step-overview .review-queues button { border-color: var(--field); padding: 5px 8px; font-size: 13px; color: var(--text); }
+.review-queues, .step-paging { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.step-overview :is(.review-queues, .step-paging) button { max-width: 100%; border-color: var(--field); padding: 5px 8px; font-size: 13px; color: var(--text); }
 .step-outcome > :is(code, p) { margin-top: 6px; }
 .step-overview section + section { padding-top: 16px; border-top: 1px solid var(--line); }
 .step-overview section { margin-bottom: 16px; }

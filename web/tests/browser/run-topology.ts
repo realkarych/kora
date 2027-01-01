@@ -866,6 +866,7 @@ export async function runTopologyChecks(output: string) {
   await checkBenchmarkEvidenceLifecycle()
   await checkBenchmarkHistory()
   await checkStepActionLayout()
+  await checkStepPaging()
   await checkBenchmarkScatter(output)
   await checkInterruptedComparisons()
   await checkFirstScreen(output)
@@ -4522,4 +4523,507 @@ export async function checkStepActionLayout() {
     assert.equal(await inspector.locator('.step-actions p').innerText(), processGuidance)
     assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console'])
   }, false, true, true)
+}
+
+export async function checkStepPaging() {
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const title = page.locator('#step-title')
+    const overview = page.locator('.step-overview')
+    const records = page.getByRole('list', { name: 'Run events' }).locator('li')
+    const links = page.getByRole('combobox', { name: 'Graph links' })
+    const extended = {
+      ...topology,
+      root: {
+        nodes: [...rootBody.nodes, { id: 'done', kind: 'command', body: null }],
+        edges: [
+          ...rootBody.edges,
+          { source: 'manual', target: 'done', kinds: ['input'] },
+          { source: 'match', target: 'done', kinds: ['control'] },
+        ],
+      },
+    }
+    const pageOne = {
+      ...history,
+      next_cursor: 'page-2',
+      items: [
+        row(131, 'run.failed'),
+        row(130, 'node.failed', 'manual', 4),
+        { ...row(129, 'attempt.claimed', 'route', 2), attempt_id: 'att_' + '2'.repeat(26) },
+        row(128, 'node.succeeded', 'link', 30),
+        row(127, 'node.succeeded', 'link', 31),
+        ...Array.from({ length: 95 }, (_, index) => row(126 - index, 'run.observed')),
+      ],
+    }
+    const pageTwo = {
+      ...history,
+      next_cursor: 'page-3',
+      items: [
+        row(31, 'node.running', 'manual', 4),
+        row(30, 'node.succeeded', 'route', 2),
+        ...Array.from({ length: 18 }, (_, index) => row(29 - index, 'run.observed')),
+      ],
+    }
+    const pageThree = {
+      ...history,
+      next_cursor: null,
+      items: [
+        { ...row(11, 'node.succeeded', 'match', 1), attempt_id: saved.attempt_id },
+        { ...row(10, 'node.running', 'match', 1), attempt_id: saved.attempt_id, at: '2026-12-16T08:59:59.000000Z' },
+        ...Array.from({ length: 8 }, (_, index) => row(9 - index, 'run.observed')),
+        row(1, 'run.started'),
+      ],
+    }
+    const cursors: Array<string | null> = []
+    let topologyReads = 0
+    await page.route(pagePath, async (route, request) => {
+      const query = new URL(request.url()).searchParams
+      assert.equal(query.get('limit'), '100')
+      const cursor = query.get('cursor')
+      cursors.push(cursor)
+      const body = cursor === 'page-2' ? pageTwo : cursor === 'page-3' ? pageThree : pageOne
+      await route.fulfill({ json: body })
+    })
+    await page.route(version, route => {
+      topologyReads++
+      return route.fulfill({ json: extended })
+    })
+    const assertUniquePagingNames = async () => {
+      const duplicates = await page.evaluate(() => {
+        const names = new Map<string, number>()
+        for (const element of document.querySelectorAll<HTMLButtonElement>('button')) {
+          if (element.closest('[hidden]') || getComputedStyle(element).display === 'none') continue
+          const label = (element.getAttribute('aria-label') ?? element.textContent).replace(/\s+/gu, ' ').trim()
+          if (!label) continue
+          names.set(label, (names.get(label) ?? 0) + 1)
+        }
+        return Array.from(names.entries()).filter(([label, count]) =>
+          count > 1 && ['Earlier event page', 'Latest event page', 'Earlier events', 'Reload latest', 'Latest events'].includes(label))
+      })
+      assert.deepEqual(duplicates, [])
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+
+    assert.equal(await records.count(), 100)
+    assert.deepEqual(cursors, [null])
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 0)
+
+    await page.locator('#map-link').click()
+    assert.match(await overview.innerText(), /Check individual instances in Events\./u)
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 0)
+
+    await page.locator('#map-route').click()
+    assert.match(await overview.innerText(), /No node state was recorded on this page\./u)
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 0)
+
+    await page.locator('#map-match').click()
+    assert.match(await overview.innerText(), /No update for this step on this page\./u)
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 0)
+    assert.equal(await button('Earlier events').count(), 1)
+    await assertUniquePagingNames()
+
+    await links.selectOption('main')
+    await button('Zoom in').click()
+    await button('Zoom in').click()
+    await page.getByRole('region', { name: 'Graph canvas' }).press('ArrowRight')
+    const beforeState = await page.evaluate(() => ({
+      zoom: document.querySelector('.zoom-level')?.textContent,
+      transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
+    }))
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('20 on this page').waitFor()
+
+    assert.deepEqual(cursors, [null, 'page-2'])
+    assert.equal(topologyReads, 1)
+    assert.equal(await title.innerText(), 'match')
+    assert.equal(await button('Graph').getAttribute('aria-pressed'), 'true')
+    assert.equal(await links.inputValue(), 'main')
+    assert.deepEqual(await page.evaluate(() => ({
+      zoom: document.querySelector('.zoom-level')?.textContent,
+      transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
+    })), beforeState)
+    await checkKeyboardFocus(title)
+    assert(await title.evaluate(element => {
+      const rect = element.getBoundingClientRect()
+      return rect.top >= 0 && rect.bottom <= innerHeight
+    }))
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 1)
+    assert.equal(await button('Earlier events').count(), 1)
+    await assertUniquePagingNames()
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+
+    assert.deepEqual(cursors, [null, 'page-2', 'page-3'])
+    assert.equal(topologyReads, 1)
+    assert.equal(await title.innerText(), 'match')
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 1)
+    assert.equal(await button('Inspect step and attempts').count(), 1)
+    await checkKeyboardFocus(title)
+    assert.deepEqual(await page.evaluate(() => ({
+      zoom: document.querySelector('.zoom-level')?.textContent,
+      transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
+    })), beforeState)
+
+    await button('Inspect step and attempts').press('Enter')
+    const inspector = page.locator('#event-inspector')
+    await inspector.waitFor()
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 0)
+    await page.keyboard.press('Escape')
+    await inspector.waitFor({ state: 'detached' })
+    assert.equal(await button('Latest event page').count(), 1)
+
+    await button('Latest event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+
+    assert.deepEqual(cursors, [null, 'page-2', 'page-3', null])
+    assert.equal(topologyReads, 1)
+    assert.equal(await title.innerText(), 'match')
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 0)
+    await checkKeyboardFocus(title)
+    assert.deepEqual(await page.evaluate(() => ({
+      zoom: document.querySelector('.zoom-level')?.textContent,
+      transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
+    })), beforeState)
+
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 667 })
+      await page.locator('.map-steps').waitFor()
+      await page.locator('#map-match').press('Enter')
+      await button('Earlier event page').waitFor()
+      assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      assert(await overview.evaluate(element => element.scrollWidth <= element.clientWidth))
+
+      await button('Earlier event page').press('Enter')
+      await page.locator('.timeline-observed').getByText('20 on this page').waitFor()
+      assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+      assert.equal(await title.innerText(), 'match')
+      await checkKeyboardFocus(title)
+      assert(await title.evaluate(element => {
+        const rect = element.getBoundingClientRect()
+        return rect.top >= 0 && rect.bottom <= innerHeight
+      }))
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      assert(await overview.evaluate(element => element.scrollWidth <= element.clientWidth))
+
+      await button('Latest event page').press('Enter')
+      await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+      assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
+      assert.equal(await title.innerText(), 'match')
+      await checkKeyboardFocus(title)
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    }
+    diagnostics.check()
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const title = page.locator('#step-title')
+    const activePageOne = {
+      ...history,
+      next_cursor: 'earlier-1',
+      items: [
+        { ...row(105, 'node.running', 'manual', 4), attempt_id: saved.attempt_id },
+        ...Array.from({ length: 99 }, (_, index) => row(104 - index, 'run.observed')),
+      ],
+    }
+    const activePageTwo = {
+      ...history,
+      next_cursor: null,
+      items: [
+        row(2, 'node.succeeded', 'match', 1),
+        row(1, 'run.started'),
+      ],
+    }
+    let pending: { cursor: string | null; arrive: () => void; wait: Promise<void> } | undefined
+    let failStatus: 503 | 403 | null = null
+    let requests = 0
+    await page.clock.install({ time: 1000 })
+    await page.route(pagePath, async (route, request) => {
+      const cursor = new URL(request.url()).searchParams.get('cursor')
+      requests++
+      if (pending?.cursor === cursor) {
+        const current = pending
+        pending = undefined
+        current.arrive()
+        await current.wait
+      }
+      if (cursor === 'earlier-1' && failStatus === 503) {
+        failStatus = null
+        await route.fulfill({ status: 503, json: { error: {
+          code: 'API011', message: 'Required service is unavailable.', location: null, details: {}, request_id: 'req_step_fail', retryable: true,
+        } } })
+        return
+      }
+      if (cursor === 'earlier-1' && failStatus === 403) {
+        failStatus = null
+        await route.fulfill({ status: 403, headers: { 'X-Request-ID': 'req_step_denied' }, json: { error: {
+          code: 'API005', message: 'Denied', location: null, details: {}, request_id: 'req_step_denied', retryable: false,
+        } } })
+        return
+      }
+      await route.fulfill({ json: cursor === 'earlier-1' ? activePageTwo : activePageOne })
+    })
+    await page.route(version, route => route.fulfill({ json: topology }))
+    const during = async (name: string, inspect: () => Promise<void>, click = false) => {
+      const before = requests
+      let arrive!: () => void
+      let release!: () => void
+      const started = new Promise<void>(resolve => { arrive = resolve })
+      const wait = new Promise<void>(resolve => { release = resolve })
+      pending = { cursor: name === 'Earlier event page' ? 'earlier-1' : null, arrive, wait }
+      try {
+        if (click) await button(name).click()
+        else await button(name).press('Enter')
+        await started
+        assert.equal(requests, before + 1)
+        await inspect()
+        assert.equal(requests, before + 1)
+      } finally {
+        release()
+      }
+    }
+    const returnFromStep = async () => {
+      await during('Latest event page', async () => {
+        for (const selector of ['.graph-tabs', '.graph-stage', '.step-overview']) {
+          assert.equal(await page.locator(selector).getAttribute('inert'), '')
+        }
+        const latest = button('Latest event page')
+        assert.equal(await latest.getAttribute('aria-disabled'), 'true')
+        for (const control of [latest, page.locator('#map-manual')]) {
+          await control.evaluate(element => { if (element instanceof HTMLElement) element.click() })
+        }
+        assert.equal(await title.innerText(), 'match')
+      })
+      await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+      assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+      assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
+      await checkKeyboardFocus(title)
+    }
+
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.goto(url)
+    await page.locator('#map-manual').waitFor()
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+
+    await button('Inspect step and attempts').press('Enter')
+    await page.getByRole('button', { name: /Inspect attempt/u }).press('Enter')
+    await button('Follow this attempt').press('Enter')
+    await page.getByRole('heading', { name: 'Attempt history' }).waitFor()
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 0)
+    await page.keyboard.press('Escape')
+    await page.getByRole('heading', { name: 'Attempt history' }).waitFor({ state: 'detached' })
+
+    await page.locator('#map-match').click()
+    await button('Earlier event page').waitFor()
+
+    await during('Earlier event page', async () => {
+      assert.equal(await page.locator('.step-overview').getAttribute('inert'), '')
+      assert.equal(await button('Earlier event page').getAttribute('aria-disabled'), 'true')
+      await button('Earlier event page').evaluate(element => { if (element instanceof HTMLElement) element.click() })
+    }, true)
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+    assert(await title.evaluate(element => {
+      const rect = element.getBoundingClientRect()
+      return element === document.activeElement && rect.top >= 4 && rect.bottom <= innerHeight - 4
+    }))
+
+    await returnFromStep()
+
+    await page.setViewportSize({ width: 375, height: 667 })
+    await page.locator('.map-steps').waitFor()
+    await button('Earlier event page').press('Enter')
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+    await returnFromStep()
+
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.locator('.map-canvas').waitFor()
+    await during('Reload latest', async () => {
+      assert.equal(await page.locator('.graph-stage').getAttribute('inert'), null)
+      assert.equal(await page.locator('.step-overview').getAttribute('inert'), null)
+      assert.equal(await page.locator('.refreshing').getAttribute('data-visible'), 'true')
+    })
+    await page.locator('.refreshing[data-visible="false"]').waitFor({ state: 'attached' })
+    await checkKeyboardFocus(button('Reload latest'))
+
+    await during('Earlier event page', () => button('Reload latest').focus())
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+    await checkKeyboardFocus(button('Reload latest'))
+
+    await during('Latest event page', () => button('Reload latest').focus())
+    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+    await checkKeyboardFocus(button('Reload latest'))
+
+    await button('Earlier events').press('Enter')
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+    await checkKeyboardFocus(button('Reload latest'))
+
+    await button('Reload latest').press('Enter')
+    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+    await checkKeyboardFocus(button('Reload latest'))
+
+    const polled = page.waitForResponse(pagePath)
+    await page.clock.runFor(2500)
+    await polled
+    await page.locator('.refreshing[data-visible="false"]').waitFor({ state: 'attached' })
+    await checkKeyboardFocus(button('Reload latest'))
+
+    failStatus = 503
+    await button('Earlier event page').press('Enter')
+    await button('Retry page').waitFor()
+    await checkKeyboardFocus(button('Retry page'))
+    assert.equal(await button('Earlier event page').count(), 0)
+    await button('Retry page').press('Enter')
+    await page.locator('#map-match').getByText('Succeeded').waitFor()
+    await checkKeyboardFocus(page.getByRole('heading', { name: 'Events' }))
+
+    await button('Latest event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
+    await checkKeyboardFocus(title)
+
+    failStatus = 403
+    await button('Earlier event page').press('Enter')
+    await page.locator('.history-notice').getByText('API005').waitFor()
+    assert.match(await page.locator('.history-notice').innerText(), /don’t have access.*events/u)
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 0)
+    assert.equal(await page.locator('.step-overview').count(), 0)
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['http', 'console', 'http', 'console'])
+  }, false, true)
+
+  await journey('disabled', async (page, diagnostics) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const title = page.locator('#step-title')
+    const selector = page.getByRole('combobox', { name: 'Graph body' })
+    const nestedTopology = {
+      ...topology,
+      root: { nodes: [{ id: 'loop', kind: 'subgraph', body: 'retry' }], edges: [] },
+      subgraphs: {
+        retry: {
+          nodes: [
+            { id: 'draft', kind: 'agent', body: null },
+            { id: 'review', kind: 'agent', body: null },
+          ],
+          edges: [{ source: 'draft', target: 'review', kinds: ['input'] }],
+        },
+      },
+    }
+    const callPageOne = {
+      ...history,
+      next_cursor: 'call-p2',
+      items: [
+        row(30, 'run.failed'),
+        row(29, 'node.succeeded', 'loop@2.draft', 21),
+        row(28, 'node.succeeded', 'loop', 1),
+      ],
+    }
+    const callPageTwo = {
+      ...history,
+      next_cursor: 'call-p3',
+      items: [
+        row(20, 'node.failed', 'loop@1.review', 12),
+        row(19, 'node.succeeded', 'loop@1.draft', 11),
+      ],
+    }
+    const callPageThree = {
+      ...history,
+      next_cursor: null,
+      items: [
+        { ...row(10, 'node.succeeded', 'loop@2.review', 22), attempt_id: saved.attempt_id },
+        row(1, 'run.started'),
+      ],
+    }
+    await page.route(pagePath, async (route, request) => {
+      const cursor = new URL(request.url()).searchParams.get('cursor')
+      const body = cursor === 'call-p2' ? callPageTwo : cursor === 'call-p3' ? callPageThree : callPageOne
+      await route.fulfill({ json: body })
+    })
+    await page.route(version, route => route.fulfill({ json: nestedTopology }))
+    await page.route(origin + root + 'launchable-graphs/' + pin.graph, route => route.fulfill({
+      headers: { 'X-Kora-Start': 'request' },
+      json: { graph: pin.graph, number: 2, graph_version_id: pin.graph_version_id, params_schema: {} },
+    }))
+    const optionValues = () => selector.locator('option').evaluateAll(elements =>
+      elements.map(element => (element as HTMLOptionElement).value))
+
+    await page.setViewportSize({ width: 1280, height: 844 })
+    await page.goto(url)
+    await selector.waitFor()
+    await selector.selectOption('loop@2')
+    await page.locator('#map-review').click()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.match(await page.locator('#map-draft').innerText(), /Succeeded/u)
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Earlier event page').count(), 1)
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.deepEqual(await optionValues(), ['', 'retry', 'loop@1', 'loop@2'])
+    assert.equal(await title.innerText(), 'review')
+    await checkKeyboardFocus(title)
+    assert.match(await page.locator('#map-draft').innerText(), /No event/u)
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 1)
+
+    await button('New run on default').press('Enter')
+    await button('Start run').waitFor()
+    await page.goBack()
+    await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+    await selector.waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.equal(await title.innerText(), 'review')
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Inspect step and attempts').count(), 0)
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('#map-review').getByText('Succeeded').waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.deepEqual(await optionValues(), ['', 'retry', 'loop@2'])
+    assert.equal(await title.innerText(), 'review')
+    await checkKeyboardFocus(title)
+    assert.match(await page.locator('#map-draft').innerText(), /No event/u)
+    assert.equal(await button('Inspect step and attempts').count(), 1)
+    assert.equal(await button('Earlier event page').count(), 0)
+    assert.equal(await button('Latest event page').count(), 1)
+
+    await button('Latest event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('3 on this page').waitFor()
+
+    assert.equal(await selector.inputValue(), 'loop@2')
+    assert.equal(await title.innerText(), 'review')
+    await checkKeyboardFocus(title)
+    assert.match(await page.locator('#map-draft').innerText(), /Succeeded/u)
+    assert.match(await page.locator('#map-review').innerText(), /No event/u)
+    assert.equal(await button('Earlier event page').count(), 1)
+    assert.equal(await button('Latest event page').count(), 0)
+
+    await button('Earlier event page').press('Enter')
+    await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
+    await selector.selectOption('loop@1')
+
+    assert.equal(await selector.inputValue(), 'loop@1')
+    assert.deepEqual(await optionValues(), ['', 'retry', 'loop@1'])
+    assert.match(await page.locator('#map-review').innerText(), /Failed/u)
+    diagnostics.check()
+  }, false, true)
 }

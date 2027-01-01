@@ -24,8 +24,11 @@ type Props = {
   historical: boolean
   partial: boolean
   paging: boolean
+  busy: boolean
   queues: ReactNode
   stepActions: (event: RunEvent) => ReactNode
+  earlierPage?: () => void
+  latestPage?: () => void
   inspect: (event: RunEvent, opener?: string) => void
   filter: (node: string | null) => void
   filtered: string | null
@@ -55,7 +58,7 @@ function suggested(layout: Layout, evidence: Overlay) {
   return { selected, priority: best >= focusRank.active ? selected : undefined }
 }
 
-type Details = Pick<Props, 'historical' | 'finished' | 'paging' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions'> & {
+type Details = Pick<Props, 'historical' | 'finished' | 'paging' | 'busy' | 'inspect' | 'filtered' | 'filter' | 'queues' | 'stepActions' | 'earlierPage' | 'latestPage'> & {
   list: boolean
   item: Position
   layout: Layout
@@ -64,7 +67,10 @@ type Details = Pick<Props, 'historical' | 'finished' | 'paging' | 'inspect' | 'f
   enter: (body: string) => void
 }
 
-function Overview({ list, item, layout, evidence, choose, historical, finished, paging, inspect, enter, filter, filtered, queues, stepActions }: Details) {
+function Overview({
+  list, item, layout, evidence, choose, historical, finished, paging, busy, inspect, enter, filter, filtered, queues, stepActions,
+  earlierPage, latestPage,
+}: Details) {
   const { node, incoming, outgoing } = item
   const data = evidence(node.id)
   const latest = data?.update
@@ -107,6 +113,9 @@ function Overview({ list, item, layout, evidence, choose, historical, finished, 
     return () => { visibility.disconnect(); size.disconnect(); zoom.disconnect() }
   }, [node.id, list])
   const repeatedTarget = new Set(outgoing.map(edge => edge.target)).size < outgoing.length
+  const missingState = data === undefined || (data !== null && !latest)
+  const showEarlier = !!earlierPage && missingState
+  const showLatest = !!latestPage
   function relation(edge: Edge, chosen?: boolean) {
     const previous = edge.target === node.id
     const id = previous ? edge.source : edge.target
@@ -145,6 +154,14 @@ function Overview({ list, item, layout, evidence, choose, historical, finished, 
       {historical && <p>Earlier page · recorded state only</p>}
       {!data && <p>{data === null ? 'Check individual instances in Events.' : 'No update for this step on this page.'}</p>}
       {data && !latest && <p>No node state was recorded on this page.</p>}
+      {(showEarlier || showLatest) && <div className="step-paging">
+        {showEarlier && <button type="button" aria-disabled={busy} onClick={() => { if (!busy) earlierPage() }}>
+          Earlier event page
+        </button>}
+        {showLatest && <button type="button" aria-disabled={busy} onClick={() => { if (!busy) latestPage() }}>
+          Latest event page
+        </button>}
+      </div>}
       {data?.review && !historical && queues && <>
         <p>Use this run ID to find the request.</p>
         {queues}
@@ -234,7 +251,8 @@ function Search({ layout, choose }: { layout: Layout; choose: (id: string) => vo
 }
 
 export default function RunGraph({
-  tabs, ref, version, initial, definition, events, finished, historical, partial, paging, inspect, filtered, filter, queues, stepActions,
+  tabs, ref, version, initial, definition, events, finished, historical, partial, paging, busy, inspect, filtered, filter, queues, stepActions,
+  earlierPage, latestPage,
 }: Props) {
   const [choice, change] = useState(initial?.body ?? '')
   const [selection, select] = useState<string | null | undefined>(initial?.selected)
@@ -248,7 +266,7 @@ export default function RunGraph({
     stepsOffset: stage.current?.querySelector('.map-steps')?.scrollTop,
   }), [version, choice, selection, mode])
   const evidence = useMemo(() => stepEvidence(events, finished), [events, finished])
-  const choices = useMemo(() => bodyChoices(definition, evidence), [definition, evidence])
+  const choices = useMemo(() => bodyChoices(definition, evidence, choice), [definition, evidence, choice])
   const current = choices.get(choice)
   if (!current) {
     change('')
@@ -326,6 +344,7 @@ export default function RunGraph({
   }, [])
 
   function choose(next: string | null) {
+    if (paging) return
     if (filtered) filter(null)
     const target = next ? 'step-title' : 'map-' + (opener.current ?? id ?? '')
     select(next)
@@ -340,6 +359,7 @@ export default function RunGraph({
     })
   }
   function enter(value: string) {
+    if (paging) return
     filter(null)
     select(undefined)
     opener.current = null
@@ -368,8 +388,12 @@ export default function RunGraph({
         selected={item ? item.node.id : undefined} choose={choose} />
     </div>
     {item && <Overview list={list} item={item} layout={layout} evidence={lookup} choose={choose} enter={enter} inspect={inspect}
-      historical={historical} finished={finished} paging={paging} queues={queues} stepActions={stepActions} filtered={filtered}
+      historical={historical} finished={finished} paging={paging} busy={busy} queues={queues} stepActions={stepActions}
+      earlierPage={earlierPage ? () => { select(item.node.id); earlierPage() } : undefined}
+      latestPage={latestPage ? () => { select(item.node.id); latestPage() } : undefined}
+      filtered={filtered}
       filter={node => {
+        if (paging) return
         if (node) select(item.node.id)
         filter(node)
       }} />}
