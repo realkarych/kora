@@ -38,7 +38,11 @@ from tests.api.test_report_scenario import recorded_service
 from tests.cli.test_video_modes import source as video_source
 from tests.client.support import running_app
 from tests.engine.graph_output_cases import child
-from tests.plugins.harness.codex.test_native_video import isolation_refusal_script
+from tests.plugins.harness.codex.test_native_video import (
+    ISOLATED_FAILURES,
+    isolation_refusal_script,
+)
+from tests.plugins.harness.codex.test_selected_startup import PRIVATE_CANARY
 from tests.plugins.harness.test_coding_media import JPEG_FRAME
 from tests.plugins.harness.test_video import VIDEO
 from tests.plugins.publisher.test_live import ISSUE, PAT, PR, ROOT
@@ -549,9 +553,11 @@ async def test_native_video_preflight_checks_literal_formats(
         "premature-turn",
         "buffered-command",
         "buffered-message",
+        "buffered-completion",
         "turn-command",
         "turn-message",
         "summary-message",
+        *ISOLATED_FAILURES,
     ],
 )
 @pytest.mark.asyncio
@@ -607,8 +613,10 @@ async def test_native_isolation_refusal_never_repeats_inspection(
     finally:
         await database.close_sqlite_serving()
 
-    assert log.read_text().splitlines() == [str(path) for path in staged]
     assert len(staged) == 1
+    assert log.read_text().splitlines() == [str(staged[0])]
+    assert PRIVATE_CANARY not in str(events)
+    assert PRIVATE_CANARY not in str(api_capture.finish())
     assert [item.reason for item in events if item.kind == "attempt.failed"] == [
         "config_error"
     ]

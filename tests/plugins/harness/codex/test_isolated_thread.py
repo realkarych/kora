@@ -5,6 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from kora.conformance.capture import captured
+from kora.conformance.common import CONFORMANCE_COMPONENT, utc_now
+from kora.ir.node import ErrorClass
+from kora.observability import Level, LoggingSettings
+from kora.plugins.harness.attempt_trace import HarnessTrace
 from kora.plugins.harness.codex.app_server_errors import (
     NativeErrorFailure,
     NativeErrorRefused,
@@ -29,10 +34,11 @@ from kora.plugins.harness.codex.chatgpt import (
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.plugins.harness.codex.selected_startup import fields
 from kora.plugins.harness.codex.usage_events import UsageStamp
-from kora.plugins.harness.trace_capture import observing
+from kora.plugins.harness.trace_capture import TurnCapture, observing
 from kora.plugins.harness.video import Frame, VideoInput
 from kora.protocols.attempt_trace import TRACE_VERSION
 from kora.standalone.trace_capture import capture_for
+from tests.plugins.harness.codex.test_app_server_errors import detail
 from tests.plugins.harness.codex.test_app_server_errors import notice as error_notice
 from tests.plugins.harness.codex.test_app_server_output import (
     SCHEMA,
@@ -44,6 +50,7 @@ from tests.plugins.harness.codex.test_app_server_turn import (
     PROMPT,
     STARTED,
     TURN,
+    completed,
     frame,
 )
 from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
@@ -411,6 +418,20 @@ def reroute(turn_id: str) -> bytes:
     )
 
 
+def moderation_metadata(**changes: object) -> bytes:
+    return frame(
+        {
+            "method": "turn/moderationMetadata",
+            "params": {
+                "threadId": THREAD_ID,
+                "turnId": TURN,
+                "metadata": {"item": PRIVATE_CANARY},
+                **changes,
+            },
+        }
+    )
+
+
 @pytest.mark.parametrize("phase", ["thread", "inventory", "buffered"])
 @pytest.mark.parametrize(
     ("update", "failure", "reason"),
@@ -422,6 +443,7 @@ def reroute(turn_id: str) -> bytes:
             NativeErrorFailure.PREMATURE_ERROR,
         ),
         (reroute(TURN), TurnError, TurnFailure.PREMATURE_COMPLETION),
+        (moderation_metadata(), ChatGPTRefused, ChatGPTFailure.TOOLS),
         (start_notice(STARTED), TurnError, TurnFailure.PREMATURE_COMPLETION),
         (thread_started(turns=HISTORY), ChatGPTRefused, ChatGPTFailure.THREAD),
         (
@@ -446,6 +468,7 @@ def reroute(turn_id: str) -> bytes:
         "usage",
         "error",
         "reroute",
+        "moderation",
         "turn",
         "history",
         "attached",
@@ -519,7 +542,9 @@ async def test_isolated_inventory_at_read_boundary_never_dispatches_stale_inputs
         assert not owned_tasks()
 
 
-async def rerouted_turn(sink: PersonalUsageSink, *sequence: bytes) -> ChatGPTTurn:
+async def isolated_turn(
+    sink: PersonalUsageSink, *sequence: bytes, terminal: bytes = ANSWER
+) -> ChatGPTTurn:
     async with wire() as connection:
         call = StartupCall(connection.rpc, future_deadline(), asyncio.Event())
         startup = connection.start(start_isolated_thread(call, str(WORK), frozenset()))
@@ -527,8 +552,125 @@ async def rerouted_turn(sink: PersonalUsageSink, *sequence: bytes) -> ChatGPTTur
         await connection.send(reply(2, EMPTY))
         task = connection.start(turn(await startup, sink))
         await request(connection, "turn/start")
-        await connection.send(*sequence, ANSWER)
+        await connection.send(*sequence, terminal)
         return await task
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["before-reply", "after-reply"])
+@pytest.mark.asyncio
+async def test_isolated_moderation_metadata_stays_out_of_traces_and_diagnostics(
+    early: bool,
+) -> None:
+    frames: list[bytes] = []
+
+    class RecordingCapture(TurnCapture):
+        def feed(self, data: bytes, *, attached: bool) -> None:
+            frames.append(data)
+            super().feed(data, attached=attached)
+
+    capture = RecordingCapture(
+        lambda thread, turn: HarnessTrace("codex", thread_id=thread, turn_id=turn),
+        attached=False,
+    )
+    notices = (
+        moderation_metadata(),
+        moderation_metadata(metadata=[PRIVATE_CANARY]),
+        moderation_metadata(metadata=PRIVATE_CANARY),
+        moderation_metadata(metadata=False),
+        moderation_metadata(metadata=0),
+        moderation_metadata(metadata=None),
+    )
+    ack = reply(3, STARTED)
+    sequence = (*notices, ack) if early else (ack, *notices)
+    sink = PersonalUsageSink()
+
+    with (
+        captured(
+            CONFORMANCE_COMPONENT,
+            LoggingSettings(level=Level.DEBUG),
+            "isolated",
+            utc_now,
+        ) as diagnostics,
+        observing(capture),
+    ):
+        result = await isolated_turn(sink, *sequence)
+        trace = capture.finish()
+
+    assert result.result.output
+    assert frames == [ANSWER.removesuffix(b"\n")]
+    assert trace is not None
+    assert not trace.summary.gaps_detected
+    assert len(trace.candidates) == 1
+    assert PRIVATE_CANARY.encode() not in trace.payload
+    assert PRIVATE_CANARY.encode() not in diagnostics.reader.data
+
+
+@pytest.mark.asyncio
+async def test_isolated_moderation_metadata_preserves_provider_failure() -> None:
+    sink = PersonalUsageSink()
+    notice = moderation_metadata(metadata={"status": "completed"})
+    failure = completed(thread=THREAD_ID, status="failed", error=detail("unauthorized"))
+
+    turn = await isolated_turn(sink, reply(3, STARTED), notice, terminal=failure)
+
+    assert turn.result.data.subtype == "codex_failed"
+    assert turn.result.failure_class is ErrorClass.CONFIG_ERROR
+    assert turn.result.output is None
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["before-reply", "after-reply"])
+@pytest.mark.parametrize(
+    "notice",
+    [
+        frame(
+            {
+                "method": "turn/moderationMetadata",
+                "params": {"threadId": THREAD_ID, "turnId": TURN},
+            }
+        ),
+        moderation_metadata(item={}),
+        moderation_metadata(thread={}),
+        moderation_metadata(turn={}),
+        moderation_metadata(extra=None),
+        moderation_metadata(threadId=FOREIGN),
+        moderation_metadata(turnId="foreign"),
+    ],
+    ids=[
+        "missing",
+        "item",
+        "thread",
+        "turn",
+        "extra",
+        "foreign-thread",
+        "foreign-turn",
+    ],
+)
+@pytest.mark.asyncio
+async def test_isolated_moderation_requires_exact_fields_and_matching_identity(
+    early: bool, notice: bytes
+) -> None:
+    ack = reply(3, STARTED)
+    sequence = (notice, ack) if early else (ack, notice)
+    sink = PersonalUsageSink()
+
+    with pytest.raises(ChatGPTRefused) as refused:
+        await isolated_turn(sink, *sequence)
+
+    assert refused.value.reason is ChatGPTFailure.TOOLS
+    assert PRIVATE_CANARY not in str(refused.value)
+
+
+@pytest.mark.parametrize("identity", [None, "", 1, "x" * 257])
+@pytest.mark.asyncio
+async def test_isolated_moderation_validates_turn_id(identity: object) -> None:
+    notice = moderation_metadata(turnId=identity)
+    sink = PersonalUsageSink()
+
+    with pytest.raises(MessageRefused) as refused:
+        await isolated_turn(sink, reply(3, STARTED), notice)
+
+    assert refused.value.reason is MessageFailure.INVALID_MESSAGE
+    assert PRIVATE_CANARY not in str(refused.value)
 
 
 @pytest.mark.parametrize("early", [True, False], ids=["before-reply", "after-reply"])
@@ -540,7 +682,7 @@ async def test_foreign_reroute_cannot_attribute_isolated_usage(early: bool) -> N
     sequence = (redirect, ack) if early else (ack, redirect)
 
     with pytest.raises(ChatGPTRefused) as refused:
-        await rerouted_turn(sink, *sequence, tokens(FIRST))
+        await isolated_turn(sink, *sequence, tokens(FIRST))
 
     assert refused.value.reason is ChatGPTFailure.TOOLS
     assert not sink.ledger.rows()
@@ -557,7 +699,7 @@ async def test_matching_reroute_attributes_isolated_answer_and_usage(
     usage = tokens(FIRST)
     sequence = (redirect, usage, ack) if early else (ack, redirect, usage)
 
-    result = await rerouted_turn(sink, *sequence)
+    result = await isolated_turn(sink, *sequence)
 
     (row,) = sink.ledger.rows()
     assert result.result.output

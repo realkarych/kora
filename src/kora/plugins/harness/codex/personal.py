@@ -20,21 +20,18 @@ from pydantic import MISSING, ValidationError
 
 from kora.ir.agent_workspace import DEFAULT_OPTIONS, HarnessOptions
 from kora.ir.json import JsonObject
-from kora.plugins.harness.codex.app_server_errors import (
-    NativeErrorFailure,
-    NativeErrorRefused,
-)
+from kora.plugins.harness.codex.app_server_errors import NativeErrorRefused
 from kora.plugins.harness.codex.app_server_messages import (
     MessageFailure,
     MessageRefused,
 )
-from kora.plugins.harness.codex.app_server_output import OutputRefused
+from kora.plugins.harness.codex.app_server_output import OutputFailure, OutputRefused
 from kora.plugins.harness.codex.app_server_rpc import AppServerRpc, RpcError, RpcFailure
-from kora.plugins.harness.codex.app_server_session import SessionRefused
+from kora.plugins.harness.codex.app_server_session import SessionFailure, SessionRefused
 from kora.plugins.harness.codex.app_server_startup import StartupError
 from kora.plugins.harness.codex.app_server_tools import ToolFailure, ToolRefused
 from kora.plugins.harness.codex.app_server_turn import TurnError, TurnFailure
-from kora.plugins.harness.codex.app_server_usage import UsageError, UsageFailure
+from kora.plugins.harness.codex.app_server_usage import UsageError
 from kora.plugins.harness.codex.chatgpt import (
     PERSONAL_ENABLED,
     TEAM_DISABLED,
@@ -52,7 +49,11 @@ from kora.plugins.harness.codex.launch_configuration import (
 )
 from kora.plugins.harness.codex.native_video import VideoRefused
 from kora.plugins.harness.codex.personal_closure import CodexClosure, PersonalClosure
-from kora.plugins.harness.codex.usage_events import UsageEventRefused, UsageStamp
+from kora.plugins.harness.codex.usage_events import (
+    UsageEventFailure,
+    UsageEventRefused,
+    UsageStamp,
+)
 from kora.plugins.harness.media_staging import InvalidMedia, stage_media
 from kora.plugins.harness.workspace import AgentWorkspace, checked_features
 from kora.protocols.harness import EventSink
@@ -117,19 +118,27 @@ def _codex_stage(error: Exception, *, isolated: bool) -> TurnStage:
             return TurnStage.MEDIA_PROVIDER
         case FrameDeliveryRefused():
             return TurnStage.MEDIA_DELIVERY
+        case TurnError(reason=TurnFailure.STOP_BEFORE_START):
+            return TurnStage.TURN_FAILED
         case (
             ChatGPTRefused()
-            | NativeErrorRefused(reason=NativeErrorFailure.PREMATURE_ERROR)
-            | MessageRefused(
-                reason=MessageFailure.PREMATURE_MESSAGE
-                | MessageFailure.INVALID_MESSAGE
-                | MessageFailure.IDENTITY_MISMATCH
-                | MessageFailure.TEXT_LIMIT
-            )
+            | NativeErrorRefused()
+            | MessageRefused()
+            | OutputRefused(reason=OutputFailure.IDENTITY_MISMATCH)
+            | SessionRefused(reason=SessionFailure.PENDING_MESSAGE_LIMIT)
             | ToolRefused()
-            | TurnError(reason=TurnFailure.PREMATURE_COMPLETION)
-            | UsageError(reason=UsageFailure.PREMATURE_SNAPSHOT)
-            | RpcError(reason=RpcFailure.SERVER_REQUEST)
+            | TurnError()
+            | UsageError()
+            | UsageEventRefused(reason=UsageEventFailure.INVALID_OBSERVATION)
+            | RpcError(
+                reason=RpcFailure.FRAME_LIMIT
+                | RpcFailure.MESSAGE_LIMIT
+                | RpcFailure.INVALID_FRAME
+                | RpcFailure.UNEXPECTED_REPLY
+                | RpcFailure.OBSERVER_REFUSED
+                | RpcFailure.SERVER_REQUEST
+                | RpcFailure.REMOTE_ERROR
+            )
         ) if isolated:
             return TurnStage.MEDIA_PROVIDER
         case (

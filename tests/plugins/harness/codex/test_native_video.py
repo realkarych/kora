@@ -9,17 +9,19 @@ from pathlib import Path
 
 import pytest
 
+from kora.plugins.harness.codex.app_server_errors import NativeErrorFailure
 from kora.plugins.harness.codex.app_server_messages import (
     MessageFailure,
     MessageRefused,
 )
-from kora.plugins.harness.codex.app_server_rpc import Notification
+from kora.plugins.harness.codex.app_server_rpc import Notification, RpcFailure
 from kora.plugins.harness.codex.app_server_session import AppServerTurnSession
 from kora.plugins.harness.codex.app_server_tools import ToolFailure
 from kora.plugins.harness.codex.app_server_turn import (
     MAX_FINAL_MESSAGE_BYTES,
     TurnFailure,
 )
+from kora.plugins.harness.codex.app_server_usage import UsageFailure
 from kora.plugins.harness.codex.chatgpt import (
     ChatGPTRefused,
     StartupCall,
@@ -40,6 +42,7 @@ from kora.plugins.harness.codex.personal import (
 )
 from kora.plugins.harness.codex.personal_result import PersonalUsageSink
 from kora.plugins.harness.codex.selected_startup import fields
+from kora.plugins.harness.codex.usage_events import UsageEventFailure
 from kora.plugins.harness.trace_capture import observing
 from kora.plugins.harness.video import Frame, VideoInput
 from kora.plugins.harness.workspace import AgentWorkspace
@@ -55,9 +58,11 @@ from tests.plugins.harness.codex.test_app_server_turn import (
     PROMPT,
     STARTED,
     TURN,
+    completed,
     frame,
 )
 from tests.plugins.harness.codex.test_app_server_turn_stop import owned_tasks
+from tests.plugins.harness.codex.test_app_server_usage import FIRST
 from tests.plugins.harness.codex.test_chatgpt import HOME, reply, request
 from tests.plugins.harness.codex.test_coding import (
     ANSWER,
@@ -68,12 +73,14 @@ from tests.plugins.harness.codex.test_coding import (
     observed,
     start,
     thread,
+    tokens,
 )
 from tests.plugins.harness.codex.test_isolated_thread import (
     EMPTY,
     HISTORY,
     isolated_request,
     isolated_response,
+    moderation_metadata,
 )
 from tests.plugins.harness.codex.test_personal import (
     SERVER,
@@ -104,6 +111,44 @@ INVALID_COMMAND = observed({"type": "commandExecution", "id": "cmd"}, started=Tr
 INVALID_SUMMARY = terminal_frame(
     terminal_params([item(None)], thread=THREAD_ID, turn=TURN)
 )
+MISSING_ID: dict[str, object] = {"turn": {"status": "inProgress", "items": []}}
+WRONG_TURN = completed(thread=THREAD_ID, turn="another")
+INVALID_COMPLETION = completed(thread=THREAD_ID, status="inProgress")
+DUPLICATE_MESSAGE = observed(item()) * 2
+INVALID_USAGE = tokens({})
+INVALID_ERROR = frame(
+    {"method": "error", "params": {"threadId": THREAD_ID, "turnId": TURN}}
+)
+ACK = reply(14, STARTED)
+TURN_REFUSAL = frame({"id": 14, "error": {"code": -32602, "message": "invalid turn"}})
+ISOLATED_FAILURES: dict[str, tuple[bytes, str]] = {
+    "missing-turn-id": (reply(14, MISSING_ID), TurnFailure.INVALID_START),
+    "wrong-turn": (ACK + WRONG_TURN, TurnFailure.IDENTITY_MISMATCH),
+    "early-wrong-turn": (WRONG_TURN + ACK, TurnFailure.IDENTITY_MISMATCH),
+    "invalid-completion": (ACK + INVALID_COMPLETION, TurnFailure.INVALID_COMPLETION),
+    "duplicate-completion": (
+        completed(thread=THREAD_ID) * 2 + ACK,
+        TurnFailure.DUPLICATE_COMPLETION,
+    ),
+    "duplicate-message": (ACK + DUPLICATE_MESSAGE, MessageFailure.DUPLICATE_MESSAGE),
+    "invalid-usage": (ACK + INVALID_USAGE, UsageFailure.INVALID_SNAPSHOT),
+    "oversized-usage": (
+        ACK + tokens(FIRST | {"outputTokens": 2**31, "totalTokens": 2**31 + 100}),
+        UsageEventFailure.INVALID_OBSERVATION,
+    ),
+    "invalid-error": (ACK + INVALID_ERROR, NativeErrorFailure.INVALID_NOTIFICATION),
+    "invalid-frame": (ACK + b"[]\n", RpcFailure.INVALID_FRAME),
+    "unexpected-reply": (reply(15, STARTED), RpcFailure.UNEXPECTED_REPLY),
+    "remote-refusal": (TURN_REFUSAL, RpcFailure.REMOTE_ERROR),
+    "moderation-then-refusal": (
+        moderation_metadata() + TURN_REFUSAL,
+        RpcFailure.REMOTE_ERROR,
+    ),
+    "moderation-then-wrong-turn": (
+        ACK + moderation_metadata() + WRONG_TURN,
+        TurnFailure.IDENTITY_MISMATCH,
+    ),
+}
 
 
 def inventory(status: str = "connected", *, wrong: bool = False) -> dict[str, object]:
@@ -193,12 +238,16 @@ assert get["tool"] == {METADATA!r}
 def isolation_refusal_script(log: Path, refusal: str) -> str:
     response = isolated_response()
     malformed = {
-        "buffered-command": INVALID_COMMAND,
-        "buffered-message": observed({}),
-        "turn-command": INVALID_COMMAND,
-        "turn-message": observed(item(None)),
-        "summary-message": INVALID_SUMMARY,
+        "buffered-command": reply(13, EMPTY) + INVALID_COMMAND,
+        "buffered-message": reply(13, EMPTY) + observed({}),
+        "buffered-completion": reply(13, EMPTY) + completed(thread=THREAD_ID),
+        "turn-command": ACK + INVALID_COMMAND,
+        "turn-message": ACK + observed(item(None)),
+        "summary-message": ACK + INVALID_SUMMARY,
         "oversized-message": observed(item()),
+        "disconnected": ACK,
+        "truncated": ACK + b"{",
+        **{name: data for name, (data, _) in ISOLATED_FAILURES.items()},
     }.get(refusal, b"").decode()
     if refusal == "same-thread":
         fields(response["thread"])["id"] = INSPECTION
@@ -233,16 +282,17 @@ else:
     respond(12, response)
     if malformed:
         request("mcpServerStatus/list")
-        listing = dict(id=13, result={EMPTY!r})
         if not refusal.startswith("buffered-"):
             respond(13, {EMPTY!r})
             request("turn/start")
-            listing = dict(id=14, result={STARTED!r})
         if refusal == "oversized-message":
+            respond(14, {STARTED!r})
             notice = json.loads(malformed)
             notice["params"]["item"]["text"] = "x" * {MAX_FINAL_MESSAGE_BYTES + 1}
             malformed = json.dumps(notice) + "\\n"
-        print(json.dumps(listing) + "\\n" + malformed, end="", flush=True)
+        print(malformed, end="", flush=True)
+        if refusal in ("disconnected", "truncated"):
+            raise SystemExit(0)
     elif refusal in ("history", "buffered-history", "premature-turn"):
         request("mcpServerStatus/list")
         if refusal == "premature-turn":
@@ -271,6 +321,9 @@ if refusal == "unsupported-exit":
         ("turn-message", 0),
         ("summary-message", 0),
         ("oversized-message", 0),
+        ("disconnected", 0),
+        ("truncated", 0),
+        *((name, 0) for name in ISOLATED_FAILURES),
     ],
 )
 @pytest.mark.asyncio
@@ -313,9 +366,14 @@ async def test_isolation_refusal_requires_confirmed_shutdown(
     if stalled:
         assert refused.value.args == ("shutdown_timeout",)
         assert isinstance(closure.evidence.runtime, TerminationReceipt)
+    elif refusal in ("disconnected", "truncated"):
+        assert refused.value.stage is TurnStage.STREAM_INCOMPLETE
+        assert refused.value.args == (f"rpc_{refusal}",)
     else:
         assert refused.value.stage is TurnStage.MEDIA_PROVIDER
         assert isinstance(closure.evidence.runtime, NormalCompletionQuiescence)
+        if refusal in ISOLATED_FAILURES:
+            assert refused.value.args == (ISOLATED_FAILURES[refusal][1],)
 
 
 @pytest.mark.parametrize("frames", [False, True], ids=["workspace", "shared-frames"])
@@ -324,6 +382,7 @@ async def test_isolation_refusal_requires_confirmed_shutdown(
     [
         (INVALID_COMMAND, TurnStage.ITEM_INVALID, ToolFailure.INVALID_OBSERVATION, 0),
         (INVALID_COMMAND, TurnStage.TURN_FAILED, "server_failed", 23),
+        (MISSING_ID, TurnStage.TURN_FAILED, TurnFailure.INVALID_START, 0),
         (
             INVALID_SUMMARY,
             TurnStage.RESPONSE_INVALID,
@@ -336,14 +395,42 @@ async def test_isolation_refusal_requires_confirmed_shutdown(
             MessageFailure.INVALID_MESSAGE,
             0,
         ),
+        (WRONG_TURN, TurnStage.TURN_FAILED, TurnFailure.IDENTITY_MISMATCH, 0),
+        (
+            INVALID_COMPLETION,
+            TurnStage.RESPONSE_INVALID,
+            TurnFailure.INVALID_COMPLETION,
+            0,
+        ),
+        (DUPLICATE_MESSAGE, TurnStage.TURN_FAILED, MessageFailure.DUPLICATE_MESSAGE, 0),
+        (INVALID_USAGE, TurnStage.TURN_FAILED, UsageFailure.INVALID_SNAPSHOT, 0),
+        (
+            INVALID_ERROR,
+            TurnStage.TURN_FAILED,
+            NativeErrorFailure.INVALID_NOTIFICATION,
+            0,
+        ),
+        (b"[]\n", TurnStage.RESPONSE_INVALID, RpcFailure.INVALID_FRAME, 0),
     ],
-    ids=["command", "nonzero", "summary", "notification"],
+    ids=[
+        "command",
+        "nonzero",
+        "missing-turn-id",
+        "summary",
+        "notification",
+        "wrong-turn",
+        "invalid-completion",
+        "duplicate-message",
+        "usage",
+        "error",
+        "invalid-frame",
+    ],
 )
 @pytest.mark.asyncio
 async def test_workspace_keeps_protocol_and_process_failures(
     tmp_path: Path,
     frames: bool,
-    answer: bytes,
+    answer: bytes | dict[str, object],
     stage: TurnStage,
     reason: str,
     code: int,
@@ -358,7 +445,8 @@ async def test_workspace_keeps_protocol_and_process_failures(
         workspace,
         "complete",
         images=images,
-        answer_frames=answer,
+        answer_frames=answer if isinstance(answer, bytes) else b"",
+        turn_reply=answer if isinstance(answer, dict) else STARTED,
         script=SERVER + (f"\nraise SystemExit({code})\n" if code else ""),
     )
 
@@ -624,20 +712,146 @@ async def test_early_echo_cannot_confirm_frames_on_mismatched_turn(
     assert trace is None
 
 
-@pytest.mark.parametrize("transport", ["file_params", "object", "unknown"])
 @pytest.mark.asyncio
-async def test_upload_transport_refused_before_sending_path(
-    tmp_path: Path, transport: str
+async def test_native_inspection_supplies_all_required_arguments(
+    tmp_path: Path,
 ) -> None:
     source = tmp_path.resolve() / "private.webm"
     source.write_bytes(b"private-video")
     video = VideoInput("native", "video-understanding", source)
     row = inventory()
-    tool = fields(fields(row["tools"])[METADATA])
-    if transport == "file_params":
-        fields(tool["_meta"])["openai/fileParams"] = ["path"]
-    elif transport == "object":
-        fields(tool["inputSchema"])["properties"] = {"path": {"type": "object"}}
+    tools = fields(row["tools"])
+    fields(tools[METADATA])["inputSchema"] = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "upload_id": {"type": "string"},
+        },
+        "required": ["path"],
+        "additionalProperties": False,
+    }
+    properties = {
+        "source_ref": {"type": "string", "minLength": 1},
+        "start": {"type": "integer", "const": 0},
+        "end": {"type": "number", "exclusiveMinimum": 0, "maximum": 10800},
+        "fps": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "resolution": {"type": "integer", "enum": [256, 512]},
+        "modalities": {"type": "array", "items": {"enum": ["frames"]}},
+    }
+    fields(tools[VIEW])["inputSchema"] = {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+    calls: list[object] = []
+
+    async def call(method: str, params: dict[str, object]) -> dict[str, object]:
+        if method == "app/installed":
+            return {"apps": [APP]}
+        if method == "mcpServerStatus/list":
+            return {"data": [row], "nextCursor": None}
+        assert method == "mcpServer/tool/call"
+        calls.append(params["tool"])
+        return metadata() if params["tool"] == METADATA else result(LABEL, IMAGE)
+
+    images = await inspect_video(
+        call, INSPECTION, video, lambda rows: check_servers(rows, frozenset())
+    )
+
+    assert calls == [METADATA, VIEW]
+    assert [image.read_bytes() for image in images] == [JPEG_FRAME]
+    assert not source.exists()
+
+
+@pytest.mark.parametrize("next_tool", [METADATA, VIEW])
+@pytest.mark.asyncio
+async def test_buffered_startup_conflict_at_read_boundary_blocks_native_tool(
+    tmp_path: Path, next_tool: str
+) -> None:
+    source = tmp_path.resolve() / "private.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    startup = VideoStartup(INSPECTION, ready=True)
+    listing = {"data": [inventory()], "nextCursor": None}
+    conflict = mcp_update("codex_apps", "failed", thread_id=INSPECTION)
+    async with wire() as connection:
+        call = StartupCall(
+            connection.rpc, future_deadline(), asyncio.Event(), startup.observe
+        )
+        task = connection.start(
+            inspect_video(
+                call, INSPECTION, video, lambda rows: check_servers(rows, frozenset())
+            )
+        )
+        await request(connection, "app/installed")
+        await connection.send(reply(1, {"apps": [APP]}))
+        await request(connection, "mcpServerStatus/list")
+        await connection.send(reply(2, listing))
+        await request(connection, "mcpServerStatus/list")
+        response = reply(3, listing)
+        if next_tool == VIEW:
+            await connection.send(response)
+            get = await request(connection, "mcpServer/tool/call")
+            assert get["tool"] == METADATA
+            response = reply(4, metadata())
+        boundary = response.rjust(8192)
+        assert len(boundary) == 8192
+
+        connection.reader.feed_data(boundary + conflict)
+        with pytest.raises(VideoRefused):
+            await task
+
+        assert await remaining_bytes(connection) == b""
+        assert source.exists()
+        assert not video.hashes
+        assert not video.delivered
+
+
+@pytest.mark.parametrize(
+    ("name", "change"),
+    [
+        *(
+            (tool, change)
+            for tool, key in ((METADATA, "path"), (VIEW, "source_ref"))
+            for change in (
+                "file_params",
+                "missing_schema",
+                {"properties": {key: {"type": "object"}}},
+                {"properties": {key: {"type": "string", "maxLength": 0}}},
+                {"required": [key, "upload_id"]},
+                {"required": key},
+                {"required": [key, 42]},
+                {"required": [key, key]},
+            )
+        ),
+        (METADATA, {"allOf": [{"required": ["upload_id"]}]}),
+        (VIEW, {"type": "array"}),
+        (VIEW, {"properties": []}),
+        (VIEW, {"additionalProperties": False}),
+        (VIEW, {"properties": {"fps": {"type": "integer"}}}),
+        (VIEW, {"properties": {"end": {"type": "string"}}}),
+        (VIEW, {"properties": {"end": {"maximum": 60}}}),
+        (VIEW, {"properties": {"resolution": {"maximum": 256}}}),
+        (VIEW, {"properties": {"modalities": {"items": {"enum": ["audio"]}}}}),
+        (VIEW, {"allOf": [{"required": ["upload_id"]}]}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_upload_transport_refused_before_sending_path(
+    tmp_path: Path, name: str, change: str | dict[str, object]
+) -> None:
+    source = tmp_path.resolve() / "private.webm"
+    source.write_bytes(b"private-video")
+    video = VideoInput("native", "video-understanding", source)
+    row = inventory()
+    tool = fields(fields(row["tools"])[name])
+    if isinstance(change, dict):
+        fields(tool["inputSchema"]).update(change)
+    elif change == "file_params":
+        fields(tool["_meta"])["openai/fileParams"] = [
+            "path" if name == METADATA else "source_ref"
+        ]
     else:
         del tool["inputSchema"]
     requests: list[str] = []
@@ -781,6 +995,7 @@ async def test_unverified_codex_frame_is_a_delivery_failure(
         "tool_alias",
         "writable_target",
         "filtered_mismatch",
+        "filtered_const_type",
         "filtered_other_connector",
         "filtered_extra_server",
         "filtered_paged",
@@ -823,6 +1038,10 @@ async def test_unverified_native_video_never_reaches_model(
         tools["foreign"] = tools[VIEW]
     if fault == "writable_target":
         fields(tools[VIEW])["annotations"] = {"readOnlyHint": False}
+    if fault == "filtered_const_type":
+        fields(fields(tools[VIEW])["inputSchema"])["properties"] = {
+            "start": {"const": False}
+        }
     calls: list[str] = []
 
     async def call(method: str, params: dict[str, object]) -> dict[str, object]:
@@ -843,6 +1062,9 @@ async def test_unverified_native_video_never_reaches_model(
                     }
                 if fault == "filtered_mismatch":
                     fields(fields(filtered["tools"])[VIEW])["name"] = METADATA
+                if fault == "filtered_const_type":
+                    view = fields(fields(filtered["tools"])[VIEW])
+                    fields(view["inputSchema"])["properties"] = {"start": {"const": 0}}
                 if fault == "filtered_other_connector":
                     filtered = catalog()
                 if fault == "filtered_environment":

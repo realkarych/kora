@@ -153,6 +153,7 @@ def server(
     schema: JsonObject | None = None,
     answer: str = '{"id":1}',
     answer_frames: bytes | None = None,
+    turn_reply: dict[str, object] | None = None,
     barrier: tuple[str, int] | None = None,
     error_code: str | None = None,
     images: tuple[Path, ...] = (),
@@ -191,7 +192,7 @@ def server(
         "plugins": reply(4, {"marketplaces": []}),
         "thread": reply(5, thread(workspace)),
         "tools": reply(6, {"data": [], "nextCursor": None}),
-        "turn": reply(7, STARTED)
+        "turn": reply(7, STARTED if turn_reply is None else turn_reply)
         + frame({"method": usage.method, "params": usage.params}).decode(),
         "answer": completed(
             thread=THREAD_ID, status="failed", error=detail(error_code)

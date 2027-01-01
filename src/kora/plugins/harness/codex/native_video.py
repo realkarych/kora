@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from kora.ir.json import JsonObject
+from kora.ir.standard_schema_policy import SchemaDomain, domain_limits
+from kora.ir.standard_schema_validation import validate_standard_schema
+from kora.ir.structured_output import same_descriptor
 from kora.plugins.harness.codex.app_server_rpc import (
     Notification,
     RpcError,
@@ -21,6 +25,18 @@ _SERVER = "codex_apps"
 _CONNECTOR = "connector_openai_video_tool"
 _METADATA = "video_understanding.get_metadata"
 _VIEW = "video_understanding.video_view"
+_MIN_DURATION = 0.000001
+_MAX_DURATION = 10_800
+_COMMON_KEYWORDS = {"type", "title", "description", "default", "examples", "$schema"}
+_VIEW_KEYWORDS = _COMMON_KEYWORDS | {
+    "properties",
+    "required",
+    "additionalProperties",
+    "dependentRequired",
+    "minProperties",
+    "maxProperties",
+}
+_NUMBER_BOUNDS = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
 _SUFFIX = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 Call = Callable[[str, dict[str, object]], Awaitable[dict[str, object]]]
 
@@ -152,9 +168,56 @@ async def inspection_settings(call: Call) -> dict[str, object]:
         raise VideoRefused() from None
 
 
+def _input_schema(entry: object) -> dict[str, object]:
+    tool = fields(entry)
+    schema = fields(tool.get("inputSchema"))
+    if (
+        schema.get("type") != "object"
+        or fields(tool.get("_meta")).get("openai/fileParams", []) != []
+    ):
+        raise VideoRefused()
+    return schema
+
+
+def _require_arguments(schema: dict[str, object], arguments: dict[str, object]) -> None:
+    source: dict[str, object] = {
+        "documents": [{"name": None, "schema": schema}],
+        "constraints": [0],
+        "metadata": {},
+    }
+    domain = SchemaDomain.PARAMETERS
+    policy = {"profile": domain.value, "limits": domain_limits(domain)}
+    if validate_standard_schema(arguments, source, domain, policy).outcome != "valid":
+        raise VideoRefused()
+
+
+def _view_arguments(reference: str, duration: float) -> dict[str, object]:
+    return {
+        "source_ref": reference,
+        "start": 0,
+        "end": duration,
+        "fps": min(1.0, MAX_FRAMES / duration),
+        "resolution": 512,
+        "modalities": ["frames"],
+    }
+
+
+def _require_view_range(schema: dict[str, object]) -> None:
+    if not schema.keys() <= _VIEW_KEYWORDS:
+        raise VideoRefused()
+    properties = fields(schema.get("properties"))
+    for name in ("source_ref", "end", "fps"):
+        rule = fields(properties.get(name, schema.get("additionalProperties")))
+        bounds = {"minLength"} if name == "source_ref" else _NUMBER_BOUNDS
+        if not rule.keys() <= _COMMON_KEYWORDS | bounds:
+            raise VideoRefused()
+    for duration in (_MIN_DURATION, _MAX_DURATION):
+        _require_arguments(schema, _view_arguments("x", duration))
+
+
 async def _registration(
     call: Call, thread: str, check_others: Callable[[dict[str, object]], object]
-) -> dict[str, object]:
+) -> tuple[dict[str, object], dict[str, object]]:
     if await _connectors(call, thread):
         raise VideoRefused()
     registration: dict[str, object] = {"threadId": thread, "server": _SERVER}
@@ -223,22 +286,13 @@ async def _registration(
         meta = fields(tool.get("_meta"))
         ids = [meta[key] for key in ("connector_id", "connectorId") if key in meta]
         if (
-            tool != tools.get(name)
+            not same_descriptor(tools.get(name), cast("JsonObject", tool))
             or fields(tool.get("annotations")).get("readOnlyHint") is not True
             or not ids
             or any(key != _CONNECTOR for key in ids)
         ):
             raise VideoRefused()
-    metadata = fields(filtered[_METADATA])
-    schema = fields(metadata.get("inputSchema"))
-    path = fields(fields(schema.get("properties")).get("path"))
-    if (
-        schema.get("type") != "object"
-        or path.get("type") != "string"
-        or fields(metadata.get("_meta")).get("openai/fileParams", []) != []
-    ):
-        raise VideoRefused()
-    return registration
+    return registration, filtered
 
 
 async def _invoke(
@@ -307,10 +361,16 @@ async def inspect_video(
     if source is None or not source.is_absolute() or video.provider != PROVIDER:
         raise VideoRefused()
     try:
-        registration = await _registration(call, thread, check_others)
-        metadata, extra = await _invoke(
-            call, registration, _METADATA, {"path": str(source)}
-        )
+        registration, tools = await _registration(call, thread, check_others)
+        metadata_schema = _input_schema(tools[_METADATA])
+        view_schema = _input_schema(tools[_VIEW])
+        path = fields(fields(metadata_schema.get("properties")).get("path"))
+        if path.get("type") != "string":
+            raise VideoRefused()
+        arguments: dict[str, object] = {"path": str(source)}
+        _require_arguments(metadata_schema, arguments)
+        _require_view_range(view_schema)
+        metadata, extra = await _invoke(call, registration, _METADATA, arguments)
         duration = metadata.get("duration_seconds")
         reference = metadata.get("source_ref")
         if (
@@ -319,22 +379,12 @@ async def inspect_video(
             or not reference.strip()
             or not isinstance(duration, (int, float))
             or isinstance(duration, bool)
-            or not 0.000001 <= duration <= 10_800
+            or not _MIN_DURATION <= duration <= _MAX_DURATION
         ):
             raise VideoRefused()
-        header, content = await _invoke(
-            call,
-            registration,
-            _VIEW,
-            {
-                "source_ref": reference,
-                "start": 0,
-                "end": duration,
-                "fps": min(1.0, MAX_FRAMES / duration),
-                "resolution": 512,
-                "modalities": ["frames"],
-            },
-        )
+        arguments = _view_arguments(reference, duration)
+        _require_arguments(view_schema, arguments)
+        header, content = await _invoke(call, registration, _VIEW, arguments)
         images = video.prepare(_frames(header, content, duration), source.parent)
         source.unlink()
         video.source = None

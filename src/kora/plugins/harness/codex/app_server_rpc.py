@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from kora.protocols.harness import NativeLaunchReader, NativeLaunchWriter
 
 BeforeWrite = Callable[[], Awaitable[None] | None]
+MODERATION_METADATA_METHOD = "turn/moderationMetadata"
 READ_SIZE = 8192
 MAX_ENCODING_DEPTH = 64
 MAX_DECODING_DEPTH = 64
@@ -394,7 +395,10 @@ class AppServerRpc:
         self.check_deadline(deadline)
         message = decode_message(frame, allow_server_request=allow_server_request)
         self.check_deadline(deadline)
-        if isinstance(message, Notification):
+        if (
+            isinstance(message, Notification)
+            and message.method != MODERATION_METADATA_METHOD
+        ):
             observe_stdout(frame)
         self._remaining_messages -= 1
         return message

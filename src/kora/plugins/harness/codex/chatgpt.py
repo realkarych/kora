@@ -15,6 +15,7 @@ from kora.plugins.harness.codex.app_server_messages import (
     message_identity,
 )
 from kora.plugins.harness.codex.app_server_rpc import (
+    MODERATION_METADATA_METHOD,
     AppServerRpc,
     Notification,
     RpcError,
@@ -151,6 +152,7 @@ class StartupCall:
                 deadline=self.deadline,
                 observe=self.observe_startup,
                 before_write=self.running,
+                check_buffered=method == "mcpServer/tool/call",
             )
         )
 
@@ -798,6 +800,10 @@ class _IsolatedThread:
             if turn.get("status") != "inProgress":
                 raise ChatGPTRefused(ChatGPTFailure.TOOLS)
             identity = turn.get("id")
+        elif notice.method == MODERATION_METADATA_METHOD:
+            if params.keys() != {"threadId", "turnId", "metadata"}:
+                raise ChatGPTRefused(ChatGPTFailure.TOOLS)
+            identity = params["turnId"]
         elif notice.method in (
             "error",
             "thread/tokenUsage/updated",
