@@ -166,7 +166,8 @@ export default function PersonalInbox({ namespace, marker, expire, close, visit,
           <option value="read">Read</option>
         </select>
       </label>
-      <button type="button" disabled={checking || !!pending} onClick={() => {
+      <button type="button" data-focus="refresh" disabled={checking || !!pending} onClick={() => {
+        if (page && section.current) restore.current ??= rememberRecheck(section.current)
         send({ kind: 'list', status: filter, position: null })
       }}><Icon name="refresh" />Refresh Inbox</button>
     </div>

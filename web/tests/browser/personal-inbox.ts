@@ -336,7 +336,9 @@ export async function personalInboxChecks(output: string) {
     }))
     await page.route(endpoint + '?**', route => {
       listReads++
-      return route.fulfill({ json: { items: [longItem, ambiguousItem, customHostItem], next_cursor: null } })
+      const items = [longItem, ambiguousItem, customHostItem]
+      if (listReads === 3) items.reverse()
+      return route.fulfill({ json: { items, next_cursor: null } })
     })
     await page.setViewportSize({ width: 320, height: 568 })
     await page.goto(session)
@@ -349,7 +351,7 @@ export async function personalInboxChecks(output: string) {
     assert.equal(await disclosure.getAttribute('open'), null)
     assert.equal(await page.locator('.personal-full-summary').count(), 2)
     assert.equal(await longRow.locator('.personal-summary > p bdi').textContent(), firstLine)
-    const compact = page.locator('.personal-inbox li').last()
+    const compact = page.locator('.personal-inbox li', { has: page.getByRole('heading', { name: customHostItem.title }) })
     assert.equal(await compact.locator('.personal-summary > p bdi').textContent(), boundary + '…')
     assert.equal(await compact.locator('details p bdi').textContent(), singleLine)
     assert.equal(await page.locator('.personal-inbox img').count(), 0)
@@ -391,6 +393,15 @@ export async function personalInboxChecks(output: string) {
     assert.equal(await disclosure.getAttribute('open'), '')
     assert.equal(await compact.locator('details').getAttribute('open'), null)
     await checkKeyboardFocus(toggle)
+
+    const refresh = page.getByRole('button', { name: 'Refresh Inbox', exact: true })
+    await refresh.press('Enter')
+    await page.locator('.personal-inbox li').first().getByRole('heading', { name: customHostItem.title }).waitFor()
+
+    assert.equal(listReads, 3)
+    assert.equal(await disclosure.getAttribute('open'), '')
+    assert.equal(await compact.locator('details').getAttribute('open'), null)
+    await checkKeyboardFocus(refresh)
     diagnostics.check()
   }, true)
 }
