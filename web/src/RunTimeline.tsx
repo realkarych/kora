@@ -12,7 +12,7 @@ import { shortId } from './identifiers'
 import RunTools from './RunTools'
 import RunIdentity from './RunIdentity'
 import RunGraph from './RunGraph'
-import RunOverview from './RunOverview'
+import RunOverview, { TimingPanel } from './RunOverview'
 import { useTopology } from './useTopology'
 import RunCost from './RunCost'
 import RunPatches from './RunPatches'
@@ -310,7 +310,7 @@ export default function RunTimeline({
       requested.current = cursor
       const active = document.activeElement
       restore.current = active && active === retryButton.current ? 'history' : stepFocusEligible() ? 'step' : null
-      const finished = terminal(result.page.items)
+      const finished = read.latestEnd ?? terminal(result.page.items)
       if (finished && active?.id === 'preview-cancellation' && inView(active)) restore.current = 'cancellation'
       if (finished) setObservedEnd(finished)
       if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
@@ -497,9 +497,13 @@ export default function RunTimeline({
   function inspectRecorded(event: RunEvent, opener?: string) {
     if (marker !== csrfToken()) { expire(); return }
     if (!page || !inspectable || busy || origin || selection || overview.state?.loading) return
-    const destination = snapshot?.cursors.get(event.id)
-    if (destination === undefined) return
-    void load(destination, exactEvent(event, page, opener))
+    const target = exactEvent(event, page, opener)
+    if (!snapshot) {
+      select(checkedSelection(page, target) ?? 'event-missing')
+      return
+    }
+    const destination = snapshot.cursors.get(event.id)
+    if (destination !== undefined) void load(destination, target)
   }
 
   const success = page?.items.find(event => event.attempt_id
@@ -660,6 +664,7 @@ export default function RunTimeline({
         Cancellation delivery is unknown. {cancelled ? 'Check cleanup for this run.' : finished
           ? 'Reload latest to check the run status.' : 'Preview cancellation again to check this run.'}
       </p>}
+      {!topology.definition && !topology.loading && overviewControls && <div className="graph-context">{overviewControls}</div>}
       {page && topology.definition && <RunGraph tabs={tabs} key={page.graph_version_id} definition={topology.definition}
         ref={graph} version={page.graph_version_id} initial={initialGraph?.version === page.graph_version_id ? initialGraph : undefined}
         events={snapshot?.events ?? page.items} finished={snapshot ? !!terminal(snapshot.events) : finished}
@@ -679,6 +684,9 @@ export default function RunTimeline({
           inspectStep={inspectNode} setFinalAttempt={setFinalAttempt}
           access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
           inspecting={!inspectingStep && (!!source || !!origin)} />}
+        {page && (inspectable || (paging && permitted)) && !unlisted && <TimingPanel
+          overview={overview} page={page} historical={historical} inspect={inspectRecorded}
+          busy={busy || !!origin || !!selection} />}
       </div>
       <div className="run-evidence">
         <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>

@@ -93,14 +93,14 @@ await test('inverted event order, submillisecond clock reversals and duplicate c
 await test('zero duration is measurable and oversized input stays partial and bounded', () => {
   const queued = event(1, 'node.queued', 'a')
   const claim = { ...event(2, 'attempt.claimed', 'a'), at: queued.at }
-  const large = Array.from({ length: 401 }, (_, index) => event(401 - index, 'node.queued', String(index)))
+  const large = Array.from({ length: 1001 }, (_, index) => event(1001 - index, 'node.queued', String(index)))
 
   const [row] = timingEvidence([claim, queued], true).rows
   const bounded = timingEvidence(large, true)
 
   assert.deepEqual(row?.kind === 'attempt' && row.queue, { start: 0, end: 0 })
   assert(bounded.partial)
-  assert.equal(bounded.rows.length, 400)
+  assert.equal(bounded.rows.length, 1000)
   assert.equal(bounded.clipped, 1)
-  assert.equal(bounded.rows[0]?.event, large[399])
+  assert.equal(bounded.rows[0]?.event, large[999])
 })

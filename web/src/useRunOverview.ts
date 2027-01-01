@@ -5,6 +5,7 @@ import { csrfToken } from './api/currentSession'
 import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
 import { prefixedId, readBrowserRunEvents } from './api/runEvents'
 import { exactEvent, sameGraph, type Inspection } from './runInspection'
+import { terminal } from './runStates'
 import { topologyEnabled } from './useTopology'
 
 const eventLimit = topologyEnabled ? 100 : 20
@@ -81,6 +82,7 @@ async function readOverview(session: Session, signal: AbortSignal, pin: ListRunE
 type EventRead = {
   result: Awaited<ReturnType<typeof readBrowserRunEvents>>
   cursor: string | null
+  latestEnd?: ReturnType<typeof terminal>
   linked?: Inspection
   missing?: string
 }
@@ -93,7 +95,8 @@ export async function readEventPage(session: Session, signal: AbortSignal, curso
   const scan = await readOverview(session, signal, result.page, { first: result.page, attempt })
   if (scan?.denial) return { result: scan.denial, cursor }
   if (scan?.match) return {
-    result: { ...result, page: scan.page }, cursor: scan.cursor, linked: exactEvent(scan.match, scan.page),
+    result: { ...result, page: scan.page }, cursor: scan.cursor, latestEnd: terminal(result.page.items),
+    linked: exactEvent(scan.match, scan.page),
   }
   const missing = scan?.snapshot.complete ? 'The linked attempt was not found in this run.'
     : 'The linked attempt was not found in the events checked. Use Earlier events to keep looking.'

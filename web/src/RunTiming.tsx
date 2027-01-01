@@ -1,3 +1,4 @@
+import { useMemo, useState } from 'react'
 import type { RunEvent } from './api/generated/run-events'
 import { HistoryTime } from './HistoryTime'
 import Icon from './Icon'
@@ -89,8 +90,13 @@ function TimingLane({ row, extent, peers, onInspect }: {
   </li>
 }
 
+const laneLimit = 25
+
 export default function RunTiming({ events, complete, onInspect }: Props) {
-  const { rows, extent, origin, partial, clipped } = timingEvidence(events, complete)
+  const { rows, extent, origin, partial, clipped } = useMemo(() => timingEvidence(events, complete), [events, complete])
+  const [offset, move] = useState(0)
+  if (offset && offset >= rows.length) move(0)
+  const end = Math.min(offset + laneLimit, rows.length)
   const peers = rows.map(({ event }) => event.attempt_id ?? event.node_instance_id ?? event.id)
   const attempts = rows.filter(row => row.kind === 'attempt')
   const waits = rows.filter(row => row.kind === 'wait').length
@@ -99,7 +105,7 @@ export default function RunTiming({ events, complete, onInspect }: Props) {
 
   return <section className="run-timing" aria-label="Run timing">
     <div className="timing-header">
-      <h2>Run timing</h2>
+      <h2>Queue and execution</h2>
       <span>{attempts.length} {attempts.length === 1 ? 'attempt' : 'attempts'}</span>
       <span>{waits} {waits === 1 ? 'wait' : 'waits'}</span>
       {partial && <strong className="timing-warning">Partial history · {clipped
@@ -112,6 +118,14 @@ export default function RunTiming({ events, complete, onInspect }: Props) {
         {!!unclaimed && <span><strong>{unclaimed}</strong> queued without a recorded claim or finish</span>}
         <span>Current quota unknown</span>
       </div>
+      {rows.length > laneLimit && <div className="timing-pages">
+        <span role="status">Rows {offset + 1}–{end} of {rows.length}</span>
+        <button type="button" aria-disabled={!offset} onClick={() => { move(Math.max(0, offset - laneLimit)) }}>
+          Previous rows
+        </button>
+        <button type="button" aria-disabled={end === rows.length}
+          onClick={() => { if (end < rows.length) move(end) }}>Next rows</button>
+      </div>}
       <div className="timing-axis">
         <span>Step and attempt</span>
         <span>Outcome or cause</span>
@@ -123,7 +137,7 @@ export default function RunTiming({ events, complete, onInspect }: Props) {
         <span>Duration</span>
       </div>
       <ol role="list" aria-label="Attempts and waits in event order">
-        {rows.map(row => <TimingLane key={row.event.id} row={row} extent={extent} peers={peers} onInspect={onInspect} />)}
+        {rows.slice(offset, end).map(row => <TimingLane key={row.event.id} row={row} extent={extent} peers={peers} onInspect={onInspect} />)}
       </ol>
       <p>Queue ends at claim or confirmed cancellation before claim. Execution runs from claim to attempt finish.
         {' '}A diamond marks the first event when duration is unknown.</p>

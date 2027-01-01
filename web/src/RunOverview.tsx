@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
+import RunTiming from './RunTiming'
 import { HistoryTime } from './HistoryTime'
 import type { useRunOverview } from './useRunOverview'
 
@@ -32,4 +35,27 @@ export default function RunOverview({ overview, busy }: Props) {
       </button>
     </>}
   </div>
+}
+
+type TimingProps = Props & {
+  page: ListRunEventsResponse
+  historical: boolean
+  inspect: (event: RunEvent, opener: string) => void
+}
+
+export function TimingPanel({ overview, page, historical, busy, inspect }: TimingProps) {
+  const [expanded, toggle] = useState(false)
+  const { snapshot, state } = overview
+  const complete = snapshot ? snapshot.complete && !state?.stale : !historical && !page.next_cursor
+  return <details className="timing-panel" inert={busy || !!state?.loading}
+    onToggle={event => { toggle(event.currentTarget.open) }}>
+    <summary>Run timing <span>
+      {snapshot ? <>
+        {snapshot.earlier ? 'Earlier range' : 'Snapshot'} · <HistoryTime timestamp={snapshot.observed} compact />
+        {state?.stale && ' · Latest events changed'}
+      </> : complete ? 'Wait, queue and execution by attempt' : 'This page only · Use Run overview to compare pages'}
+    </span></summary>
+    {expanded && <RunTiming events={snapshot?.events ?? page.items} complete={complete}
+      onInspect={event => { inspect(event, 'timing-' + event.id) }} />}
+  </details>
 }

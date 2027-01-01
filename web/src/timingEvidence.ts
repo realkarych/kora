@@ -1,6 +1,6 @@
 import type { RunEvent } from './api/generated/run-events'
 
-const historyLimit = 400
+const historyLimit = 1000
 const finishes = new Set(['attempt.succeeded', 'attempt.failed', 'attempt.cancelled', 'attempt.lost'])
 const waitEnds = new Set([
   'node.ready', 'node.queued', 'node.succeeded', 'node.failed', 'node.cancelled',

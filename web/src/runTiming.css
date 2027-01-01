@@ -109,3 +109,39 @@
 @media (forced-colors: active) {
   .run-timing [data-phase="Execution"] { border-width: 4px; }
 }
+
+.timing-panel {
+  padding-inline: clamp(12px, 2vw, 20px);
+  border-top: 1px solid var(--line);
+}
+.timing-panel > summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: bold;
+  padding-block: 12px;
+}
+.timing-panel > summary span {
+  display: inline-block;
+  margin-inline-start: 8px;
+  font-size: 13px;
+  font-weight: normal;
+  color: var(--muted);
+}
+.timing-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-block: 8px;
+}
+.timing-pages span { margin-right: auto; }
+.run-timing .timing-pages button[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.timing-name, .timing-label { min-width: 0; overflow-wrap: anywhere; }
+.timing-name code { font-size: 12px; }
+.timing-track { margin-inline: 6px; }
+@container (max-width: 24rem) {
+  .timing-pages span, .timing-header h2 { width: 100%; }
+  .timing-name, .timing-label { grid-column: 1 / 3; }
+  .timing-name { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: baseline; }
+  .timing-header { gap: 4px 12px; }
+}

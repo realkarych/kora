@@ -21,20 +21,22 @@ const topology = {
 }
 
 function row(index: number, kind: string, node = 0, node_path: string | null = null, attempt_id: string | null = null) {
-  return { id: 'event_' + String(index).padStart(26, '0'), run_id: run, kind, at, node_path, attempt_id,
+  const timestamp = new Date(Date.UTC(2026, 11, 16, 8, 0, index)).toISOString().replace('Z', '456Z')
+  return { id: 'event_' + String(index).padStart(26, '0'), run_id: run, kind, at: timestamp, node_path, attempt_id,
     node_instance_id: node ? 'node_' + String(node).padStart(26, '0') : null, actor: { kind: 'system', component: 'scheduler' } }
 }
 
 const pin = { ...eventGraph, observed_at: at }
-const latest = { ...pin, next_cursor: 'middle', items: [row(10, 'run.failed'), row(9, 'node.failed', 3, 'report')] }
+const latest = { ...pin, next_cursor: 'middle', items: [row(11, 'run.failed'), row(10, 'node.failed', 3, 'report')] }
 const middle = { ...pin, next_cursor: 'first', items: [
-  row(8, 'node.skipped', 2, skipped), row(7, 'node.succeeded', 1, step, saved.attempt_id),
+  row(9, 'node.skipped', 2, skipped), row(8, 'node.succeeded', 1, step, saved.attempt_id),
+  row(7, 'attempt.succeeded', 1, step, saved.attempt_id),
   row(6, 'attempt.claimed', 1, step, saved.attempt_id),
 ] }
 const failure = row(4, 'attempt.failed', 1, step, prior)
 const first = { ...pin, next_cursor: null, items: [
   row(5, 'node.queued', 1, step, saved.attempt_id), failure,
-  row(3, 'attempt.claimed', 1, step, prior), row(2, 'node.queued', 1, step, prior), row(1, 'run.started'),
+  row(3, 'attempt.claimed', 1, step, prior), row(2, 'node.queued', 1, step, prior), { ...row(1, 'node.waiting', 1, step), reason: 'concurrency_limit' },
 ] }
 const empty = { availability: 'unavailable', source_bytes: null, retained_bytes: null, digest: null }
 
@@ -82,7 +84,7 @@ export async function checkRunOverview(output: string) {
     await button('Run overview').press('Enter')
     await status.getByText('Complete snapshot').waitFor()
 
-    assert.match(await status.innerText(), /10 events across 3 pages/u)
+    assert.match(await status.innerText(), /11 events across 3 pages/u)
     assert.deepEqual(reads, [null, 'middle', 'first'])
     assert.equal(await transform(), before)
     assert.equal(await page.locator('.history-list li').count(), 2)
@@ -118,8 +120,43 @@ export async function checkRunOverview(output: string) {
     await page.keyboard.press('Escape')
     await panel.waitFor({ state: 'detached' })
 
+    await page.locator('#map-' + step).press('Enter')
+    const chart = page.getByRole('region', { name: 'Run timing' })
+    const firstLane = chart.getByRole('button', { name: /Inspect attempt.*111111/u })
+    const wait = chart.getByRole('button', { name: /Inspect wait/u })
+    await page.locator('.timing-panel summary').press('Enter')
+    await wait.waitFor()
+    await chart.scrollIntoViewIfNeeded()
+
+    assert.match(await chart.innerText(), /2 attempts.*1 wait/su)
+    assert.match(await chart.innerText(), /Longest measured queue 1.0 s/u)
+    assert.equal(await chart.locator('.timing-track [data-phase="Execution"]').count(), 2)
+    assert.equal(await chart.locator('.timing-warning').count(), 0)
+    await page.evaluate(() => { window.scrollTo(0, 0) })
+    await page.screenshot({ path: join(output, 'timing-light.png'), fullPage: true })
+
+    await firstLane.press('Enter')
+    await panel.waitFor()
+
+    assert.equal(await panel.locator('.inspected-id').innerText(), prior)
+    assert.equal(await page.locator('.history-list li.selected button.inspect-event').getAttribute('id'), first.items[3]?.id)
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+    await checkKeyboardFocus(firstLane)
+
+    await wait.press('Enter')
+    await panel.waitFor()
+
+    assert.equal(await page.locator('.history-list li.selected button.inspect-event').getAttribute('id'), first.items[4]?.id)
+    assert.equal(await button('Show attempt trace').count(), 0)
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'detached' })
+    await checkKeyboardFocus(wait)
     await page.setViewportSize({ width: 320, height: 740 })
     await page.emulateMedia({ colorScheme: 'dark' })
+    await page.locator('.map-steps').waitFor()
+    await page.evaluate(() => { window.scrollTo(0, 0) })
+    await page.screenshot({ path: join(output, 'timing-dark-mobile.png'), fullPage: true })
     await page.locator('.map-steps #map-' + step).press('Enter')
     await inspect(prior).focus()
 
@@ -139,6 +176,13 @@ export async function checkRunOverview(output: string) {
 
     assert.equal(await panel.locator('.inspected-id').innerText(), prior)
     assert.deepEqual(reads, [null, 'middle', 'first'])
+    assert.deepEqual(traces, [prior, saved.attempt_id])
+    await page.goto('about:blank')
+    await page.goto(url + '#att_' + '2'.repeat(26))
+    await page.locator('.history-notice').getByText(/linked attempt was not found/u).waitFor()
+
+    assert.equal(await panel.count(), 0)
+    assert.equal(await button('Show attempt trace').count(), 0)
     assert.deepEqual(traces, [prior, saved.attempt_id])
     diagnostics.check()
   }, false, true)
@@ -160,8 +204,11 @@ export async function checkRunOverview(output: string) {
         await route.fulfill({ json: first })
         return
       }
-      const items = Array.from({ length: 100 }, (_, i) => row(2000 - 100 * index - i,
-        index === 0 && i === 0 ? 'run.failed' : 'run.observed'))
+      const items = Array.from({ length: 100 }, (_, i) => {
+        const sequence = 2000 - 100 * index - i
+        return sequence === 2000 ? row(sequence, 'run.failed')
+          : row(sequence, 'node.queued', sequence, 'step_' + String(sequence), 'att_' + String(sequence).padStart(26, '0'))
+      })
       await route.fulfill({ json: { ...pin, graph_version_number: mode === 'mismatch' && index ? 2 : 1,
         items, next_cursor: mode === 'repeat' && index ? '1' : String(index + 1) } })
     })
@@ -174,6 +221,14 @@ export async function checkRunOverview(output: string) {
     assert.match(await status.innerText(), /1000 events across 10 pages.*Older events excluded/u)
     assert.deepEqual(reads, Array.from({ length: 10 }, (_, i) => i))
     assert.equal(await page.locator('.history-list li').count(), 100)
+    const chart = page.getByRole('region', { name: 'Run timing' })
+    await page.locator('.timing-panel summary').press('Enter')
+    await chart.getByText('Rows 1–25 of 999').waitFor()
+    assert.equal(await chart.locator('.timing-lane').count(), 25)
+    assert.match(await chart.innerText(), /Partial history/u)
+    await chart.getByRole('button', { name: 'Next rows' }).press('Enter')
+    await chart.getByText('Rows 26–50 of 999').waitFor()
+    assert.equal(reads.length, 10)
     const earlier = page.getByRole('button', { name: 'Earlier range' })
     await earlier.press('Enter')
     await status.getByText('Earlier range · partial').waitFor()
@@ -183,6 +238,8 @@ export async function checkRunOverview(output: string) {
     assert.equal(await page.locator('.history-list li').count(), 100)
     assert.match(await status.innerText(), /5 events across 1 page.*Newer events excluded/u)
     assert.equal(reads.length, 11)
+    assert.equal(await chart.locator('.timing-lane').count(), 3)
+    assert.match(await chart.innerText(), /Partial history/u)
     await page.locator('#map-' + step).press('Enter')
     await page.getByRole('button', { name: 'Inspect attempt ' + prior }).waitFor()
     for (const failure of ['mismatch', 'repeat']) {
@@ -221,7 +278,7 @@ export async function checkRunOverview(output: string) {
         await route.fulfill({ status: 401, body: 'expired' })
         return
       }
-      const newest = changed ? { ...latest, items: [row(11, 'run.failed')] } : latest
+      const newest = changed ? { ...latest, items: [row(12, 'run.failed')] } : latest
       await route.fulfill({ json: cursor === 'first' ? first : cursor === 'middle' ? middle : newest })
     })
     await page.goto(url)
