@@ -19,6 +19,7 @@ from kora.engine import graph_types
 from kora.engine.graph_native_outputs import (
     build_graph_native_output_contract,
     derive_native_output,
+    native_output_type,
 )
 from kora.engine.graph_native_sources import VIEW_BYTES
 from kora.engine.graph_output_inventory import (
@@ -28,6 +29,7 @@ from kora.engine.graph_output_inventory import (
 from kora.engine.graph_output_policy import GraphOutputRefusal
 from kora.engine.graph_output_values import (
     GraphOutputContract,
+    general_closure,
     read_output_source_records,
     saved_array,
 )
@@ -37,6 +39,7 @@ from kora.engine.graph_schema_preparation import (
     prepare_installed_graph_schema,
 )
 from kora.engine.graph_type_references import array_text
+from kora.ir.agent_session_view import published_object
 from kora.ir.json import JsonObject
 from kora.ir.output_schemas import validate_output_schemas
 from kora.ir.standard_output_preparation import prepare_standard_output
@@ -374,25 +377,124 @@ def test_inventory_reader_refuses_changed_association(mode: str) -> None:
     assert failure.value.reason is GraphValueFailure.INVALID
 
 
-def test_equal_native_contracts_keep_separate_declarations() -> None:
-    raw = output_document("command")
+def repeated_native_document(kind: str) -> JsonObject:
+    raw = output_document(kind)
     node = child(raw, "graph", "nodes", "producer")
     child(node, "outputs").pop("value")
-    child(node, "config").pop("output_file")
-    child(raw, "graph")["subgraphs"] = {"body": {"nodes": {"command": node}}}
-    arguments = inventory_arguments(raw)
+    if kind == "command":
+        child(node, "config").pop("output_file")
+    child(raw, "graph")["subgraphs"] = {"body": {"nodes": {kind: node}}}
+    return raw
+
+
+@pytest.mark.parametrize("kind", ["agent", "command"])
+def test_equal_native_contracts_keep_separate_declarations(kind: str) -> None:
+    arguments = inventory_arguments(repeated_native_document(kind))
     text = complete_inventory(arguments)
     saved = entries(text)
     saved[0]["contract"], saved[1]["contract"] = (
         saved[1]["contract"],
         saved[0]["contract"],
     )
+    owners = (
+        native_output_type.__code__,
+        general_closure.__code__,
+        published_object.__code__,
+        GraphOutputContract.from_text.__code__,
+    )
 
-    restored = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+    with observe_calls(owners) as first:
+        restored = read_graph_output_inventory(
+            *arguments, saved, max_encoded_bytes=LIMIT
+        )
+    with observe_calls(owners) as second:
+        reread = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
 
-    assert restored == text
+    assert restored == reread == text
+    assert first == second == [2, 1, 2 if kind == "agent" else 0, 2]
     assert saved[0]["path"] != saved[1]["path"]
     assert saved[0]["contract_digest"] == saved[1]["contract_digest"]
+
+
+@pytest.mark.parametrize("change", ["digest", "contract", "rehash", "late_policy"])
+def test_second_native_entry_requires_exact_text_and_digest(change: str) -> None:
+    raw = repeated_native_document("agent")
+    child(raw, "graph", "subgraphs", "body", "nodes")["wait"] = child(
+        output_document("wait_event"), "graph", "nodes", "producer"
+    )
+    arguments = inventory_arguments(raw)
+    saved = entries(complete_inventory(arguments))
+    if change in {"digest", "late_policy"}:
+        saved[1]["contract_digest"] = "0" * 64
+        if change == "late_policy":
+            child(saved[2], "contract", "schema_validation")["policy"] = "unavailable"
+    else:
+        child(saved[1], "contract", "checker")["policy"] = {}
+        if change == "rehash":
+            text = render_object(saved[1]["contract"], TextBudget(LIMIT))
+            saved[1]["contract_digest"] = hashlib.sha256(
+                text.encode("ascii")
+            ).hexdigest()
+
+    with pytest.raises(GraphValueRejected) as failure:
+        read_graph_output_inventory(*arguments, saved, max_encoded_bytes=LIMIT)
+
+    assert failure.value.reason is (
+        GraphValueFailure.VERSION
+        if change == "late_policy"
+        else GraphValueFailure.INVALID
+    )
+
+
+@pytest.mark.parametrize("kind", ["agent", "command"])
+def test_second_native_entry_charges_full_budget_before_comparison(kind: str) -> None:
+    arguments = inventory_arguments(repeated_native_document(kind))
+    text = complete_inventory(arguments)
+    saved = entries(text)
+    source = len(arguments[0]) + canonical_size(arguments[1])
+    paths = sum(canonical_size(entry["path"]) for entry in saved)
+    views = 2 * VIEW_BYTES if kind == "agent" else 0
+    exact = 3 * source + 2 * paths + 2 * len(text) + views
+    corrupt = entries(text)
+    corrupt[1]["contract_digest"] = "0" * 64
+    owners = (GraphOutputContract.from_text.__code__,)
+
+    restored = read_graph_output_inventory(*arguments, saved, max_encoded_bytes=exact)
+    with pytest.raises(GraphValueRejected) as short, observe_calls(owners) as digests:
+        read_graph_output_inventory(*arguments, saved, max_encoded_bytes=exact - 1)
+    with pytest.raises(GraphValueRejected) as both:
+        read_graph_output_inventory(*arguments, corrupt, max_encoded_bytes=exact - 1)
+
+    assert restored == text
+    assert digests == [1]
+    assert short.value.reason is both.value.reason is GraphValueFailure.BUDGET
+
+
+def test_second_native_role_checked_after_view_charge_before_digest() -> None:
+    raw = repeated_native_document("agent")
+    saved = entries(complete_inventory(inventory_arguments(raw)))
+    saved[1]["contract_digest"] = "0" * 64
+    nodes = child(raw, "graph", "subgraphs", "body", "nodes")
+    nodes["agent"] = {
+        "kind": "timer",
+        "config": {"duration": "0s"},
+        "outputs": child(nodes, "agent", "outputs"),
+    }
+    arguments = inventory_arguments(raw)
+    source = len(arguments[0]) + canonical_size(arguments[1])
+    paths = sum(canonical_size(entry["path"]) for entry in saved)
+    exact = 3 * source + 2 * paths + 2 * canonical_size(saved) + 2 * VIEW_BYTES
+    through_view = exact - canonical_size(saved[1]["contract"])
+
+    with pytest.raises(GraphValueRejected) as short:
+        read_graph_output_inventory(
+            *arguments, saved, max_encoded_bytes=through_view - 1
+        )
+    with pytest.raises(GraphValueRejected) as invalid_role:
+        read_graph_output_inventory(*arguments, saved, max_encoded_bytes=through_view)
+
+    assert short.value.reason is GraphValueFailure.BUDGET
+    assert invalid_role.value.reason is GraphValueFailure.VERSION
 
 
 @pytest.mark.parametrize("mode", ["list", "native_inline", "native_custom", "export"])
