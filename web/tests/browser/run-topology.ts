@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import { appearance, journey, origin, root } from './run-list.ts'
+import { appearance, journey, origin, root, withPatchListing } from './run-list.ts'
 import { checkEventIds } from './event-ids.ts'
 import { checkMappedAttempt } from './mapped-attempt.ts'
 import { checkRunOverview } from './run-overview.ts'
@@ -4370,8 +4370,13 @@ export async function checkStepActionLayout() {
       actionRequests += 1
       return route.fulfill({ json: { run_id: run, items: [], observed_at: recorded, next_cursor: null } })
     })
-    await page.goto(url)
-    await page.locator('#map-validate').waitFor()
+    async function loadStep(selector: '#map-validate' | '#map-verify', navigate = () => page.reload()) {
+      await withPatchListing(page, navigate)
+      await page.locator(selector).waitFor()
+      await page.evaluate(async () => { await document.fonts.ready })
+    }
+
+    await loadStep('#map-validate', () => page.goto(url))
 
     const harnessGuidance = 'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.'
     assert.equal(await page.locator('.step-actions p').innerText(), harnessGuidance)
@@ -4403,14 +4408,12 @@ export async function checkStepActionLayout() {
 
     records = [row(5, 'run.failed'), failure, { ...matching, attempt_id: 'att_' + '1'.repeat(26) }, start]
     await page.setViewportSize({ width: 1280, height: 844 })
-    await page.reload()
-    await page.locator('#map-validate').waitFor()
+    await loadStep('#map-validate')
     assert.equal(await page.locator('.step-actions p').innerText(), 'Check the events for this step.')
 
     records = [row(5, 'run.failed'), { ...failure, reason: 'missing_message_id' }, start]
     await page.setViewportSize({ width: 320, height: 844 })
-    await page.reload()
-    await page.locator('#map-validate').waitFor()
+    await loadStep('#map-validate')
     await button('Inspect step and attempts').press('Enter')
     const inspector = page.locator('#event-inspector')
     await inspector.locator('.step-actions p').waitFor()
@@ -4443,8 +4446,7 @@ export async function checkStepActionLayout() {
       start,
     ]
     await page.setViewportSize({ width: 320, height: 844 })
-    await page.reload()
-    await page.locator('#map-verify').waitFor()
+    await loadStep('#map-verify')
     assert.equal(await page.locator('.step-actions p').innerText(), commandGuidance)
     await button('Inspect step and attempts').press('Enter')
     await inspector.locator('.step-actions p').waitFor()
@@ -4469,8 +4471,7 @@ export async function checkStepActionLayout() {
     for (const stepFailure of [{ ...commandFailure, reason: null }, omittedReasonFailure]) {
       records = [row(5, 'run.failed'), stepFailure, commandAttempt, start]
       await page.setViewportSize({ width: 1280, height: 844 })
-      await page.reload()
-      await page.locator('#map-verify').waitFor()
+      await loadStep('#map-verify')
       assert.equal(await page.locator('.step-actions p').innerText(), commandGuidance)
     }
 
@@ -4484,8 +4485,7 @@ export async function checkStepActionLayout() {
     ] as const) {
       records = [row(5, 'run.failed'), agentFailure, { ...matching, reason: 'nonzero_exit' }, start]
       await page.setViewportSize({ width: 1280, height: 844 })
-      await page.reload()
-      await page.locator('#map-validate').waitFor()
+      await loadStep('#map-validate')
       assert.equal(await page.locator('.step-actions p').innerText(), expected)
     }
 
@@ -4514,8 +4514,7 @@ export async function checkStepActionLayout() {
     ] as const) {
       records = [...caseRecords]
       await page.setViewportSize({ width: 1280, height: 844 })
-      await page.reload()
-      await page.locator('#map-verify').waitFor()
+      await loadStep('#map-verify')
       assert.equal(await page.locator('.step-actions p').innerText(), expected)
       assert.equal(
         await page.locator('.step-actions').getByRole('button', { name: 'Check external actions', exact: true }).count(),
@@ -4643,7 +4642,7 @@ export async function checkStepPaging() {
     }
 
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto(url)
+    await withPatchListing(page, () => page.goto(url))
     await page.locator('#map-manual').waitFor()
 
     assert.equal(await records.count(), 100)
@@ -4677,7 +4676,7 @@ export async function checkStepPaging() {
       transform: document.querySelector<HTMLElement>('.map-plane')?.style.transform,
     }))
 
-    await button('Earlier event page').press('Enter')
+    await withPatchListing(page, () => button('Earlier event page').press('Enter'))
     await page.locator('.timeline-observed').getByText('20 on this page').waitFor()
 
     assert.deepEqual(cursors, [null, 'page-2'])
@@ -4699,7 +4698,7 @@ export async function checkStepPaging() {
     assert.equal(await button('Earlier events').count(), 1)
     await assertUniquePagingNames()
 
-    await button('Earlier event page').press('Enter')
+    await withPatchListing(page, () => button('Earlier event page').press('Enter'))
     await page.locator('#map-match').getByText('Succeeded').waitFor()
 
     assert.deepEqual(cursors, [null, 'page-2', 'page-3'])
@@ -4723,7 +4722,7 @@ export async function checkStepPaging() {
     await inspector.waitFor({ state: 'detached' })
     assert.equal(await button('Latest event page').count(), 1)
 
-    await button('Latest event page').press('Enter')
+    await withPatchListing(page, () => button('Latest event page').press('Enter'))
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
 
     assert.deepEqual(cursors, [null, 'page-2', 'page-3', null])
@@ -4746,7 +4745,7 @@ export async function checkStepPaging() {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       assert(await overview.evaluate(element => element.scrollWidth <= element.clientWidth))
 
-      await button('Earlier event page').press('Enter')
+      await withPatchListing(page, () => button('Earlier event page').press('Enter'))
       await page.locator('.timeline-observed').getByText('20 on this page').waitFor()
       assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
       assert.equal(await title.innerText(), 'match')
@@ -4758,7 +4757,7 @@ export async function checkStepPaging() {
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
       assert(await overview.evaluate(element => element.scrollWidth <= element.clientWidth))
 
-      await button('Latest event page').press('Enter')
+      await withPatchListing(page, () => button('Latest event page').press('Enter'))
       await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
       assert.equal(await button('Steps').getAttribute('aria-pressed'), 'true')
       assert.equal(await title.innerText(), 'match')
@@ -4817,7 +4816,7 @@ export async function checkStepPaging() {
       await route.fulfill({ json: cursor === 'earlier-1' ? activePageTwo : activePageOne })
     })
     await page.route(version, route => route.fulfill({ json: topology }))
-    const during = async (name: string, inspect: () => Promise<void>, click = false) => {
+    const during = (name: string, inspect: () => Promise<void>, click = false) => withPatchListing(page, async () => {
       const before = requests
       let arrive!: () => void
       let release!: () => void
@@ -4834,7 +4833,7 @@ export async function checkStepPaging() {
       } finally {
         release()
       }
-    }
+    })
     const returnFromStep = async () => {
       await during('Latest event page', async () => {
         for (const selector of ['.graph-tabs', '.graph-stage', '.step-overview']) {
@@ -4854,7 +4853,7 @@ export async function checkStepPaging() {
     }
 
     await page.setViewportSize({ width: 1280, height: 844 })
-    await page.goto(url)
+    await withPatchListing(page, () => page.goto(url))
     await page.locator('#map-manual').waitFor()
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
 
@@ -4885,7 +4884,7 @@ export async function checkStepPaging() {
 
     await page.setViewportSize({ width: 375, height: 667 })
     await page.locator('.map-steps').waitFor()
-    await button('Earlier event page').press('Enter')
+    await withPatchListing(page, () => button('Earlier event page').press('Enter'))
     await page.locator('#map-match').getByText('Succeeded').waitFor()
     await returnFromStep()
 
@@ -4907,11 +4906,11 @@ export async function checkStepPaging() {
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
     await checkKeyboardFocus(button('Reload latest'))
 
-    await button('Earlier events').press('Enter')
+    await withPatchListing(page, () => button('Earlier events').press('Enter'))
     await page.locator('#map-match').getByText('Succeeded').waitFor()
     await checkKeyboardFocus(button('Reload latest'))
 
-    await button('Reload latest').press('Enter')
+    await withPatchListing(page, () => button('Reload latest').press('Enter'))
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
     await checkKeyboardFocus(button('Reload latest'))
 
@@ -4926,11 +4925,11 @@ export async function checkStepPaging() {
     await button('Retry page').waitFor()
     await checkKeyboardFocus(button('Retry page'))
     assert.equal(await button('Earlier event page').count(), 0)
-    await button('Retry page').press('Enter')
+    await withPatchListing(page, () => button('Retry page').press('Enter'))
     await page.locator('#map-match').getByText('Succeeded').waitFor()
     await checkKeyboardFocus(page.getByRole('heading', { name: 'Events' }))
 
-    await button('Latest event page').press('Enter')
+    await withPatchListing(page, () => button('Latest event page').press('Enter'))
     await page.locator('.timeline-observed').getByText('100 on this page').waitFor()
     await checkKeyboardFocus(title)
 
@@ -5000,7 +4999,7 @@ export async function checkStepPaging() {
       elements.map(element => (element as HTMLOptionElement).value))
 
     await page.setViewportSize({ width: 1280, height: 844 })
-    await page.goto(url)
+    await withPatchListing(page, () => page.goto(url))
     await selector.waitFor()
     await selector.selectOption('loop@2')
     await page.locator('#map-review').click()
@@ -5010,7 +5009,7 @@ export async function checkStepPaging() {
     assert.match(await page.locator('#map-review').innerText(), /No event/u)
     assert.equal(await button('Earlier event page').count(), 1)
 
-    await button('Earlier event page').press('Enter')
+    await withPatchListing(page, () => button('Earlier event page').press('Enter'))
     await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
 
     assert.equal(await selector.inputValue(), 'loop@2')
@@ -5022,9 +5021,13 @@ export async function checkStepPaging() {
     assert.equal(await button('Earlier event page').count(), 1)
     assert.equal(await button('Latest event page').count(), 1)
 
-    await button('New run on default').press('Enter')
+    const session = origin + '/api/v1/auth/current-session?limit=100'
+    await Promise.all([
+      page.waitForEvent('requestfinished', request => request.url() === session),
+      button('New run on default').press('Enter'),
+    ])
     await button('Start run').waitFor()
-    await page.goBack()
+    await withPatchListing(page, () => page.goBack())
     await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
     await selector.waitFor()
 
@@ -5033,7 +5036,7 @@ export async function checkStepPaging() {
     assert.match(await page.locator('#map-review').innerText(), /No event/u)
     assert.equal(await button('Inspect step and attempts').count(), 0)
 
-    await button('Earlier event page').press('Enter')
+    await withPatchListing(page, () => button('Earlier event page').press('Enter'))
     await page.locator('#map-review').getByText('Succeeded').waitFor()
 
     assert.equal(await selector.inputValue(), 'loop@2')
@@ -5045,7 +5048,7 @@ export async function checkStepPaging() {
     assert.equal(await button('Earlier event page').count(), 0)
     assert.equal(await button('Latest event page').count(), 1)
 
-    await button('Latest event page').press('Enter')
+    await withPatchListing(page, () => button('Latest event page').press('Enter'))
     await page.locator('.timeline-observed').getByText('3 on this page').waitFor()
 
     assert.equal(await selector.inputValue(), 'loop@2')
@@ -5056,7 +5059,7 @@ export async function checkStepPaging() {
     assert.equal(await button('Earlier event page').count(), 1)
     assert.equal(await button('Latest event page').count(), 0)
 
-    await button('Earlier event page').press('Enter')
+    await withPatchListing(page, () => button('Earlier event page').press('Enter'))
     await page.locator('.timeline-observed').getByText('2 on this page').waitFor()
     await selector.selectOption('loop@1')
 
