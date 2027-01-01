@@ -1,5 +1,6 @@
 import asyncio
 import math
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -38,7 +39,12 @@ from kora.db.grant_history import (
 from kora.db.identifiers import IdentifierGenerator
 from kora.db.tables import run, worker
 from kora.db.types import POSTGRESQL, normalise_timestamp
-from kora.db.worker_claim_poll import advance_claim_cursor, claim_candidates
+from kora.db.worker_claim_poll import (
+    MAX_CANDIDATES,
+    advance_claim_cursor,
+    claim_sweep_ceiling,
+    claim_sweep_page,
+)
 from kora.db.worker_claims import unknown_worker_slot
 from kora.engine.attempt_claims import (
     ClaimDecision,
@@ -116,6 +122,7 @@ class ClaimReceiptLookupTiming:
 _CLAIM_RECEIPT_LOOKUP: ContextVar[ClaimReceiptLookupTiming | None] = ContextVar(
     "claim_receipt_lookup", default=None
 )
+_MAX_CACHED_SWEEPS = 1024
 
 
 @contextmanager
@@ -154,6 +161,14 @@ RUNNING_EXPIRY_LATCH: ColumnElement[bool] = and_(
 class ClaimCursor(BoundaryModel):
     claim_cursor: Identifier | None
     claim_cursor_generation: Annotated[StrictInt, Field(ge=0, lt=2**63 - 1)]
+
+
+@dataclass(slots=True, repr=False)
+class ClaimScan:
+    cursor: ClaimCursor
+    candidates: tuple[str, ...]
+    ceiling: str | None
+    legacy: bool = False
 
 
 class ClaimCursorChanged(ValueError):
@@ -216,6 +231,7 @@ class WorkerClaimPoll:
         self.personal_exit = personal_exit if team is None else None
         self.subgraphs = subgraphs and (team is None or team.local_team)
         self.identifiers = identifiers
+        self._ceilings: OrderedDict[str, tuple[int, str]] = OrderedDict()
 
     async def _guard(
         self, connection: AsyncConnection, query: ClaimQuery, principal: Principal
@@ -259,9 +275,10 @@ class WorkerClaimPoll:
         self,
         connection: AsyncConnection,
         query: ClaimQuery,
-        cursor: ClaimCursor,
+        scan: ClaimScan,
         position: str | None,
     ) -> None:
+        cursor = scan.cursor
         if not await advance_claim_cursor(
             connection,
             query.worker_id,
@@ -271,6 +288,10 @@ class WorkerClaimPoll:
             self.clock.now(),
         ):
             raise ClaimCursorChanged()
+        if scan.ceiling is None and len(scan.candidates) == MAX_CANDIDATES:
+            scan.ceiling = await claim_sweep_ceiling(
+                connection, query.runtime, scan.candidates[-1]
+            )
 
     def _runtime(
         self, selected: SelectedClaimNode, expected: str
@@ -498,13 +519,12 @@ class WorkerClaimPoll:
                     context, self.limits.history, self.limits.worker_bytes, proof
                 )
 
-    async def _selected(
+    async def _eligible(
         self,
         attempt_id: str,
         query: ClaimQuery,
         principal: Principal,
-        cursor: ClaimCursor,
-    ) -> ClaimDecision:
+    ) -> tuple[ClaimTarget, SelectedClaim | None] | None:
         async with self.database.read_transaction() as reader:
             await require_sqlite_claim_catalog(reader)
             target = await claim_target(
@@ -526,16 +546,17 @@ class WorkerClaimPoll:
                     lock=False,
                 )
             ):
-                return ClaimDecision(ClaimOutcome.INELIGIBLE)
+                return None
         saved = target.attempt
         now = normalise_timestamp(self.clock.now())
-        legacy = (
+        if (
             saved.worker_id == query.worker_id
             and saved.current_dispatcher_open is None
             and saved.lease_until is not None
             and saved.lease_until > now
-        )
-        if not legacy and self.personal_exit is not None and saved.lease_epoch:
+        ):
+            return target, None
+        if self.personal_exit is not None and saved.lease_epoch:
             if (
                 target.run.status == "cancelled"
                 and saved.runtime == query.runtime == "local"
@@ -547,8 +568,8 @@ class WorkerClaimPoll:
                 await self._retire_interruption(
                     target, query, principal, self.personal_exit
                 )
-            return ClaimDecision(ClaimOutcome.INELIGIBLE)
-        if not legacy and (
+            return None
+        if (
             saved.runtime != query.runtime
             or (
                 saved.status not in ACTIVE_ATTEMPT_STATUSES
@@ -557,17 +578,26 @@ class WorkerClaimPoll:
             or (saved.lease_until is not None and saved.lease_until > now)
             or saved.execution_domain_id not in (None, query.execution_domain_id)
         ):
-            return ClaimDecision(ClaimOutcome.INELIGIBLE)
+            return None
         try:
-            prepared = None if legacy else await self._prepare(target)
-            if (
-                prepared is not None
-                and prepared.snapshot.has_subgraph
-                and not self.subgraphs
-            ):
-                return ClaimDecision(ClaimOutcome.INELIGIBLE)
+            prepared = await self._prepare(target)
         except UnsupportedTeamPolicy:
+            return None
+        if prepared.snapshot.has_subgraph and not self.subgraphs:
+            return None
+        return target, prepared
+
+    async def _reserve(
+        self,
+        attempt_id: str,
+        query: ClaimQuery,
+        principal: Principal,
+        scan: ClaimScan,
+    ) -> ClaimDecision:
+        candidate = await self._eligible(attempt_id, query, principal)
+        if candidate is None:
             return ClaimDecision(ClaimOutcome.INELIGIBLE)
+        target, prepared = candidate
         run_expiry = False
         try:
             async with self.database.transaction() as writer:
@@ -593,7 +623,7 @@ class WorkerClaimPoll:
                 ):
                     await complete(writer.rollback())
                 if decision.outcome is ClaimOutcome.GRANTED:
-                    await self._advance(writer, query, cursor, attempt_id)
+                    await self._advance(writer, query, scan, attempt_id)
                 if decision.outcome in (
                     ClaimOutcome.GRANTED,
                     ClaimOutcome.MAINTAINED,
@@ -610,6 +640,8 @@ class WorkerClaimPoll:
             raise
         if run_expiry:
             await complete(self._finish_expiry(target.run))
+        if decision.outcome is ClaimOutcome.GRANTED:
+            self._remember_ceiling(query, scan)
         if decision.outcome is ClaimOutcome.DEADLINE_CROSSED:
             return await self._settle_deadline_refusal(
                 target, query, principal, prepared
@@ -620,7 +652,7 @@ class WorkerClaimPoll:
         self,
         query: ClaimQuery,
         principal: Principal,
-        cursor: ClaimCursor,
+        scan: ClaimScan,
         position: str | None,
     ) -> ClaimDecision:
         async with self.database.transaction() as writer:
@@ -632,8 +664,9 @@ class WorkerClaimPoll:
             if receipt is not None:
                 await complete(writer.rollback())
                 return ClaimDecision(ClaimOutcome.REDIRECT, redirect=receipt.attempt_id)
-            await self._advance(writer, query, cursor, position)
+            await self._advance(writer, query, scan, position)
             await self._seen(writer, query)
+        self._remember_ceiling(query, scan)
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
 
     async def _replay_facts(
@@ -748,6 +781,63 @@ class WorkerClaimPoll:
         ):
             raise ClaimSourcesRejected()
 
+    async def _scan(
+        self, reader: AsyncConnection, query: ClaimQuery, cursor: ClaimCursor
+    ) -> ClaimScan:
+        legacy = await unknown_worker_slot(reader, query.worker_id, self.clock.now())
+        if legacy is not None:
+            return ClaimScan(cursor, (legacy,), None, legacy=True)
+        saved = self._ceilings.get(query.worker_id)
+        ceiling = None
+        if cursor.claim_cursor is not None and saved is not None:
+            generation, bound = saved
+            if generation <= cursor.claim_cursor_generation:
+                ceiling = bound
+        candidates, ceiling = await claim_sweep_page(
+            reader, query.runtime, cursor.claim_cursor, ceiling
+        )
+        return ClaimScan(cursor, candidates, ceiling)
+
+    def _remember_ceiling(self, query: ClaimQuery, scan: ClaimScan) -> None:
+        if scan.legacy:
+            return
+        worker_id = query.worker_id
+        generation = scan.cursor.claim_cursor_generation + 1
+        saved = self._ceilings.get(worker_id)
+        if saved is not None and saved[0] >= generation:
+            return
+        self._ceilings.pop(worker_id, None)
+        if scan.ceiling is not None:
+            self._ceilings[worker_id] = generation, scan.ceiling
+            if len(self._ceilings) > _MAX_CACHED_SWEEPS:
+                self._ceilings.popitem(last=False)
+
+    async def _select(
+        self, query: ClaimQuery, principal: Principal, scan: ClaimScan
+    ) -> ClaimDecision:
+        position = scan.cursor.claim_cursor if scan.legacy else None
+        for attempt_id in scan.candidates:
+            if not scan.legacy:
+                position = attempt_id
+            try:
+                result = await self._reserve(attempt_id, query, principal, scan)
+            except (ClaimWriterFailed, HistoryWriterFailed):
+                raise
+            except (ClaimSourcesRejected, GrantHistoryRejected) as error:
+                clear_exception_details(error)
+                result = None
+            if result is None:
+                try:
+                    terminal = await self._empty(query, principal, scan, position)
+                except ClaimCursorChanged:
+                    raise_safe(ClaimSourcesRejected())
+                if terminal.outcome is ClaimOutcome.REDIRECT:
+                    return terminal
+                raise_safe(ClaimSourcesRejected())
+            if result.outcome is not ClaimOutcome.INELIGIBLE:
+                return result
+        return await self._empty(query, principal, scan, position)
+
     async def _poll(
         self, query: ClaimQuery, principal: Principal, admit: Callable[[], None] | None
     ) -> ClaimDelivery | None:
@@ -767,59 +857,19 @@ class WorkerClaimPoll:
                 await first_claim_basis_available(reader)
                 if admit is not None:
                     admit()
-            unknown = (
-                None
-                if receipt is not None
-                else await unknown_worker_slot(
-                    reader,
-                    query.worker_id,
-                    self.clock.now(),
-                )
-            )
-            candidates = (
-                ()
-                if receipt is not None
-                else (
-                    (unknown,)
-                    if unknown is not None
-                    else await claim_candidates(
-                        reader, query.runtime, cursor.claim_cursor
-                    )
-                )
-            )
+                scan = await self._scan(reader, query, cursor)
+            else:
+                scan = None
         if timing is not None:
             timing.settled = (asyncio.get_running_loop().time(), receipt is not None)
-        if receipt is not None:
+        if scan is None:
             return await self.replay(query, principal, admit=admit)
-        position = cursor.claim_cursor if unknown is not None else None
-        for attempt_id in candidates:
-            if unknown is None:
-                position = attempt_id
-            try:
-                result = await self._selected(attempt_id, query, principal, cursor)
-            except (ClaimWriterFailed, HistoryWriterFailed):
-                raise
-            except (ClaimSourcesRejected, GrantHistoryRejected) as error:
-                clear_exception_details(error)
-                result = None
-            if result is None:
-                try:
-                    terminal = await self._empty(query, principal, cursor, position)
-                except ClaimCursorChanged:
-                    raise_safe(ClaimSourcesRejected())
-                if terminal.outcome is ClaimOutcome.REDIRECT:
-                    return await self.replay(query, principal)
-                raise_safe(ClaimSourcesRejected())
-            if result.outcome is ClaimOutcome.REDIRECT:
-                return await self.replay(query, principal)
-            if result.outcome is not ClaimOutcome.INELIGIBLE:
-                if result.delivery is not None and self.team is not None:
-                    self.team.require_match(query)
-                return result.delivery
-        result = await self._empty(query, principal, cursor, position)
+        result = await self._select(query, principal, scan)
         if result.outcome is ClaimOutcome.REDIRECT:
             return await self.replay(query, principal)
-        return None
+        if result.delivery is not None and self.team is not None:
+            self.team.require_match(query)
+        return result.delivery
 
     async def poll(
         self,

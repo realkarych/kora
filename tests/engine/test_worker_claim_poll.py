@@ -1,10 +1,12 @@
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from typing import Literal, cast
 
 import pytest
-from sqlalchemy import Connection, delete, event, update
+from sqlalchemy import Connection, delete, event, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.util.concurrency import await_
 
@@ -49,6 +51,7 @@ from tests.engine.claim_support import (
 )
 from tests.engine.test_claim_sources import ALLOWANCE
 from tests.plugins.authentication.support import AuthorityClock
+from tests.support.database_cases import database_cases
 
 __all__ = ["evaluator"]
 
@@ -537,6 +540,7 @@ async def test_poll_traverses_only_32_candidates_then_wraps(
 
     first = await poll.poll(case.query, case.principal)
     traversed = await state(database)
+    arrival = await another_run(database, tail)
     second = await poll.poll(case.query, case.principal)
     third = await poll.poll(
         case.query.model_copy(update={"claim_id": "wrap"}), case.principal
@@ -546,11 +550,82 @@ async def test_poll_traverses_only_32_candidates_then_wraps(
     assert first is None
     assert traversed["worker"][0]["claim_cursor"] == traversed["attempt"][-2]["id"]
     assert len(traversed["attempt_dispatcher"]) == 0
+    assert arrival.binding.attempt_id > tail.binding.attempt_id
     assert second is not None
     assert second.system.attempt_id == tail.binding.attempt_id
     assert third is None
     assert wrapped["worker"][0]["claim_cursor"] is None
     assert len(wrapped["attempt_dispatcher"]) == 1
+
+
+@asynccontextmanager
+async def blocked_attempt(
+    database: Database, case: ClaimCase, blocker: str
+) -> AsyncGenerator[None]:
+    key = attempt.c.id == case.binding.attempt_id
+    if blocker == "row":
+        async with database.transaction() as holder:
+            locked = await holder.scalar(
+                select(attempt.c.id).where(key).with_for_update()
+            )
+            assert locked == case.binding.attempt_id
+            yield
+        return
+    if blocker == "run":
+        async with database.transaction() as holder:
+            await TransitionLocks(holder).acquire_run(case.binding.run.run_id)
+            yield
+        return
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(attempt)
+            .where(key)
+            .values(lease_until=case.clock.now() + timedelta(seconds=120))
+        )
+    try:
+        yield
+    finally:
+        async with database.transaction() as writer:
+            await writer.execute(update(attempt).where(key).values(lease_until=None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replicas", [1, 2])
+@pytest.mark.parametrize(
+    ("database_kind", "blocker"),
+    database_cases(sqlite=("lease",), postgresql=("row", "run")),
+)
+async def test_poll_returns_to_unblocked_attempt_despite_continuous_arrivals(
+    database: Database, evaluator: Evaluator, blocker: str, replicas: int
+) -> None:
+    case = await claim_case(database, evaluator, capacity=4)
+    second = await another_run(database, case)
+    last = await another_run(database, case)
+    polls = [case.poller(database) for _ in range(replicas)]
+    ledger = ConnectionLedger(database)
+    arrivals: list[str] = []
+    deliveries: list[str | None] = []
+
+    async with asyncio.timeout(10):
+        async with blocked_attempt(database, case, blocker):
+            skipped = await polls[0].poll(case.query, case.principal)
+        for number in range(3):
+            arrival = await another_run(database, case)
+            arrivals.append(arrival.binding.attempt_id)
+            query = case.query.model_copy(update={"claim_id": f"fresh-{number}"})
+            poll = polls[(number + 1) % replicas]
+            delivery = await poll.poll(query, case.principal)
+            deliveries.append(delivery.system.attempt_id if delivery else None)
+        after = await state(database)
+
+    assert skipped is not None
+    assert skipped.system.attempt_id == second.binding.attempt_id
+    assert last.binding.attempt_id < arrivals[0] < arrivals[1] < arrivals[2]
+    assert deliveries == [last.binding.attempt_id, None, case.binding.attempt_id]
+    assert after["worker"][0]["claim_cursor"] == case.binding.attempt_id
+    assert len(after["attempt_dispatcher"]) == 3
+    assert ledger.outstanding == database.units_in_flight() == 0
+    assert database.writer_is_free()
 
 
 @pytest.mark.asyncio
@@ -699,16 +774,21 @@ async def test_poll_finishes_expiry_observation_before_returning_without_a_grant
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["snapshot", "cursor"])
+@pytest.mark.parametrize("stage", ["snapshot", "cursor", "wrap"])
 async def test_poll_cancellation_releases_sources_and_rolls_back_tentative_writes(
     database: Database, evaluator: Evaluator, stage: str
 ) -> None:
     case = await claim_case(database, evaluator)
-    before = await state(database)
     poll = poller(database, AuthorityClock())
+    if stage == "wrap":
+        async with blocked_attempt(database, case, "lease"):
+            assert await poll.poll(case.query, case.principal) is None
+        await another_run(database, case)
+    before = await state(database)
     observed, release = asyncio.Event(), asyncio.Event()
     engine = database.reader_engine if stage == "snapshot" else database.writer_engine
     basis_writes: list[str] = []
+    wrapped = retried = None
 
     def pause_native_operation(
         connection: object, cursor: object, statement: str, *arguments: object
@@ -740,9 +820,16 @@ async def test_poll_cancellation_releases_sources_and_rolls_back_tentative_write
             pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
         event.remove(engine.sync_engine, "after_cursor_execute", pause_native_operation)
+    if stage == "wrap":
+        wrapped = await poll.poll(case.query, case.principal)
+        retried = await poll.poll(case.query, case.principal)
 
     assert before == after
     assert len(basis_writes) == int(stage == "cursor")
+    if stage == "wrap":
+        assert wrapped is None
+        assert retried is not None
+        assert retried.system.attempt_id == case.binding.attempt_id
     assert database.units_in_flight() == 0
     assert database.writer_is_free()
 
