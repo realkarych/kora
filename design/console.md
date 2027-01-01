@@ -288,7 +288,7 @@ Choose **Show external actions** to read [recorded outcomes](interfaces.md#inspe
 
 For a Personal `dry_run` receipt, **Actions** identifies the simulation, its step, destination, recorded status, intent digest and node. The panel makes clear that no external request was sent. Use the page observation time. The receipt has no per-action timestamp, approval or external link. Reject a receipt for a different run, a false dry-run flag or a non-null external reference.
 
-For a Personal direct publication, **Actions** retains the underlying status and evidence while showing the recorded publication state (distinguishing newly created drafts or issues from reused, skipped, reconciled, failed or uncertain outcomes) and any GitHub mention-comment state separately from publication. **Personal inbox** displays `published`, `reused` and `reconciled` as confirmed publication states, omits the mention-comment badge when `notification_status` is `none`, and reports `delivered` as a confirmed GitHub mention comment whose recipient delivery is unknown.
+For direct Personal publications, **Actions** shows what happened to the draft or issue and reports any GitHub comment separately. **Personal inbox** marks a new, reused or reconciled publication as confirmed. A failed comment leaves that confirmation intact. The `delivered` status means GitHub confirmed the comment. Kora cannot tell whether recipients received a notification. When no comment was requested, the inbox omits the comment badge.
 
 ### Cancelling a run
 
