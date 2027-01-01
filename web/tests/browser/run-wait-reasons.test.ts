@@ -10,12 +10,13 @@ import type * as Steps from '../../src/stepEvidence.ts'
 
 Object.assign(globalThis, { document: { querySelector: () => null } })
 const { module: { readBrowserRunEvents } } = await runnerImport<typeof Api>('./src/api/runEvents.ts')
-const { module: { failureReason, waitTimedOut } } = await runnerImport<typeof States>('./src/runStates.ts')
+const { module: { attemptOutcome, failureReason, waitTimedOut } } = await runnerImport<typeof States>('./src/runStates.ts')
 const { module: { stepEvidence } } = await runnerImport<typeof Steps>('./src/stepEvidence.ts')
 const { module: { NodeStatus } } = await runnerImport<{
   NodeStatus: FunctionComponent<{ data?: Steps.Evidence | null }>
 }>('./src/GraphCanvas.tsx')
-const { module: { EventDetails } } = await runnerImport<{
+const { module: { AttemptOutcome, EventDetails } } = await runnerImport<{
+  AttemptOutcome: FunctionComponent<{ events: RunEvent[]; attempt: string; card?: boolean }>
   EventDetails: FunctionComponent<{ event: RunEvent }>
 }>('./src/EventInspector.tsx')
 
@@ -126,4 +127,38 @@ await test('a page with both admission waits and workspace_unavailable Git failu
   assert.deepEqual(result.page.items, [gitFailed, waited])
   assert.equal(failureReason(gitFailed, result.page.items), 'workspace_unavailable')
   assert.equal(failureReason(waited, result.page.items), null)
+})
+
+await test('attempt outcomes surface each attempt reason without borrowing across attempts or empty pages', () => {
+  const first = 'att_' + '1'.repeat(26)
+  const second = 'att_' + '2'.repeat(26)
+  const active = 'att_' + '3'.repeat(26)
+  const missing = 'att_' + '4'.repeat(26)
+  const pageEvents: RunEvent[] = [
+    { ...wait, id: 'event_' + '9'.repeat(26), kind: 'node.failed', attempt_id: second, reason: null },
+    { ...wait, id: 'event_' + '8'.repeat(26), kind: 'attempt.failed', attempt_id: second, reason: 'harness_error' },
+    { ...wait, id: 'event_' + '7'.repeat(26), kind: 'attempt.failed', attempt_id: first, reason: 'artifact_invalid' },
+    { ...wait, id: 'event_' + '6'.repeat(26), kind: 'attempt.claimed', attempt_id: active, reason: null },
+  ]
+  const isolated: RunEvent[] = [
+    { ...wait, id: 'event_' + '9'.repeat(26), kind: 'node.failed', attempt_id: second, reason: null },
+    { ...wait, id: 'event_' + '7'.repeat(26), kind: 'attempt.failed', attempt_id: first, reason: 'artifact_invalid' },
+  ]
+
+  const secondCard = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: second, card: true }))
+  const firstSummary = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: first }))
+  const unsettled = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: active, card: true }))
+  const absent = renderToStaticMarkup(createElement(AttemptOutcome, { events: pageEvents, attempt: missing }))
+
+  assert.deepEqual(attemptOutcome(pageEvents, second), { state: 'failed', reason: 'harness_error' })
+  assert.deepEqual(attemptOutcome(pageEvents, first), { state: 'failed', reason: 'artifact_invalid' })
+  assert.deepEqual(attemptOutcome(isolated, second), { state: 'failed', reason: null })
+  assert.equal(attemptOutcome(pageEvents, active), null)
+  assert.equal(attemptOutcome(pageEvents, missing), null)
+  assert.match(secondCard, /Failed.*Reason harness_error/u)
+  assert.doesNotMatch(secondCard, /<strong|<code/u)
+  assert.match(firstSummary, /Failed.*Reason <code>artifact_invalid<\/code>/u)
+  assert.doesNotMatch(firstSummary, new RegExp(first, 'u'))
+  assert.equal(unsettled, '')
+  assert.equal(absent, '')
 })

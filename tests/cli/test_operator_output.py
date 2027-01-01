@@ -12,7 +12,7 @@ from kora.cli.output import safe_text
 from kora.cli.parameters import run_parameter_issue, trigger_parameters
 from kora.ir.json import JsonObject
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
-from kora.models.errors import ApiErrorCode
+from kora.models.errors import ApiError, ApiErrorCode, ApiErrorEnvelope, EmptyDetails
 from tests.cli.process import kora
 from tests.client.support import CREDENTIAL, Reader, Writer, peer, read_request, reply
 from tests.engine.approval_cost_support import coverage
@@ -136,6 +136,13 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
             b"Saved results require a successful run and transcript access.\n",
         ),
         (
+            ["result", RUN],
+            ApiErrorCode.UNAVAILABLE,
+            b"HTTP/1.1 503 Service Unavailable",
+            b"Result unavailable. Retry this read. If it persists, check stored "
+            b"artifacts and any changed command profiles.\n",
+        ),
+        (
             SET_DEFAULT,
             ApiErrorCode.CONFLICT,
             b"HTTP/1.1 409 Conflict",
@@ -208,7 +215,19 @@ async def test_api_hints_are_command_specific_and_only_on_human_stderr() -> None
         cases.append((command, ApiErrorCode.VALIDATION, b"HTTP/1.1 422 Invalid", b""))
 
     for command, code, status, hint in cases:
-        error = definitive_error(code, request_id="req_saved")
+        error = (
+            ApiErrorEnvelope(
+                error=ApiError(
+                    code=code,
+                    message="Required service is unavailable.",
+                    retryable=True,
+                    details=EmptyDetails(),
+                    request_id="req_saved",
+                )
+            )
+            if code is ApiErrorCode.UNAVAILABLE
+            else definitive_error(code, request_id="req_saved")
+        )
         body = error.model_dump_json(indent=2).encode()
 
         human, machine = await cli_outputs(command, body, status)

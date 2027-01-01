@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { runnerImport } from 'vite'
 import type * as Api from '../../src/api/runReview.ts'
 
-const { module: { exchangeReview, parseReview } } = await runnerImport<typeof Api>('./src/api/runReview.ts')
+const { module: { classifyReviewFailure, exchangeReview, parseReview, reconcileReviewReceipt, ReviewRefusal } } = await runnerImport<typeof Api>('./src/api/runReview.ts')
 const scope = { namespace: 'default', run: 'run_' + '1'.repeat(26), version: 'gv_' + '2'.repeat(26),
   marker: 'a'.repeat(64), expire: () => assert.fail(), onAccessLost: () => assert.fail() }
 const report = {
@@ -21,9 +21,11 @@ await test('run review retains incomplete spend and routes a queue wait to an op
 
   assert.equal(view.spend, 'Total unknown · Known USD 0.4')
   assert.equal(view.waits[0]?.owner, 'Operator')
+  assert.equal(view.timing.period, 'Incomplete timing data')
   assert.equal(view.timing.humanMinutes, null)
   assert.equal(view.operator, false)
   assert.equal(view.outcomes, null)
+  assert.equal(parseReview(scope, { ...snapshot, partial: false }).timing.period, 'Selected run')
 })
 
 await test('the server supplies review outcomes independently of the graph name', () => {
@@ -269,3 +271,384 @@ await test('judge questions count printable code points and commands clear inact
     include_output: false, include_input: true, criterion: null })
   assert.deepEqual(disabled, { ...enabled, enabled: false, include_input: false })
 })
+
+await test('recordedTask comes only from assessments or remarks on this run without inventing values', () => {
+  const savedAssessment = { task_id: 'ticket-42', step: 'route', checker: 'a'.repeat(64), rubric: 'field_equals.v1',
+    check: 'pass', reason: null, judge: 'not_selected', judge_microusd: null, model: null, needs_human_review: false }
+  const savedRemark = { task_id: 'ticket-99', attempt_id: 'att_' + '1'.repeat(26), reason: 'manual', step: 'route' }
+
+  const empty = parseReview(scope, { ...report, can_review: true, entries: [] })
+  const fromAssessment = parseReview(scope, { ...report, can_review: true,
+    entries: [{ ...entry, action: 'assess', assessment: savedAssessment }] })
+  const fromRemark = parseReview(scope, { ...report, can_review: true,
+    entries: [{ ...entry, action: 'remark', remark: savedRemark }] })
+  const mixed = parseReview(scope, { ...report, can_review: true,
+    entries: [{ ...entry, action: 'assess', assessment: savedAssessment }, { ...entry, action: 'remark', remark: savedRemark }] })
+
+  assert.equal(empty.recordedTask, null)
+  assert.deepEqual(empty.entryKeys, [])
+  assert.equal(fromAssessment.recordedTask, 'ticket-42')
+  assert.equal(fromRemark.recordedTask, 'ticket-99')
+  assert.equal(mixed.recordedTask, null)
+})
+
+await test('insufficient evidence assessments are counted as unknown rather than scored', () => {
+  const oversized = { task_id: 'ticket-42', step: 'route', checker: 'a'.repeat(64), rubric: 'step_review.v1',
+    check: 'pass', reason: null, judge: 'insufficient_evidence', citation: null, judge_microusd: null,
+    model: null, needs_human_review: true }
+
+  const view = parseReview(scope, { ...report, can_review: true,
+    entries: [{ ...entry, action: 'assess', assessment: oversized }] })
+
+  assert.deepEqual(view.assessments[0]?.coverage, { eligible: 1, selected: 1, scored: 0, unknown: 1, notSelected: 0 })
+})
+
+await test('read_budget_exceeded distinguishes unsaved operations, stop, judge_settings, saved POST commands and ordinary 409 conflicts', async () => {
+  const budget = { error: { code: 'API002', message: 'limit', retryable: false, details: { reason: 'read_budget_exceeded' } } }
+  const conflict = { error: { code: 'API002', message: 'conflict', retryable: false } }
+  const replies = [budget, budget, budget, budget, budget, budget, budget, conflict]
+  Object.assign(globalThis, {
+    document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () =>
+      Promise.resolve(Response.json(replies.shift(), { status: 409 })) },
+  })
+  const signal = new AbortController().signal
+
+  const getBudget = exchangeReview(scope, signal)
+  const previewBudget = exchangeReview(scope, signal, { key: 'k0', operation: { action: 'matrix_preview' } })
+  const draftBudget = exchangeReview(scope, signal, { key: 'kd', operation: { action: 'draft' } })
+  const stopBudget = exchangeReview(scope, signal, { key: 'ks', operation: { action: 'stop', benchmark_key: 'k2' } })
+  const settingsBudget = exchangeReview(scope, signal, { key: 'kj', operation: { action: 'judge_settings' } })
+  const postBudget = exchangeReview(scope, signal, { key: 'k1', operation: { action: 'assess' } })
+  const runBudgetReply = exchangeReview(scope, signal, { key: 'k2', operation: { action: 'matrix_run' } })
+  const getConflict = exchangeReview(scope, signal)
+
+  await Promise.all([
+    assert.rejects(getBudget, { status: 409, reason: 'read_budget_exceeded',
+      message: 'Review timed out or exceeded the response limit. Retry in a moment.' }),
+    assert.rejects(previewBudget, { status: 409, reason: 'read_budget_exceeded',
+      message: 'Review timed out or exceeded the response limit. Retry in a moment.' }),
+    assert.rejects(draftBudget, { status: 409, reason: 'read_budget_exceeded',
+      message: 'Review timed out or exceeded the response limit. Retry in a moment.' }),
+    assert.rejects(stopBudget, { status: 409, reason: 'read_budget_exceeded',
+      message: 'Stop timed out or exceeded the response limit. Refresh review to check whether the benchmark stopped before retrying.' }),
+    assert.rejects(settingsBudget, { status: 409, reason: 'read_budget_exceeded',
+      message: 'AI judge settings timed out or exceeded the response limit. Refresh review to check the current settings before retrying with the same request key.' }),
+    assert.rejects(postBudget, { status: 409, reason: 'read_budget_exceeded',
+      message: 'Review timed out or exceeded the response limit. Refresh review to check for a saved entry before retrying with the same request key.' }),
+    assert.rejects(runBudgetReply, { status: 409, reason: 'read_budget_exceeded',
+      message: 'Review timed out or exceeded the response limit. Refresh review to check for a saved entry before retrying with the same request key.' }),
+    assert.rejects(getConflict, { status: 409, reason: null,
+      message: 'Review conflict. Refresh to check for changes before retrying.' }),
+  ])
+})
+
+await test('reconcileReviewReceipt applies confirmed stop progress, assessment, settings and ignores superseded replays', () => {
+  const scores = ['code', 'baseline'].map((variant_id, index) => ({
+    variant_id, version_id: index ? scope.version : null, profile: null,
+    pass_rate: 1, first_round_pass: 1, all_round_stability: 1, incomplete: 0,
+    defect_masked: false, pareto: !index, usd_estimate: '0', known_usd: '0',
+    human_minutes: null, tokens: index ? 10 : 0, latency_ms: 10,
+  }))
+  const runningMatrix = { mode: 'recorded', checker: 'ci_decision.v1', baseline: 'baseline',
+    state: 'running', completed: 0, trials: 2, scores, rows: [] }
+  const cancelledMatrix = { ...runningMatrix, state: 'cancelled', completed: 1 }
+  const pairScores = ['code', 'graph', 'candidate'].map(variant => ({
+    variant, version: variant === 'code' ? 'plain.v1' : scope.version,
+    passed: 1, human_minutes: '0', usd_estimate: '0', known_usd: '0',
+  }))
+  const runningPair = { checker: 'ci_decision.v1', plan_digest: 'b'.repeat(64), trials: 2,
+    scores: pairScores, cases: [{ case_id: 'c1', repeat: 1, code: 'pass', graph: 'pass', candidate: 'pass', change: 'still_passing' }],
+    state: 'running', reason: 'partial' }
+  const cancelledPair = { ...runningPair, state: 'cancelled', reason: 'stopped' }
+  const cause = { cause_id: 'a'.repeat(64), runs: [scope.run], attempts: 1, tasks: 1, step: 'route',
+    status: 'hypothesis', reason: 'wrong_action', proposed_change: null, allowed_changes: [], follow_up: null }
+  const secondCause = { ...cause, cause_id: 'c'.repeat(64), status: 'confirmed' }
+  const initial = parseReview(scope, {
+    ...report, can_review: true, judge_settings: settings, evidence_expires_at: '2099-01-03T00:00:00.000000Z',
+    causes: [cause, secondCause], entries: [
+      { ...entry, action: 'matrix_run', key: 'm-1', matrix: runningMatrix },
+      { ...entry, action: 'benchmark', key: 'p-1', comparison: runningPair },
+      { ...entry, action: 'confirm', key: 'c-old', cause_id: secondCause.cause_id, at: '2026-12-29T10:00:00.000000Z' },
+    ],
+  })
+  const nextSettings = { ...settings, enabled: true, destination: 'router', include_output: true,
+    criterion: 'Valid?', revision: 'd'.repeat(64) }
+  const savedAssess = { task_id: 'task-1', step: 'route', checker: 'a'.repeat(64), rubric: 'field_equals.v1',
+    check: 'pass', reason: null, judge: 'not_selected', judge_microusd: null, model: null, needs_human_review: false }
+
+  const afterSettings = reconcileReviewReceipt(scope, initial, 'judge_settings',
+    { action: 'judge_settings' }, { judge_settings: nextSettings })
+  const afterMatrixStop = reconcileReviewReceipt(scope, afterSettings, 'stop',
+    { action: 'stop', benchmark_key: 'm-1' }, { entry: { key: 'stop-1', at: '2026-12-29T10:01:00.000000Z',
+      expires_at: '2099-01-01T00:00:00.000000Z', matrix: cancelledMatrix } })
+  const afterPairStop = reconcileReviewReceipt(scope, afterMatrixStop, 'stop',
+    { action: 'stop', benchmark_key: 'p-1' }, { entry: { key: 'stop-2', at: '2026-12-29T10:05:00.000000Z',
+      expires_at: '2099-01-02T00:00:00.000000Z', comparison: cancelledPair } })
+  const afterAssess = reconcileReviewReceipt(scope, afterPairStop, 'assess',
+    { action: 'assess', task_id: 'task-1' }, { entry: { key: 'assess-1', at: '2026-12-29T10:03:00.000000Z', assessment: savedAssess } })
+  const afterReject = reconcileReviewReceipt(scope, afterAssess, 'reject',
+    { action: 'reject', cause_id: cause.cause_id }, { entry: { key: 'reject-1', at: '2026-12-29T10:04:00.000000Z' } })
+  const afterStaleReplay = reconcileReviewReceipt(scope, afterReject, 'confirm',
+    { action: 'confirm', cause_id: cause.cause_id }, { entry: { key: 'confirm-old', at: '2026-12-29T10:03:30.000000Z' } })
+  const afterSameTimeConfirm = reconcileReviewReceipt(scope, afterStaleReplay, 'confirm',
+    { action: 'confirm', cause_id: cause.cause_id }, { entry: { key: 'confirm-tie', at: '2026-12-29T10:04:00.000000Z' } })
+  const afterRecoveredReject = reconcileReviewReceipt(scope, afterSameTimeConfirm, 'reject',
+    { action: 'reject', cause_id: secondCause.cause_id }, { entry: { key: 'reject-2', at: '2026-12-29T10:02:00.000000Z' } })
+
+  assert.deepEqual(afterSettings?.settings, nextSettings)
+  assert.ok(afterMatrixStop)
+  assert.equal(afterMatrixStop.expires, Date.parse('2099-01-01T00:00:00.000000Z'))
+  assert.deepEqual(afterMatrixStop.running, ['p-1'])
+  const [stoppedMatrix] = afterMatrixStop.matrices
+  assert.ok(stoppedMatrix)
+  assert.equal(stoppedMatrix.state, 'cancelled')
+  assert.equal(stoppedMatrix.completed, 1)
+  assert.ok(afterPairStop)
+  assert.equal(afterPairStop.expires, Date.parse('2099-01-01T00:00:00.000000Z'))
+  assert.deepEqual(afterPairStop.running, [])
+  const [stoppedPair] = afterPairStop.comparisons
+  assert.ok(stoppedPair)
+  assert.match(stoppedPair.decision, /cancelled · stopped/u)
+  assert.equal(afterAssess?.recordedTask, 'task-1')
+  assert.equal(afterAssess.assessments.length, 1)
+  assert.equal(afterReject?.causes[0]?.status, 'rejected')
+  assert.equal(afterStaleReplay?.causes[0]?.status, 'rejected')
+  assert.equal(afterSameTimeConfirm?.causes[0]?.status, 'rejected')
+  assert.equal(afterRecoveredReject?.causes[1]?.status, 'rejected')
+  assert.throws(() => parseReview(scope, {
+    ...report, evidence_expires_at: null,
+    entries: [{ ...entry, action: 'stop', key: 'expired-entry', expires_at: '2001-02-01T00:00:00.000000Z' }],
+  }))
+})
+
+await test('classifyReviewFailure consolidates auth, definitive refusals, transient statuses and real unreadable POST decoders', async () => {
+  const doc = { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null }
+  const capture = async (reply: () => Promise<Response>, command?: { key: string; operation: object }) => {
+    Object.assign(globalThis, {
+      document: doc,
+      window: { location: new URL('http://127.0.0.1:8100'), fetch: reply },
+    })
+    return exchangeReview(scope, new AbortController().signal, command).catch((error: unknown) => error)
+  }
+  const assess = { key: 'k-post', operation: { action: 'assess' } }
+  const network = await capture(() => Promise.reject(new TypeError('offline')), assess)
+  const truncatedJson = await capture(() => Promise.resolve(
+    new Response('{"run_id":', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  ), assess)
+  const wrongContentType = await capture(() => Promise.resolve(
+    new Response('<html>ok</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+  ), assess)
+  const emptyBody = await capture(() => Promise.resolve(
+    new Response('', { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  ), assess)
+  const oversized = await capture(() => Promise.resolve(
+    new Response('x'.repeat(524289), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+  ), assess)
+  const wrongReceipt = await capture(() => Promise.resolve(
+    Response.json({ run_id: scope.run, key: 'different' }),
+  ), assess)
+  const unexpectedCreated = await capture(() => Promise.resolve(
+    Response.json({ run_id: scope.run, key: 'k-post' }, { status: 201 }),
+  ), assess)
+  const cases: [unknown, 'GET' | 'POST', string][] = [
+    [new ReviewRefusal(401, 'POST'), 'POST', 'expired'],
+    [new ReviewRefusal(403, 'GET'), 'GET', 'denied'],
+    [new ReviewRefusal(404, 'POST'), 'POST', 'missing'],
+    [new ReviewRefusal(422, 'POST'), 'POST', 'definitive'],
+    [new ReviewRefusal(422, 'GET'), 'GET', 'invalid'],
+    [new ReviewRefusal(400, 'POST'), 'POST', 'definitive'],
+    [new ReviewRefusal(409, 'POST', null), 'POST', 'definitive'],
+    [new ReviewRefusal(409, 'GET', null), 'GET', 'definitive'],
+    [new ReviewRefusal(409, 'POST', 'read_budget_exceeded', 'matrix_run'), 'POST', 'transient'],
+    [new ReviewRefusal(408, 'GET'), 'GET', 'transient'],
+    [new ReviewRefusal(429, 'POST'), 'POST', 'transient'],
+    [new ReviewRefusal(500, 'GET'), 'GET', 'transient'],
+    [new ReviewRefusal(502, 'GET'), 'GET', 'transient'],
+    [new ReviewRefusal(503, 'POST'), 'POST', 'transient'],
+    [new ReviewRefusal(504, 'POST'), 'POST', 'transient'],
+    [network, 'POST', 'transient'],
+    [truncatedJson, 'POST', 'transient'],
+    [truncatedJson, 'GET', 'invalid'],
+    [wrongContentType, 'POST', 'transient'],
+    [wrongContentType, 'GET', 'invalid'],
+    [emptyBody, 'POST', 'transient'],
+    [emptyBody, 'GET', 'invalid'],
+    [oversized, 'POST', 'transient'],
+    [oversized, 'GET', 'invalid'],
+    [wrongReceipt, 'POST', 'transient'],
+    [wrongReceipt, 'GET', 'invalid'],
+    [unexpectedCreated, 'POST', 'transient'],
+    [unexpectedCreated, 'GET', 'invalid'],
+  ]
+
+  const actual = cases.map(([error, method]) => classifyReviewFailure(error, scope.marker, method))
+  doc.cookie = 'kora_csrf=' + 'b'.repeat(64)
+  const changed = classifyReviewFailure(truncatedJson, scope.marker, 'POST')
+
+  assert.deepEqual(actual, cases.map(([, , expected]) => expected))
+  assert.equal(changed, 'expired')
+})
+
+await test('identity change expires the session immediately at stalled 403 and 200 headers', async () => {
+  const stalled = (status: number) => new Response(new ReadableStream({ start() { return undefined } }),
+    { status, headers: { 'Content-Type': 'application/json' } })
+  const events: string[] = []
+  const session = { ...scope, expire: () => events.push('expired'), onAccessLost: () => events.push('denied') }
+  const doc = { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null }
+  let releaseHeaders!: (response: Response) => void
+  Object.assign(globalThis, {
+    document: doc,
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () => new Promise<Response>(resolve => {
+      releaseHeaders = resolve
+    }) },
+  })
+
+  const changedOn403 = exchangeReview(session, new AbortController().signal)
+  doc.cookie = 'kora_csrf=' + 'b'.repeat(64)
+  releaseHeaders(stalled(403))
+  await assert.rejects(changedOn403, { status: 401 })
+
+  doc.cookie = 'kora_csrf=' + scope.marker
+  const changedOn200 = exchangeReview(session, new AbortController().signal)
+  doc.cookie = 'kora_csrf=' + 'c'.repeat(64)
+  releaseHeaders(stalled(200))
+  await assert.rejects(changedOn200, { status: 401 })
+
+  doc.cookie = 'kora_csrf=' + scope.marker
+  const cancelled = new AbortController()
+  const abortedOnChange = exchangeReview(session, cancelled.signal)
+  doc.cookie = 'kora_csrf=' + 'd'.repeat(64)
+  cancelled.abort()
+  releaseHeaders(stalled(403))
+  await assert.rejects(abortedOnChange, { reason: 'cancelled' })
+
+  assert.deepEqual(events, ['expired', 'expired'])
+})
+
+await test('a 403 notifies access loss promptly on an active request but never after caller cancellation', async () => {
+  const stalled = (status: number) => new Response(new ReadableStream({ start() { return undefined } }),
+    { status, headers: { 'Content-Type': 'application/json' } })
+  const events: string[] = []
+  const session = { ...scope, expire: () => events.push('expired'), onAccessLost: () => events.push('denied') }
+  const active = new AbortController()
+  const activeUnauth = new AbortController()
+  const cancelled = new AbortController()
+  const cancelledUnauth = new AbortController()
+  Object.assign(globalThis, {
+    document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () => Promise.resolve(stalled(403)) },
+  })
+
+  const promptDenial = exchangeReview(session, active.signal)
+  await assert.rejects(promptDenial, { status: 403, message: 'Check Operator and transcript access.' })
+
+  Object.assign(globalThis, {
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () => Promise.resolve(stalled(401)) },
+  })
+  const promptExpiry = exchangeReview(session, activeUnauth.signal)
+  await assert.rejects(promptExpiry, { status: 401 })
+
+  Object.assign(globalThis, {
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () => {
+      cancelled.abort()
+      return Promise.resolve(stalled(403))
+    } },
+  })
+  const abortedDenial = exchangeReview(session, cancelled.signal)
+  await assert.rejects(abortedDenial, { reason: 'cancelled' })
+
+  Object.assign(globalThis, {
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () => {
+      cancelledUnauth.abort()
+      return Promise.resolve(stalled(401))
+    } },
+  })
+  const abortedExpiry = exchangeReview(session, cancelledUnauth.signal)
+  await assert.rejects(abortedExpiry, { reason: 'cancelled' })
+
+  assert.deepEqual(events, ['denied', 'expired'])
+})
+
+await test('interrupted response streams preserve transient 200, deny 403 and preserve definitive 422 for GET and POST', async () => {
+  const broken = (status: number) => new Response(new ReadableStream({
+    pull(controller) { controller.error(new TypeError('stream dropped')) },
+  }), { status, headers: { 'Content-Type': 'application/json' } })
+  const events: string[] = []
+  const session = { ...scope, expire: () => events.push('expired'), onAccessLost: () => events.push('denied') }
+  const replies = [broken(200), broken(403), broken(422), broken(422), broken(500)]
+  Object.assign(globalThis, {
+    document: { cookie: 'kora_csrf=' + scope.marker, querySelector: () => null },
+    window: { location: new URL('http://127.0.0.1:8100'), fetch: () => Promise.resolve(replies.shift()) },
+  })
+  const signal = new AbortController().signal
+
+  const interrupted = exchangeReview(session, signal)
+  const denied = exchangeReview(session, signal)
+  const invalidGet = exchangeReview(session, signal)
+  const invalidPost = exchangeReview(session, signal, { key: 'k-422', operation: { action: 'matrix_run' } })
+  const serverError = exchangeReview(session, signal)
+
+  await assert.rejects(interrupted, { reason: 'stream' })
+  await assert.rejects(denied, { status: 403, message: 'Check Operator and transcript access.' })
+  await assert.rejects(invalidGet, { status: 422,
+    message: 'Review timing unavailable. Ask an operator to check the saved event order for this version.' })
+  const postError = await invalidPost.catch((error: unknown) => error)
+  assert(postError instanceof ReviewRefusal)
+  assert.equal(postError.status, 422)
+  assert.equal(classifyReviewFailure(postError, scope.marker, 'POST'), 'definitive')
+  await assert.rejects(serverError, { status: 500, message: 'Service unavailable. Refresh review and retry.' })
+  assert.deepEqual(events, ['denied'])
+})
+
+const local = { ...settings, enabled: true, destination: 'personal_pi_v1', include_output: true, criterion: 'Correct?' }
+const step = { action: 'assess', judge_revision: settings.revision }
+const ci = { action: 'assess', judge: true }
+
+for (const [name, operation, saved, duration] of [
+  ['read', undefined, null, 6500],
+  ['benchmark', { action: 'benchmark' }, local, 17000],
+  ['save settings', { action: 'judge_settings' }, local, 17000],
+  ['skip', { action: 'assess', judge: false }, null, 17000],
+  ['disabled', step, settings, 17000],
+  ['remote', step, { ...local, destination: 'remote' }, 17000],
+  ['prefixed remote', step, { ...local, destination: 'personal_remote' }, 17000],
+  ['team', ci, null, 17000],
+  ['step pi', step, local, 40000],
+  ['step codex', step, { ...local, destination: 'personal_codex_v1' }, 40000],
+  ['step claude', step, { ...local, destination: 'personal_claude_v1' }, 40000],
+  ['CI', ci, null, 40000],
+  ['caller abort', step, local, 100],
+] as const) {
+  await test(`review deadline for ${name}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const secure = name === 'team' || name === 'CI'
+    const cookie = (secure ? '__Host-kora_csrf=' : 'kora_csrf=') + scope.marker
+    const location = new URL(secure ? 'https://127.0.0.1:8100' : 'http://127.0.0.1:8100')
+    const calls: AbortSignal[] = []
+    Object.assign(globalThis, {
+      document: { cookie, querySelector: () => name === 'team' ? { getAttribute: () => 'oidc' } : null },
+      window: { location, fetch: (_path: string, init: RequestInit) => {
+        const signal = init.signal
+        assert.ok(signal)
+        calls.push(signal)
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener('abort', () => { reject(new Error()) })
+        })
+      } },
+    })
+    const caller = new AbortController()
+    const command = operation && { key: 'test', operation }
+    if (name === 'caller abort') setTimeout(() => { caller.abort() }, duration)
+
+    const request = exchangeReview(scope, caller.signal, command, saved)
+    t.mock.timers.tick(duration - 1)
+    const pending = calls[0]?.aborted === false
+    t.mock.timers.tick(1)
+
+    assert.equal(pending, true)
+    assert.equal(calls[0]?.aborted, true)
+    await assert.rejects(request)
+    assert.equal(calls.length, 1)
+  })
+}

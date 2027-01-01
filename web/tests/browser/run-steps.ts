@@ -189,6 +189,57 @@ async function inspectSteps(page: Page, width: number, directory: string) {
   await page.keyboard.press('Escape')
 }
 
+async function inspectAttemptOutcomes(page: Page, show: (events: typeof latest) => void, reads: string[]) {
+  const opener = page.locator('.run-steps').getByRole('button', { name: 'Inspect step ' + node })
+  const dialog = page.getByRole('dialog')
+  const retryFailed = { ...row(8, 'node.failed', node, retry), at: '2026-12-16T09:00:00.123456Z' }
+  const retryAttempt = { ...row(7, 'attempt.failed', node, retry), at: '2026-12-16T08:59:59.123456Z', reason: 'harness_error' }
+  const firstAttempt = { ...row(6, 'attempt.failed', node, first), at: '2026-12-16T08:59:00.123456Z', reason: 'artifact_invalid' }
+  show([retryFailed, retryAttempt, firstAttempt, ready])
+
+  await page.getByRole('button', { name: 'Reload latest' }).click()
+  await page.locator('.run-steps').getByText('Failed', { exact: true }).waitFor()
+  const before = reads.length
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 640 })
+    await opener.press('Enter')
+    await dialog.getByRole('heading', { name: 'Node instance' }).waitFor()
+
+    const choices = dialog.getByRole('button', { name: /Inspect attempt/u })
+    assert.deepEqual(await choices.locator('strong').allTextContents(), ['node.failed', 'attempt.failed'])
+    assert.deepEqual(await dialog.locator('.relation code').allTextContents(), [retry, first])
+    assert.match(await choices.first().innerText(), /Failed[\s\S]*Reason harness_error/u)
+    assert.match(await choices.last().innerText(), /Failed[\s\S]*Reason artifact_invalid/u)
+    assert.equal(await dialog.locator('.step-actions p').innerText(),
+      'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.')
+    assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth))
+
+    await choices.first().press('Enter')
+    await dialog.getByRole('heading', { name: 'Attempt', exact: true }).waitFor()
+
+    const summary = dialog.locator('.attempt-outcome-summary')
+    assert.match(await summary.innerText(), /Failed[\s\S]*Reason harness_error/u)
+    assert.equal(await dialog.locator('.step-actions p').innerText(),
+      'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.')
+    assert(await dialog.evaluate(element => {
+      const top = element.querySelector('.attempt-outcome-summary')?.getBoundingClientRect()
+      const eventsHeading = element.querySelector('h3')?.getBoundingClientRect()
+      return top && eventsHeading && top.bottom <= eventsHeading.top && element.scrollWidth <= element.clientWidth
+    }))
+    assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
+    assert(!(await summary.innerText()).includes(retry))
+
+    await dialog.getByRole('button', { name: /Node instance/u }).press('Enter')
+    await dialog.getByRole('button', { name: /Inspect attempt/u }).filter({ hasText: first }).press('Enter')
+
+    assert.match(await summary.innerText(), /Failed[\s\S]*Reason artifact_invalid/u)
+    assert.equal(await dialog.locator('.step-actions').count(), 0)
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'detached' })
+  }
+  assert.equal(reads.length, before)
+}
+
 async function claimedSteps(page: Page, show: (events: typeof latest) => void) {
   const steps = page.locator('.run-steps li')
   const claim = page.locator('.run-steps').getByText('Attempt claimed', { exact: true })
@@ -791,6 +842,7 @@ export async function runStepChecks(directory: string) {
 
     assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
     assert(await dialog.getByText('No events for this attempt on this page.').isVisible())
+    assert.equal(await dialog.locator('.attempt-outcome-summary').count(), 0)
     assert.deepEqual(await dialog.locator('li code').allTextContents(), [])
     assert.deepEqual(await page.locator('.run-steps li code').allTextContents(), [node])
 
@@ -800,11 +852,16 @@ export async function runStepChecks(directory: string) {
     assert.equal(await dialog.locator('.inspected-id').textContent(), retry)
     assert.deepEqual(reads, ['?limit=20', '?limit=20&cursor=older', '?limit=20'])
 
-    await page.clock.resume()
     await dialog.getByRole('button', { name: 'Close details' }).press('Enter')
     await opener.waitFor()
 
     assert(await opener.evaluate(button => button === document.activeElement))
+
+    await inspectAttemptOutcomes(page, events => { items = events }, reads)
+    items = latest
+    await page.getByRole('button', { name: 'Reload latest' }).click()
+    await page.locator('.run-steps').getByText('Queued · waiting on system').first().waitFor()
+    await page.clock.resume()
 
     await checkReturnDenial(page, opener, dialog)
     await page.getByRole('button', { name: 'Earlier events' }).press('Enter')

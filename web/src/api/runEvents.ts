@@ -292,7 +292,7 @@ function localFailure(error: unknown, requestId: string | null): ReadFailure {
 }
 
 export type BrowserSession = { marker: string; expire: () => void; onAccessLost?: () => void }
-export type Exchange = { requestId: string | null; errorText: string | null; session?: BrowserSession & { signal?: AbortSignal } }
+export type Exchange = { requestId: string | null; errorText: string | null; status?: number; session?: BrowserSession & { signal?: AbortSignal } }
 
 export function apiFailure(
   status: number, error: unknown, exchange: Exchange, token?: string,
@@ -311,6 +311,7 @@ export async function readResponse(
 ): Promise<Response> {
   const response = await fetchPage().catch(() => { throw new RunEventsFailure('connection') })
   const { session } = exchange
+  exchange.status = response.status
   exchange.requestId = safeCorrelation(response.headers.get('x-request-id'), token ?? session?.marker)
   try {
     if (response.status === 401 && session && !session.signal?.aborted) session.onAccessLost?.()

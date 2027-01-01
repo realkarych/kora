@@ -1,10 +1,23 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { effort, matrixLimits, plainLabel, previewMatrix, recordingLimit, type Profile } from './api/benchmark'
-import { exchangeReview, ReviewRefusal, type ReviewScope } from './api/runReview'
+import { classifyReviewFailure, earliestExpiry, exchangeReview, ReviewRefusal, type ReviewFailureKind, type ReviewScope } from './api/runReview'
 import { isRecord, prefixedId, validJsonUnicode } from './api/runEvents'
+import { useExpiry } from './useExpiry'
 
-type Props = { scope: ReviewScope; sample: string[]; profiles: Profile[]; refresh: () => void }
-type Plan = { operation: object; preview: ReturnType<typeof previewMatrix>; key: string }
+type Props = {
+  scope: ReviewScope
+  sample: string[]
+  profiles: Profile[]
+  knownKeys: string[]
+  cancelledKeys: ReadonlySet<string>
+  isStopped: (key: string) => boolean
+  markStopped: (key: string, entry?: Record<string, unknown> | null) => void
+  refresh: () => void
+  invalidate: (expired: boolean, notice?: string) => void
+}
+type Plan = { operation: object; preview: ReturnType<typeof previewMatrix>; key: string; expires: number | null }
+type PendingRun = { key: string; operation: object }
+type Status = { text: string; key: string | null }
 type Example = { id: string; run: string; value: object; constant: string | null }
 
 async function reviewed(files: File[], scope: ReviewScope) {
@@ -44,33 +57,71 @@ function Minutes({ cases, repeats, index }: { cases: Example[]; repeats: number;
   </div>
 }
 
-export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: Props) {
+export default function BenchmarkBuilder({ scope, sample, profiles, knownKeys, cancelledKeys, isStopped, markStopped, refresh, invalidate }: Props) {
   const [live, setLive] = useState(profiles.length > 0)
   const [plain, setPlain] = useState(true)
   const [count, setCount] = useState(2)
   const [repeats, setRepeats] = useState(1)
   const [cases, setCases] = useState<Example[]>([])
   const [plan, setPlan] = useState<Plan | null>(null)
-  const [status, setStatus] = useState('')
+  const [retryRun, setRetryRun] = useState<PendingRun | null>(null)
+  const [status, setStatus] = useState<Status>({ text: '', key: null })
   const [busy, setBusy] = useState(false)
   const [running, setRunning] = useState('')
   const current = useRef<AbortController | null>(null)
+  const stopKey = useRef<{ benchmark: string; key: string } | null>(null)
   const choices = useId()
-  useLayoutEffect(() => () => { current.current?.abort() }, [])
+  useLayoutEffect(() => () => { stopKey.current = null; current.current?.abort() }, [])
+  useExpiry(plan?.expires, () => {
+    setPlan(active => active === plan ? null : active)
+    setStatus({ text: 'Benchmark preview expired. Refresh review and preview again.', key: null })
+  }, plan)
 
+  if (retryRun !== null && (knownKeys.includes(retryRun.key) || cancelledKeys.has(retryRun.key))) {
+    setRetryRun(null)
+    if (status.key === retryRun.key) setStatus({ text: '', key: null })
+  } else if (status.key !== null && cancelledKeys.has(status.key)) {
+    setStatus({ text: '', key: null })
+  }
   const trials = cases.length * repeats * (count + Number(plain))
   const constant = cases[0]?.constant
   const blocker = !cases.length ? 'Choose reviewed case files including this run.'
     : count === 1 && !plain ? 'Include a plain baseline or add a second variant.'
     : trials > 36 ? 'Reduce variants, cases or repeats to stay within 36 trials.' : ''
 
+  function isCurrent(request: AbortController) {
+    return current.current === request
+  }
+
+  function handleFailure(error: unknown, fallback: string, key: string | null = null, active = true): ReviewFailureKind {
+    const kind = classifyReviewFailure(error, scope.marker, 'POST')
+    if (kind === 'expired') {
+      stopKey.current = null
+      invalidate(true)
+      return kind
+    }
+    if (kind === 'denied' || kind === 'missing') {
+      stopKey.current = null
+      invalidate(false, error instanceof ReviewRefusal ? error.message : fallback)
+      return kind
+    }
+    if (!active) return kind
+    if (kind === 'definitive' && error instanceof ReviewRefusal) {
+      setStatus({ text: error.message, key })
+      return kind
+    }
+    setStatus({ text: error instanceof ReviewRefusal && error.reason === 'read_budget_exceeded' ? error.message : fallback, key })
+    return kind
+  }
+
   async function preview(form: FormData) {
     if (busy || blocker) return
     const request = new AbortController()
     current.current = request
     setBusy(true)
-    setStatus('')
+    setStatus({ text: '', key: null })
     setPlan(null)
+    setRetryRun(null)
     let problem = 'Enter 0 to 10080 whole human minutes for each round of the selected variants.'
     try {
       const variants = Array.from({ length: count }, (_, i) => ({
@@ -79,16 +130,16 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
         ...(live ? { profile: form.get('profile' + String(i)) } : { recordings: form.getAll('run' + String(i)) }),
       }))
       if (new Set(variants.map(v => v.variant_id)).size !== count || variants.some(v => v.variant_id === 'code')) {
-        setStatus('Choose distinct variant names. The name “code” is reserved.')
+        setStatus({ text: 'Choose distinct variant names. The name “code” is reserved.', key: null })
         return
       }
       if (variants.some(v => !prefixedId(v.version_id, 'gv_'))) {
-        setStatus('Enter a graph version ID starting with gv_ for each variant.')
+        setStatus({ text: 'Enter a graph version ID starting with gv_ for each variant.', key: null })
         return
       }
       const recordings = variants.flatMap(v => 'recordings' in v ? v.recordings : [])
       if (new Set(recordings).size !== recordings.length || recordings.some(id => !prefixedId(id, 'run_'))) {
-        setStatus('Choose a distinct run ID for every recording across all variants and rounds.')
+        setStatus({ text: 'Choose a distinct run ID for every recording across all variants and rounds.', key: null })
         return
       }
       const operation = {
@@ -102,42 +153,95 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
       if (!isRecord(response.entry) || response.entry.action !== 'matrix_preview'
         || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version) throw new Error()
       const preview = previewMatrix(response.entry.matrix, operation, cases.map(item => item.id))
-      if (!request.signal.aborted) setPlan({ operation, preview, key: crypto.randomUUID() })
+      const previewExpires = earliestExpiry(null, response.entry)
+      if (!request.signal.aborted) {
+        if (previewExpires !== null && previewExpires <= Date.now()) {
+          setPlan(null)
+          setStatus({ text: 'Benchmark preview expired. Refresh review and preview again.', key: null })
+        } else {
+          setPlan({ operation, preview, key: crypto.randomUUID(), expires: previewExpires })
+        }
+      }
     } catch (error) {
-      if (!request.signal.aborted) setStatus(error instanceof ReviewRefusal ? error.message : problem)
+      if (!request.signal.aborted) {
+        handleFailure(error, error instanceof ReviewRefusal ? error.message : problem)
+      }
     } finally {
       if (!request.signal.aborted) setBusy(false)
+    }
+  }
+
+  async function submitRun(command: PendingRun) {
+    if (busy) return
+    const request = new AbortController()
+    current.current = request
+    stopKey.current = null
+    setBusy(true)
+    setPlan(null)
+    setRetryRun(null)
+    setRunning(command.key)
+    setStatus({ text: 'Checking trials…', key: command.key })
+    try {
+      await exchangeReview(scope, request.signal, command)
+      if (!request.signal.aborted) { setRetryRun(null); setStatus({ text: '', key: null }); refresh() }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        const kind = classifyReviewFailure(error, scope.marker, 'POST')
+        if (isStopped(command.key) && kind !== 'expired' && kind !== 'denied' && kind !== 'missing') {
+          setRetryRun(null)
+          setStatus({ text: '', key: null })
+          refresh()
+        } else {
+          const outcome = handleFailure(error, 'Execution unconfirmed. Refresh review to inspect saved trials before retrying.', command.key)
+          if (outcome === 'transient') setRetryRun(command)
+        }
+      }
+    } finally {
+      if (!request.signal.aborted) {
+        stopKey.current = null
+        setBusy(false)
+        setRunning('')
+      }
     }
   }
 
   async function execute(plan: Plan, accept: boolean, authorize: boolean) {
     if (busy || plan.preview.issues.length || (plan.preview.mode === 'live') !== authorize
       || (!accept && (plan.preview.budget === 'unknown' || plan.preview.budget === 'over'))) return
-    const request = new AbortController()
-    current.current = request
-    setBusy(true)
-    setPlan(null)
-    setRunning(plan.key)
-    setStatus('Checking trials…')
-    try {
-      await exchangeReview(scope, request.signal, { key: plan.key, operation: { ...plan.operation,
-        action: 'matrix_run', plan_digest: plan.preview.digest, accept_unknown_or_over: accept, authorize_spend: authorize } })
-      if (!request.signal.aborted) refresh()
-    } catch {
-      if (!request.signal.aborted) setStatus('Execution unconfirmed. Refresh review to inspect saved trials before retrying.')
-    } finally {
-      if (!request.signal.aborted) { setBusy(false); setRunning('') }
-    }
+    await submitRun({ key: plan.key, operation: { ...plan.operation,
+      action: 'matrix_run', plan_digest: plan.preview.digest, accept_unknown_or_over: accept, authorize_spend: authorize } })
+  }
+
+  function clearStop(target: string) {
+    if (stopKey.current?.benchmark === target) stopKey.current = null
   }
 
   async function stop() {
     const request = current.current
-    if (!request) return
+    if (!request || !running) return
+    const target = running
+    if (stopKey.current?.benchmark !== target) {
+      stopKey.current = { benchmark: target, key: crypto.randomUUID() }
+    }
+    const command = { key: stopKey.current.key, operation: { action: 'stop', benchmark_key: target } }
     try {
-      await exchangeReview(scope, request.signal, { key: crypto.randomUUID(), operation: { action: 'stop', benchmark_key: running } })
-      if (!request.signal.aborted) refresh()
-    } catch {
-      if (!request.signal.aborted) setStatus('Stop unconfirmed. Refresh review to check progress.')
+      const response = await exchangeReview(scope, request.signal, command)
+      if (!request.signal.aborted) {
+        if (!isRecord(response.entry) || response.entry.run_id !== scope.run || response.entry.version_id !== scope.version) {
+          throw new Error()
+        }
+        markStopped(target, response.entry)
+        clearStop(target)
+        if (isCurrent(request)) {
+          setStatus(currentStatus => currentStatus.key === target ? { text: '', key: null } : currentStatus)
+        }
+        refresh()
+      }
+    } catch (error) {
+      if (!request.signal.aborted) {
+        const outcome = handleFailure(error, 'Stop unconfirmed. Refresh review to check progress.', target, isCurrent(request))
+        if (outcome !== 'transient') clearStop(target)
+      }
     }
   }
 
@@ -146,7 +250,7 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
     <summary>Build a Quality vs Cost benchmark</summary>
     <p>Compare the same reviewed inputs. The first variant sets the baseline.</p>
     <datalist id={choices}>{sample.map(id => <option key={id} value={id} />)}</datalist>
-    <form onChange={() => { setPlan(null); setStatus('') }} onSubmit={event => {
+    <form onChange={() => { stopKey.current = null; setPlan(null); setRetryRun(null); setStatus({ text: '', key: null }) }} onSubmit={event => {
       event.preventDefault()
       void preview(new FormData(event.currentTarget))
     }}>
@@ -156,9 +260,9 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
           const files = Array.from(event.target.files ?? [])
           setCases([])
           setBusy(true)
-          setStatus('')
+          setStatus({ text: '', key: null })
           void reviewed(files, scope).then(setCases).catch(() => {
-            setStatus('Select up to eight distinct reproducible cases for this version, including the current run (60,000 bytes total).')
+            setStatus({ text: 'Select up to eight distinct reproducible cases for this version, including the current run (60,000 bytes total).', key: null })
           }).finally(() => { setBusy(false) })
         }} /></label>
         <label>Evidence<select value={live ? 'live' : 'recorded'} onChange={event => { setLive(event.target.value === 'live') }}>
@@ -193,10 +297,13 @@ export default function BenchmarkBuilder({ scope, sample, profiles, refresh }: P
       </fieldset>)}
       <p>{trials} of 36 trials · 10 seconds · {live ? 'One inference per graph trial' : `Up to ${recordingLimit()} per recording`}</p>
       <button disabled={busy || !!blocker}>Preview benchmark</button>
-      {blocker && !status && <p role="status">{blocker}</p>}
+      {blocker && !status.text && <p role="status">{blocker}</p>}
     </form>
-    {status && <p role="status">{status}</p>}
-    {running && <button type="button" onClick={() => { void stop() }}>Stop benchmark</button>}
+    {status.text && <p role="status">{status.text}</p>}
+    {retryRun && !busy && <button type="button" onClick={() => { void submitRun(retryRun) }}>
+      Retry benchmark with same key
+    </button>}
+    {running && !cancelledKeys.has(running) && <button type="button" onClick={() => { void stop() }}>Stop benchmark</button>}
     {plan && info && <>
       <p role="status">{info.trials} trials · {info.models} {info.mode === 'live' ? 'planned model calls' : 'recordings · No live calls'}
         {info.plain > 0 && <> · {info.plain} {plainLabel(info.checker).toLowerCase()}</>} · {info.cost === null ? 'Price unknown' : (live ? 'Estimated USD ' : 'Recorded USD ') + info.cost}

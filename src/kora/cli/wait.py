@@ -126,6 +126,10 @@ def result_hints(
             "Check the run status with kora runs or kora events. "
             "Saved results require a successful run and transcript access."
         ),
+        "API011": (
+            "Result unavailable. Retry this read. If it persists, check stored "
+            "artifacts and any changed command profiles."
+        ),
     }
     if waiting:
         hints["API002"] = f"Inspect kora events {run}."

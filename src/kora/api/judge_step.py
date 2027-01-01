@@ -192,7 +192,9 @@ async def judge_step(
             if provider is None:
                 return assessment
             await _current(action, source, rule, settings, operation)
-            verdict = await evaluate_request(provider, request, assessment)
+            verdict = await evaluate_request(
+                provider, request, assessment, access.timer
+            )
         else:
             installation = access.routes.installation
             if installation is None:

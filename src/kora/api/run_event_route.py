@@ -261,6 +261,16 @@ def refusal(
             RouteName.CONSOLE_TOPOLOGY,
         ):
             message = "The graph details exceeded the read limit."
+        elif route in (RouteName.RUN_REVIEW, RouteName.CONSOLE_REVIEW_RUN):
+            if current_exchange().method == "POST":
+                message = (
+                    "The review request reached a time or size limit. "
+                    "For actions that save an entry, check the saved assessment or "
+                    "review before retrying with the same request key; for previews "
+                    "and drafts, retry."
+                )
+            else:
+                message = "The run review reached a time or size limit. Retry later."
         else:
             message = "Reduce the page limit and retry."
     error = ApiError(
@@ -362,6 +372,7 @@ async def bounded_run_read(
     ],
     *,
     timeout_seconds: int = 5,
+    timer: asyncio.Timeout | None = None,
     max_body: int = MAX_REQUEST_BYTES,
     capture: bytearray | None = None,
     oversized: Callable[[], Response] | None = None,
@@ -397,6 +408,8 @@ async def bounded_run_read(
             if ingress.done():
                 return ingress_refusal(ingress.result())
             response, rows = page.result()
+            if timer is not None and (adjusted := timer.when()) is not None:
+                deadline = adjusted
             if response.status_code == 200 and not body.done():
                 await asyncio.wait(
                     (body, ingress),

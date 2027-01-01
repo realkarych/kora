@@ -65,6 +65,10 @@ On `master` after v0.1.3, [AI judge](./improve.md#set-up-an-ai-judge) starts off
 - In Personal, stop your service with `kora down` and restart with `KORA_PERSONAL_JUDGE=1 kora setup` and the usual client selector. The primary client uses your subscription and retains its local permissions. Enable it only on a trusted installation.
 - In Team, ask the administrator which destination and data classes the namespace allows. For a configured judge worker, `step_output` and `step_input` are separate grants. For the HTTPS adapter, `KORA_REVIEW_JUDGE_STEP_DATA` accepts `none` (default), `output`, `input` or `both`. Use one installation mode. See [judge configuration](https://github.com/realkarych/kora/blob/master/design/evaluators-and-judge.md#step-data-permissions).
 
+On `master` after v0.1.3, the Personal judge gets one call of up to 30 seconds. Kora accepts a verdict only if the client reports at most 32,768 tokens in total, including at most 512 output tokens. Each selected step source must fit in 2,048 UTF-8 bytes including its JSON wrapper. Kora checks the quotes and never retries the call automatically.
+
+The server allows up to 35 seconds for a review that calls this judge. The local Console waits up to 40 seconds for a selected Personal judge. CLI and MCP wait up to 40 seconds for `assess` on `127.0.0.1` (HTTP or HTTPS) unless you set `judge=false`; local Personal TLS and loopback Team share that address, while the server still applies each mode's own deadline. Remote HTTPS origins keep the 15-second default. A shorter caller deadline still applies. If your client stops waiting, check the saved review before retrying with the same key.
+
 ## Run kora api in the foreground
 
 Use `kora api` directly when you want foreground process control, `KORA_API_CONSOLE=0` to turn off the web console, HTTPS on `127.0.0.1`, or [local webhooks](./webhooks.md).

@@ -588,6 +588,8 @@ export default function RunTimeline({
     } else if (reason === 'missing_message_id') {
       guidance = 'A required ID is missing. For Merge, compare the IDs in the input named by coverage '
         + 'with the combined IDs from the other inputs.'
+    } else if (reason === 'harness_error') {
+      guidance = 'The attempt failed with a harness error. Check the attempt outcome and any available records for this step.'
     } else if (waitTimedOut(event, page?.items ?? [])) {
       guidance = 'The wait for an event timed out. A late signal cannot resume this step.'
     }

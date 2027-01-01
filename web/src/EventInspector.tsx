@@ -1,7 +1,10 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import Icon from './Icon'
+import { HistoryTime } from './HistoryTime'
+import RunState from './RunState'
 import { topologyEnabled } from './useTopology'
 import { restoreFocus } from './runNavigation'
-import { eventReason, settled, settlement, waitReason } from './runStates'
+import { attemptOutcome, eventReason, settled, settlement, waitReason, type AttemptOutcomeState } from './runStates'
 import type { AdmissionWaitReason, RunEvent } from './api/generated/run-events'
 import { subgraphStop } from './api/runEvents'
 
@@ -16,18 +19,7 @@ function displayText(value: string): string {
     ? '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0') : character).join('')
 }
 
-const timeFormat: Intl.DateTimeFormatOptions = {
-  year: 'numeric',
-  month: 'short',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-  timeZoneName: 'shortOffset',
-}
-const localTime = new Intl.DateTimeFormat('en-GB', timeFormat)
-const localTimeWithEra = new Intl.DateTimeFormat('en-GB', { ...timeFormat, era: 'short' })
+export { HistoryTime }
 
 function instant(timestamp: string) {
   return new Date(timestamp.slice(0, 23) + 'Z')
@@ -45,17 +37,6 @@ export function Elapsed({ events, end }: { events: RunEvent[]; end?: RunEvent })
     : String(Math.floor(seconds / 60)) + 'm ' + String(seconds % 60) + 's'
   const from = start.kind === 'node.queued' ? ' from queue' : start.kind === 'attempt.claimed' ? ' from claim' : ''
   return <span>Elapsed {duration}{from}</span>
-}
-
-const clock = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
-
-export function HistoryTime({ timestamp, compact }: { timestamp: string; compact?: boolean }) {
-  const time = instant(timestamp)
-  const formatter = time.getFullYear() < 1 ? localTimeWithEra : localTime
-  const full = formatter.format(time)
-  return compact ? <time dateTime={timestamp} title={full}>
-    <span aria-hidden="true">{clock.format(time)}</span><span className="visually-hidden">{full}</span>
-  </time> : <time dateTime={timestamp}>{full}</time>
 }
 
 export function EventKind({ event }: { event: RunEvent }) {
@@ -245,6 +226,30 @@ type HistoryProps = {
   children: ReactNode
 }
 
+const outcomeMeta: Record<AttemptOutcomeState, readonly ['success' | 'failure' | 'cancelled', 'ok' | 'error' | 'cancelled', string]> = {
+  succeeded: ['success', 'ok', 'Succeeded'],
+  failed: ['failure', 'error', 'Failed'],
+  cancelled: ['cancelled', 'cancelled', 'Cancelled'],
+  lost: ['failure', 'error', 'Lost'],
+}
+
+export function AttemptOutcome({ events, attempt, card }: { events: RunEvent[]; attempt: string; card?: boolean }) {
+  const outcome = attemptOutcome(events, attempt)
+  if (!outcome) return null
+  const [shape, icon, label] = outcomeMeta[outcome.state]
+  if (card) {
+    return <span className="attempt-outcome" data-state={outcome.state} data-shape={shape}>
+      <Icon name={icon} />
+      <span>{label}</span>
+      {outcome.reason && <span className="attempt-outcome-reason">· Reason {outcome.reason}</span>}
+    </span>
+  }
+  return <div className="attempt-outcome-summary">
+    <RunState state={outcome.state} />
+    {outcome.reason && <span className="event-reason">Reason <code>{outcome.reason}</code></span>}
+  </div>
+}
+
 export function AttemptHistory({
   run, attempt, openerId, stepId, events, latest, more, busy, freshness, close, earlier, restart, returnToEvent, attemptTools, children,
 }: HistoryProps) {
@@ -260,6 +265,7 @@ export function AttemptHistory({
         : <span>No events for this attempt on this page.</span>}
       <span>{more ? 'Earlier events available.' : 'End of run history.'}</span>
     </div>
+    <AttemptOutcome events={matches} attempt={attempt} />
     <Elapsed events={matches} end={matches.find(settlement)} />
     <div className="attempt-actions">
       {more && <button type="button" aria-disabled={busy}
@@ -306,6 +312,7 @@ export default function EventInspector({ source, stepId, events, attempt, finish
     {stepActions}
     {attempt !== null && node !== null && <button type="button" className="relation"
       aria-disabled={busy} onClick={() => { if (!busy) choose(null) }}>← Node instance<code>{node}</code></button>}
+    {attempt !== null && <AttemptOutcome events={related} attempt={attempt} />}
     {attempt !== null && !finished && !settled(events, attempt) && <button type="button" className="follow-attempt" aria-disabled={busy}
       onClick={() => { if (!busy) follow() }}>Follow this attempt</button>}
     {attempt !== null && <Elapsed events={related} end={related.find(settlement)} />}
@@ -322,6 +329,7 @@ export default function EventInspector({ source, stepId, events, attempt, finish
           <span>Inspect attempt <span aria-hidden="true">→</span></span>
         </span>
         {attempts.size > 1 && <HistoryTime timestamp={event.at} />}
+        <AttemptOutcome events={related} attempt={id} card />
         <code>{id}</code>
       </button>)}
     </>}

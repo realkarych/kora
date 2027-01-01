@@ -2,113 +2,373 @@ import { createPortal } from 'react-dom'
 import { shortId } from './identifiers'
 import { restoreFocus } from './runNavigation'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { exchangeReview, parseReview, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
-import { plainLabel, recordingLimit } from './api/benchmark'
+import { classifyReviewFailure, earliestExpiry, exchangeReview, parseReview, reconcileReviewReceipt, reconcileStop, ReviewRefusal, type Review, type ReviewScope } from './api/runReview'
+import { csrfToken } from './api/currentSession'
+import { plainLabel, recordingLimit, type Matrix } from './api/benchmark'
 import { isRecord } from './api/runEvents'
 import { judgeSettings } from './api/judgeSettings'
 import AssessmentForm from './AssessmentForm'
 import BenchmarkBuilder from './BenchmarkBuilder'
 import BenchmarkScatter, { UnscoredComparison, type Axis } from './BenchmarkScatter'
+import { HistoryTime } from './HistoryTime'
 import { DualAssessment, ProcessTiming, RecurringCause, VariantComparison } from './ProcessReview'
 import TaskWait from './TaskWait'
+import { useExpiry } from './useExpiry'
 
 type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offset: number) => boolean }
-type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null }
+type Plan = { cases: unknown[]; plan_digest: string; summary: string; warning: boolean; soft_usd: string | null; expires: number | null }
+
+function matrixSummary(report: Matrix) {
+  const others = report.scores.filter(score => score.id !== report.baseline && score.id !== 'code').map(score => score.id)
+  const shown = others.slice(0, 2).join(', ')
+  const extra = others.length > 2 ? ' +' + String(others.length - 2) : ''
+  return shown ? report.baseline + ' vs ' + shown + extra : report.baseline
+}
 
 export default function RunReview(scope: Props) {
   const [view, show] = useState<Review | null>(null)
   const [axes, setAxes] = useState(new Map<string, Axis>())
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [openMatrices, setOpenMatrices] = useState(() => new Set<string>())
+  const [cancelledKeys, setCancelledKeys] = useState(() => new Set<string>())
   const [message, inform] = useState('')
   const [judgeSaved, setJudgeSaved] = useState(false)
+  const [assessCompleted, setAssessCompleted] = useState(0)
+  const [assessOpen, setAssessOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const [plan, setPlan] = useState<Plan | null>(null)
   const [busy, setBusy] = useState(false)
   const owner = useRef<AbortController | null>(null)
-  const key = useRef<{ payload: string; id: string } | null>(null)
-  useLayoutEffect(() => () => { owner.current?.abort() }, [])
-
+  const currentView = useRef<Review | null>(null)
+  const requestSeq = useRef(0)
+  const stoppedKeys = useRef(new Map<string, { receipt: Record<string, unknown> | null; seq: number; expires: number | null }>())
+  const section = useRef<HTMLElement>(null)
+  const restoreHistoryKey = useRef<string | null>(null)
+  const queuedRefresh = useRef(false)
+  const pendingKeys = useRef(new Map<string, { payload: string; id: string }>())
+  useLayoutEffect(() => () => { queuedRefresh.current = false; owner.current?.abort() }, [])
   useLayoutEffect(() => {
-    if (!view?.expires) return
-    const expires = view.expires
-    let timer: number
-    function checkExpiry() {
-      const delay = expires - Date.now()
-      if (delay > 0) {
-        timer = window.setTimeout(checkExpiry, Math.min(delay, 2_147_483_647))
-        return
-      }
-      owner.current?.abort()
-      setBusy(false)
-      show(null)
-      setPlan(null)
-      setDraft('')
-      inform('Evidence expired. Refresh to check what remains available.')
-    }
-    timer = window.setTimeout(checkExpiry, Math.min(expires - Date.now(), 2_147_483_647))
-    return () => { window.clearTimeout(timer) }
-  }, [view])
+    const key = restoreHistoryKey.current
+    if (!key) return
+    restoreHistoryKey.current = null
+    const toggles = section.current?.querySelectorAll<HTMLButtonElement>('button[data-history-key]')
+    const match = toggles && Array.from(toggles).find(button => button.dataset.historyKey === key)
+    if (match) restoreFocus(match)
+  }, [view, historyOpen, openMatrices])
 
-  async function load(operation?: object) {
+  function setReview(next: Review | null) {
+    currentView.current = next
+    show(next)
+  }
+
+  function expireReview() {
+    clearReview(false, 'Evidence expired. Refresh to check what remains available.')
+  }
+
+  function syncCancelledKeys() {
+    const keys = [...stoppedKeys.current.keys()]
+    setCancelledKeys(previous => {
+      if (previous.size === keys.length && keys.every(item => previous.has(item))) return previous
+      return new Set(keys)
+    })
+  }
+
+  function markCancelled(key: string, entry: Record<string, unknown> | null = null) {
+    const entryExpires = earliestExpiry(null, entry)
+    const reconciled = currentView.current ? reconcileStop(currentView.current, key, entry) : null
+    const now = Date.now()
+    if ((reconciled?.expires !== null && reconciled?.expires !== undefined && reconciled.expires <= now)
+      || (entryExpires !== null && entryExpires <= now)) {
+      expireReview()
+      return
+    }
+    if (reconciled) setReview(reconciled)
+    const seq = ++requestSeq.current
+    const existing = stoppedKeys.current.get(key)
+    if (entry !== null || !existing) {
+      stoppedKeys.current.set(key, { receipt: entry, seq, expires: entryExpires })
+    } else {
+      stoppedKeys.current.set(key, { ...existing, seq })
+    }
+    if (stoppedKeys.current.size > 32) {
+      const oldest = stoppedKeys.current.keys().next().value
+      if (oldest !== undefined && oldest !== key) stoppedKeys.current.delete(oldest)
+    }
+    syncCancelledKeys()
+  }
+
+  function clearCancelled() {
+    stoppedKeys.current.clear()
+    setCancelledKeys(previous => previous.size ? new Set() : previous)
+  }
+
+  function clearReview(expired = false, notice?: string) {
+    owner.current?.abort()
+    owner.current = null
+    restoreHistoryKey.current = null
+    queuedRefresh.current = false
+    pendingKeys.current.clear()
+    clearCancelled()
+    setBusy(false)
+    setReview(null)
+    setDraft('')
+    setPlan(null)
+    setHistoryOpen(false)
+    setOpenMatrices(new Set())
+    setAxes(new Map())
+    if (expired) scope.expire()
+    else if (notice !== undefined) inform(notice)
+  }
+
+  function toggleMatrix(key: string) {
+    setOpenMatrices(previous => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  function requestRefresh() {
+    if (owner.current) queuedRefresh.current = true
+    else void load(undefined, true)
+  }
+
+  useExpiry(view?.expires, expireReview, view)
+  useExpiry(plan?.expires, () => {
+    setPlan(active => active === plan ? null : active)
+    inform('Comparison preview expired. Refresh review and preview again.')
+  }, plan)
+
+  const reviewScope: ReviewScope = {
+    ...scope,
+    onAccessLost: () => { clearReview(false, 'Check Operator and transcript access.'); scope.onAccessLost() },
+  }
+
+  async function load(operation?: object, background = false) {
     if (owner.current) return
     const request = new AbortController()
     owner.current = request
     setBusy(true)
-    setJudgeSaved(false)
-    inform('')
-    if (!isRecord(operation) || operation.action !== 'benchmark') setPlan(null)
-    setDraft('')
+    const action = isRecord(operation) && typeof operation.action === 'string' ? operation.action : ''
+    const slot = (action === 'confirm' || action === 'reject') && isRecord(operation) && typeof operation.cause_id === 'string'
+      ? 'decision:' + operation.cause_id : action
+    if (!background) {
+      setJudgeSaved(false)
+      inform('')
+      if (action !== 'benchmark') setPlan(null)
+      setDraft('')
+    }
+    let inPost = Boolean(operation)
+    let savedEntry = false
     try {
       if (operation) {
         const payload = JSON.stringify(operation)
-        if (key.current?.payload !== payload) key.current = { payload, id: crypto.randomUUID() }
-        const response = await exchangeReview(scope, request.signal, { key: key.current.id, operation })
+        let activeKey = pendingKeys.current.get(slot)
+        if (activeKey?.payload !== payload) {
+          activeKey = { payload, id: crypto.randomUUID() }
+          pendingKeys.current.set(slot, activeKey)
+        }
+        const response = await exchangeReview(reviewScope, request.signal, { key: activeKey.id, operation }, currentView.current?.settings)
         if (request.signal.aborted) return
-        key.current = null
-        if (isRecord(operation) && operation.action === 'judge_settings') {
-          judgeSettings(response.judge_settings)
+        if (action === 'judge_settings') {
+          const reconciled = reconcileReviewReceipt(reviewScope, currentView.current, action, operation, response)
+          if (!reconciled) judgeSettings(response.judge_settings)
+          pendingKeys.current.delete(slot)
+          savedEntry = true
           setJudgeSaved(true)
+          setAssessOpen(true)
+          if (reconciled) setReview(reconciled)
           inform('AI judge settings saved.')
         } else if (isRecord(response.draft) && response.draft.run_id === scope.run && response.draft.version_id === scope.version) {
+          pendingKeys.current.delete(slot)
           setDraft(JSON.stringify(response.draft, null, 2))
+          setAssessOpen(true)
         } else if (isRecord(response.entry) && response.entry.run_id === scope.run && response.entry.version_id === scope.version) {
           const report = response.entry.comparison
           if (isRecord(report) && report.state === 'preview' && typeof report.plan_digest === 'string'
             && /^[a-f0-9]{64}$/u.test(report.plan_digest) && report.live_calls === 0 && report.mode === 'recorded'
             && typeof report.checker === 'string' && ['unknown', 'over', 'within', 'unset'].includes(String(report.budget))
-            && isRecord(operation) && operation.action === 'preview' && Array.isArray(operation.cases)) {
-            setPlan({ cases: operation.cases, soft_usd: typeof operation.soft_usd === 'string' ? operation.soft_usd : null, plan_digest: report.plan_digest, warning: report.budget === 'unknown' || report.budget === 'over',
-              summary: String(report.trials) + ' checks · ' + String(report.without_model) + ' ' + plainLabel(report.checker).toLowerCase() + ' · No live calls · Model unverified · '
-                + (typeof report.usd_estimate === 'string' ? 'Recorded cost USD ' + report.usd_estimate : 'Price unknown')
-                + (report.budget === 'over' ? ' · Over the requested threshold' : '') })
+            && action === 'preview' && isRecord(operation) && Array.isArray(operation.cases)) {
+            pendingKeys.current.delete(slot)
+            const previewExpires = earliestExpiry(null, response.entry)
+            if (previewExpires !== null && previewExpires <= Date.now()) {
+              setPlan(null)
+              inform('Comparison preview expired. Refresh review and preview again.')
+            } else {
+              setPlan({ cases: operation.cases, soft_usd: typeof operation.soft_usd === 'string' ? operation.soft_usd : null, plan_digest: report.plan_digest, warning: report.budget === 'unknown' || report.budget === 'over', expires: previewExpires,
+                summary: String(report.trials) + ' checks · ' + String(report.without_model) + ' ' + plainLabel(report.checker).toLowerCase() + ' · No live calls · Model unverified · '
+                  + (typeof report.usd_estimate === 'string' ? 'Recorded cost USD ' + report.usd_estimate : 'Price unknown')
+                  + (report.budget === 'over' ? ' · Over the requested threshold' : '') })
+            }
           } else {
-            if (isRecord(operation) && operation.action === 'preview') throw new Error()
+            if (action === 'preview') throw new Error()
+            const reconciled = reconcileReviewReceipt(reviewScope, currentView.current, action, operation, response)
+            pendingKeys.current.delete(slot)
+            if (reconciled?.expires !== null && reconciled?.expires !== undefined && reconciled.expires <= Date.now()) {
+              expireReview()
+              return
+            }
+            if (reconciled) setReview(reconciled)
+            if (action === 'stop' && isRecord(operation) && typeof operation.benchmark_key === 'string') {
+              markCancelled(operation.benchmark_key, response.entry)
+            }
+            savedEntry = true
+            if (action === 'assess') setAssessCompleted(count => count + 1)
             setPlan(null)
             inform('Review saved. Release remains manual.')
           }
         } else throw new Error()
+        inPost = false
       }
-      const data = await exchangeReview(scope, request.signal)
+      const startedAt = ++requestSeq.current
+      const data = await exchangeReview(reviewScope, request.signal)
       if (!request.signal.aborted) {
-        const next = parseReview(scope, data)
-        if (!next.operator) { setDraft(''); setPlan(null) }
-        show(next)
+        let next = parseReview(scope, data)
+        const latestView = currentView.current
+        const focusedKey = document.activeElement instanceof Element
+          ? document.activeElement.closest('[data-benchmark-key]')?.getAttribute('data-benchmark-key') ?? null
+          : null
+        const previousLatest = latestView?.matrices.find(report => report.state === 'finished')?.key ?? null
+        let reconciled = false
+        for (const [pendingSlot, pending] of pendingKeys.current) {
+          if (next.entryKeys.includes(pending.id)) {
+            pendingKeys.current.delete(pendingSlot)
+            reconciled = true
+            if (pendingSlot === 'assess') setAssessCompleted(count => count + 1)
+          }
+        }
+        if (reconciled && !savedEntry) inform('Saved review entry confirmed. Release remains manual.')
+        if (!next.operator) {
+          pendingKeys.current.clear()
+          clearCancelled()
+          setDraft('')
+          setPlan(null)
+        } else {
+          const now = Date.now()
+          const hasBenchmarks = next.matrices.length > 0 || next.running.length > 0
+            || next.unscored.length > 0 || next.comparisons.length > 0
+          for (const [stoppedKey, record] of [...stoppedKeys.current.entries()]) {
+            if (record.expires !== null && record.expires <= now) {
+              stoppedKeys.current.delete(stoppedKey)
+              continue
+            }
+            const stale = next.running.includes(stoppedKey)
+              || next.matrices.some(item => item.key === stoppedKey && item.state === 'running')
+              || next.unscored.some(item => item.key === stoppedKey && item.state === 'running')
+              || next.comparisons.some(item => item.key === stoppedKey && /^Manual release · running · /u.test(item.decision))
+            const present = next.running.includes(stoppedKey)
+              || next.matrices.some(item => item.key === stoppedKey)
+              || next.unscored.some(item => item.key === stoppedKey)
+              || next.comparisons.some(item => item.key === stoppedKey)
+            if (record.seq > startedAt) {
+              if (stale || (!present && record.receipt !== null)) {
+                next = reconcileStop(next, stoppedKey, record.receipt)
+              }
+            } else if (!hasBenchmarks || !present) {
+              stoppedKeys.current.delete(stoppedKey)
+            } else if (stale) {
+              next = reconcileStop(next, stoppedKey, record.receipt)
+            }
+          }
+          for (const report of next.matrices) {
+            if (report.state === 'cancelled' && !stoppedKeys.current.has(report.key)) {
+              stoppedKeys.current.set(report.key, { receipt: null, seq: startedAt, expires: next.expires })
+              if (stoppedKeys.current.size > 32) {
+                const oldest = stoppedKeys.current.keys().next().value
+                if (oldest !== undefined && oldest !== report.key) stoppedKeys.current.delete(oldest)
+              }
+            }
+          }
+          syncCancelledKeys()
+          if (next.expires !== null && next.expires <= Date.now()) {
+            expireReview()
+            return
+          }
+        }
+        const nextLatest = next.matrices.find(report => report.state === 'finished')?.key ?? null
+        const visible = new Set(next.matrices.map(item => item.key))
+        const hasOlder = next.matrices.filter(item => item.state === 'finished').length > 1
+        const wasFeatured = focusedKey !== null && latestView !== null
+          && latestView.matrices.some(report => report.key === focusedKey
+            && (report.state !== 'finished' || report.key === previousLatest))
+        const movedFocused = wasFeatured && focusedKey !== nextLatest
+          && next.matrices.some(item => item.key === focusedKey && item.state === 'finished')
+        if (!hasOlder) {
+          restoreHistoryKey.current = null
+          setHistoryOpen(false)
+        } else if (movedFocused) {
+          restoreHistoryKey.current = focusedKey
+          setHistoryOpen(true)
+        }
+        setOpenMatrices(previous => {
+          const retained = new Set([...previous].filter(key => visible.has(key)))
+          if (movedFocused) retained.add(focusedKey)
+          return retained.size === previous.size && !movedFocused ? previous : retained
+        })
+        setAxes(previous => {
+          const retained = new Map([...previous].filter(([key]) => visible.has(key)))
+          return retained.size === previous.size ? previous : retained
+        })
+        setReview(next)
       }
     } catch (error) {
       if (!request.signal.aborted) {
-        show(null)
-        setDraft('')
-        setPlan(null)
-        inform(error instanceof ReviewRefusal && (!operation || (isRecord(operation) && operation.action === 'preview')) ? error.message
-          : isRecord(operation) && operation.action === 'preview' ? 'Comparison preview unavailable. Check case pins, matching inputs and the two versions.'
-          : operation ? 'Action unconfirmed. Refresh before retrying.' : 'Review unavailable. Check your access and retry.')
+        const kind = classifyReviewFailure(error, scope.marker, inPost ? 'POST' : 'GET')
+        if (kind === 'expired') {
+          clearReview(true)
+          return
+        }
+        if (kind === 'denied' || kind === 'missing') {
+          clearReview(false, error instanceof ReviewRefusal ? error.message : 'Review unavailable. Check your access and retry.')
+          return
+        }
+        if (inPost && kind === 'definitive') pendingKeys.current.delete(slot)
+        const latestView = currentView.current
+        const fresh = latestView !== null && (latestView.expires === null || latestView.expires > Date.now())
+        const keepView = fresh && (kind === 'transient' || kind === 'definitive')
+        if (!keepView) {
+          queuedRefresh.current = false
+          pendingKeys.current.clear()
+          clearCancelled()
+          setReview(null)
+          setDraft('')
+          setPlan(null)
+          setHistoryOpen(false)
+          setOpenMatrices(new Set())
+          setAxes(new Map())
+        }
+        inform(savedEntry && kind === 'transient'
+          ? (action === 'judge_settings'
+            ? 'AI judge settings saved, but refreshing the review failed. Choose Refresh review to sync the latest run evidence.'
+            : 'Action saved, but refreshing the review failed. Choose Refresh review to inspect the saved entry.')
+          : error instanceof ReviewRefusal && (!inPost || kind === 'definitive'
+            || error.reason === 'read_budget_exceeded'
+            || action === 'preview' || action === 'draft') ? error.message
+          : inPost && action === 'preview' ? 'Comparison preview unavailable. Check case pins, matching inputs and the two versions.'
+          : inPost && action === 'draft' ? 'Case draft unavailable. Refresh review and retry.'
+          : inPost && action === 'judge_settings' ? 'AI judge settings outcome unknown. Refresh review to check the current settings before retrying.'
+          : inPost && action === 'stop' ? 'Stop unconfirmed. Refresh review to check progress.'
+          : inPost ? 'Action outcome unknown. The server may have saved an entry. Choose Refresh review before retrying.'
+          : keepView ? 'Refresh failed. Your form entries were kept; choose Refresh review to check current evidence.'
+          : 'Review unavailable. Check your access and retry.')
       }
     } finally {
-      owner.current = null
-      if (!request.signal.aborted) setBusy(false)
+      if (owner.current === request) {
+        owner.current = null
+        if (!request.signal.aborted) setBusy(false)
+      }
+      if (!request.signal.aborted && queuedRefresh.current && scope.marker === csrfToken()) {
+        queuedRefresh.current = false
+        void load(undefined, true)
+      }
     }
   }
 
   const benchmark = view?.finished.find(item => item.digest === plan?.plan_digest)
+  const latestCompleted = view?.matrices.find(report => report.state === 'finished')?.key ?? null
+  const featuredMatrices = view?.matrices.filter(report => report.state !== 'finished' || report.key === latestCompleted) ?? []
+  const olderMatrices = view?.matrices.filter(report => report.state === 'finished' && report.key !== latestCompleted) ?? []
 
   const title = useRef<HTMLHeadingElement>(null)
   const [opened, open] = useState(false)
@@ -120,27 +380,53 @@ export default function RunReview(scope: Props) {
     open(true)
     void load()
   }}>Task waits and process review</button>, scope.slot)
-  return <section className="process-review">
+  return <section className="process-review" ref={section}>
     <h2 ref={title} tabIndex={-1}>Task waits and process review</h2>
     <button type="button" disabled={busy} onClick={() => { void load() }}>Refresh review</button>
     <button type="button" disabled={busy} onClick={() => {
       open(false)
-      show(null)
-      setDraft('')
-      setPlan(null)
-      inform('')
+      clearReview(false, '')
+      setAssessOpen(false)
       restoreFocus(document.getElementById('more-actions'))
     }}>Close process review</button>
     {(busy || message) && <p role="status">{busy ? 'Checking run evidence…' : message}</p>}
-    {view && !busy && <>
-      <h3>{view.waits.length ? <>Task waits ({view.waits.length}) · {view.waits.filter(wait => wait.reason === 'review').length} for review</>
-        : 'No task waits.'}</h3>
+    {view && <>
+      <h3>{view.waits.length ? <>Pending task waits ({view.waits.length}) · {view.waits.filter(wait => wait.reason === 'review').length} for review</>
+        : 'No pending task waits.'}</h3>
       {view.waits.map(wait => <TaskWait key={wait.step} {...wait} />)}
       <p className="workflow-context"><bdi>{view.graph}</bdi> · <code>{scope.version}</code> · {view.unavailable
         ?? (view.outcomes ? 'Expected outcomes supplied by this version.' : 'Built-in review check.')}</p>
-      {view.operator && <BenchmarkBuilder scope={scope} sample={view.sample} profiles={view.profiles} refresh={() => { void load() }} />}
-      {view.matrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
+      {view.operator && <BenchmarkBuilder
+        scope={reviewScope}
+        sample={view.sample} profiles={view.profiles} knownKeys={view.entryKeys}
+        cancelledKeys={cancelledKeys}
+        isStopped={key => stoppedKeys.current.has(key)}
+        markStopped={markCancelled}
+        refresh={requestRefresh} invalidate={clearReview} />}
+      {featuredMatrices.map(report => <BenchmarkScatter key={report.key} report={report} axis={axes.get(report.key)}
         setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />)}
+      {olderMatrices.length > 0 && <details className="benchmark-history" open={historyOpen}
+        onToggle={event => { setHistoryOpen(event.currentTarget.open) }}>
+        <summary>Older completed Quality vs Cost results ({olderMatrices.length})</summary>
+        {historyOpen && <ul className="benchmark-history-list">{olderMatrices.map(report => {
+          const expanded = openMatrices.has(report.key)
+          return <li key={report.key}>
+            <button type="button" data-history-key={report.key} aria-expanded={expanded} onClick={() => { toggleMatrix(report.key) }}>
+              <span className="benchmark-history-head">
+                {report.at && <HistoryTime timestamp={report.at} />}
+                <strong><bdi>{matrixSummary(report)}</bdi></strong>
+              </span>
+              <span className="benchmark-history-meta">{report.mode === 'live' ? 'Live' : 'Recorded'} · {report.state} · {report.completed}/{report.trials} trials · {report.scores.length} variants</span>
+              <span className="benchmark-history-foot">
+                <code title={report.key}><bdi>{report.key}</bdi></code>
+                <span>{expanded ? 'Hide plot' : 'Show plot'}</span>
+              </span>
+            </button>
+            {expanded && <BenchmarkScatter report={report} axis={axes.get(report.key)}
+              setAxis={axis => { setAxes(previous => new Map(previous).set(report.key, axis)) }} />}
+          </li>
+        })}</ul>}
+      </details>}
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>
@@ -149,10 +435,10 @@ export default function RunReview(scope: Props) {
         {view.sample.filter(id => id !== scope.run).map(id => <button key={id} type="button" title={id} disabled={busy}
           onClick={() => scope.visit(id, window.scrollY)}>{shortId(id, view.sample)}</button>)}
       </details>
-      {view.operator && <details open={!!draft || judgeSaved}>
+      {view.operator && <details open={assessOpen} onToggle={event => { setAssessOpen(event.currentTarget.open) }}>
         <summary>Evaluate this run or prepare a case</summary>
         <h3>Evaluate this run</h3>
-        <AssessmentForm view={view} saved={judgeSaved} submit={operation => { void load(operation) }} />
+        <AssessmentForm key={scope.run} view={view} busy={busy} saved={judgeSaved} assessCompleted={assessCompleted} submit={operation => { void load(operation) }} />
         <h3>Prepare case draft</h3>
         <form onSubmit={event => {
           event.preventDefault()
@@ -193,10 +479,10 @@ export default function RunReview(scope: Props) {
       {view.operator && plan && <><p>{plan.summary}</p><button type="button" disabled={busy}
           onClick={() => { void load({ action: 'benchmark', cases: plan.cases, soft_usd: plan.soft_usd, plan_digest: plan.plan_digest, accept_unknown_or_over: plan.warning }) }}>
           {plan.warning ? 'Accept cost warning and compare' : 'Compare recordings'}</button></>}
-      {view.operator && view.running.map(id => <button type="button" key={id} disabled={busy}
+      {view.operator && view.running.filter(id => !cancelledKeys.has(id)).map(id => <button type="button" key={id} disabled={busy}
         onClick={() => { void load({ action: 'stop', benchmark_key: id }) }}>Stop comparison {id}</button>)}
       {view.unscored.map(report => <UnscoredComparison key={report.key} report={report} />)}
-      {view.comparisons.map((row, index) => <VariantComparison key={index} {...row} />)}
+      {view.comparisons.map(({ key: benchmarkKey, ...row }) => <VariantComparison key={benchmarkKey} {...row} />)}
       {view.changes.map((change, index) => <p key={index}>{change}</p>)}
       {view.handoffs.map((summary, index) => <p key={index}>Prepared for separate graph review · {summary}</p>)}
       {view.causes.map(row => <div key={row.id}>

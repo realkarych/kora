@@ -179,8 +179,8 @@ async function overflow(page: Page, summary: Locator) {
 
 function refusal(status: number, code: string, details: Record<string, string> = {}) {
   return { status, json: { error: {
-    code, message: status === 401 ? 'Authentication is required.' : 'private error details',
-    location: null, details, request_id: 'req_synthetic', retryable: details.reason === 'run_in_progress',
+    code, message: status === 401 ? 'Authentication is required.' : status === 503 ? 'Required service is unavailable.' : 'private error details',
+    location: null, details, request_id: 'req_synthetic', retryable: details.reason === 'run_in_progress' || status === 503,
   } } }
 }
 
@@ -511,13 +511,20 @@ export async function runResultChecks(directory: string) {
       assert.equal(await explanation.count(), 0)
     }
 
-    for (const [status, code] of [[404, 'API001'], [403, 'API005'], [401, 'API009']] as const) {
+    for (const [status, code, text] of [
+      [503, 'API011', 'Result unavailable. Retry this read. If it persists, have the operator check stored artifacts and any changed command profiles.'],
+      [404, 'API001', 'No saved result is available for this run.'],
+      [403, 'API005', ''],
+      [401, 'API009', ''],
+    ] as const) {
       respond = route => route.fulfill(refusal(status, code))
 
       await summary.getByRole('button', { name: 'Retry result' }).click()
       if (status === 401) await page.getByText(/Sign in to view/u).waitFor()
       else await summary.getByText(new RegExp(code, 'u')).waitFor()
 
+      if (text) assert.equal(await summary.locator('p').filter({ hasText: code }).innerText(), `${code} ${text} Request req_synthetic`)
+      if (status === 503) assert(await summary.getByRole('button', { name: 'Retry result' }).isVisible())
       assert.equal(await output.count(), 0)
       assert.equal(await explanation.count(), 0)
       assert.equal(await page.getByText('private error details').count(), 0)
@@ -527,7 +534,8 @@ export async function runResultChecks(directory: string) {
     expectedAborts.forEach((request, index) => { assert.equal(failed[index], request) })
     assert.deepEqual(diagnostics.events.map(event => event.kind), [
       'http', 'console', ...expectedAborts.map(() => 'requestfailed'),
-      ...conflicts.flatMap(() => ['http', 'console']), 'http', 'console', 'http', 'console', 'http', 'console',
+      ...conflicts.flatMap(() => ['http', 'console']),
+      'http', 'console', 'http', 'console', 'http', 'console', 'http', 'console',
     ])
     await context.close()
   } finally {

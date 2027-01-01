@@ -5,7 +5,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from kora.api.review_judge import JudgeReply, RemoteJudge, configured_judge
+from kora.api.review_judge import (
+    JudgeReply,
+    RemoteJudge,
+    configured_judge,
+    judge_timeout,
+)
 from kora.ir.agent_workspace import PersonalHarness
 from kora.standalone.personal_judge import PersonalJudge, personal_judge
 from tests.engine.test_judge import judge
@@ -41,6 +46,8 @@ PRIVATE = (
 class Bridge(httpx.AsyncBaseTransport):
     headers: dict[str, str]
     calls: list[httpx.Request] = field(default_factory=list[httpx.Request])
+    inputs: int = 10
+    outputs: int = 5
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.calls.append(request)
@@ -48,8 +55,8 @@ class Bridge(httpx.AsyncBaseTransport):
         reply = JudgeReply(
             request_digest=packet.digest,
             verdict=judge(packet, "supports").verdict,
-            input_tokens=10,
-            output_tokens=5,
+            input_tokens=self.inputs,
+            output_tokens=self.outputs,
             cost_microusd=12,
         )
         return httpx.Response(
@@ -180,7 +187,9 @@ def test_personal_judge_uses_only_the_selected_client_when_enabled(
     enabled = personal_judge(environment, name, executable, "/usr/bin")
 
     assert disabled is None
+    assert judge_timeout(disabled) == 3
     assert isinstance(enabled, PersonalJudge)
+    assert judge_timeout(enabled) == 30
     assert enabled == PersonalJudge(name, executable, "/usr/bin")
     assert enabled.profile.harness == f"personal_{name}_v1"
 
