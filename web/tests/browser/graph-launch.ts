@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import type { Page, Route } from 'playwright'
+import type { Page, Request, Route } from 'playwright'
 import { evaluationChecks } from './evaluations.ts'
 import { experimentChecks } from './experiments.ts'
 import { candidateChecks } from './candidates.ts'
@@ -9,7 +9,7 @@ import { checkPhase } from './check-phase.ts'
 import { boundInboxChecks } from './bound-inbox.ts'
 import { personalInboxChecks } from './personal-inbox.ts'
 import { runInspectionChecks } from './run-inspection.ts'
-import { journey, runListChecks } from './run-list.ts'
+import { journey, origin, root, runListChecks } from './run-list.ts'
 import { webRoot } from './build.ts'
 import { inboxFocusChecks } from './inbox-focus.ts'
 import { checkCleanup, Ownership } from './ownership.ts'
@@ -17,8 +17,6 @@ import { checkKeyboardFocus, contextFor, Diagnostics } from './page.ts'
 import { events, nestedOutput, saved } from './run-result.ts'
 import { checkSessionReturn, checkSessionRow } from './session-run.ts'
 
-const origin = 'https://127.0.0.1:44443'
-const root = '/console/api/v1/namespaces/default/'
 const list = root + 'launchable-graphs'
 const graph = { graph: 'weekly_report', number: 7, graph_version_id: saved.graph_version_id }
 const details = list + '/' + graph.graph
@@ -32,6 +30,27 @@ const card = { ...graph, params_schema: {
   properties: { messages: { type: 'array', description: 'Supply 1 to 1000 messages with id, customer_id and text.' } },
 } }
 const receipt = { outcome: 'accepted', status: 'pending', run_id: saved.run_id, graph_version_id: graph.graph_version_id }
+
+const overlap = { outcome: 'skipped', reason: 'overlap', run_id: null }
+
+type Release = typeof graph & { params_schema: object }
+type Reply = Parameters<Route['fulfill']>[0]
+type Submission = { key: string | null; body: string | null }
+
+function releaseResponse(access = 'request', json: Release = card) {
+  return { json, headers: { 'X-Kora-Start': access } }
+}
+
+async function publishReport(page: Page, read: () => Reply = releaseResponse) {
+  await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
+  await page.route(origin + details, route => route.fulfill(read()))
+}
+
+async function openReportByKeyboard(page: Page) {
+  await page.goto(origin + session)
+  await page.getByRole('button', { name: 'default', exact: true }).press('Enter')
+  await page.getByRole('button', { name: 'weekly_report Version 7', exact: true }).press('Enter')
+}
 
 async function inspect(page: Page) {
   await page.getByRole('button', { name: 'default' }).press('Enter')
@@ -94,16 +113,13 @@ async function checkLocalValidation(output: string) {
     const submissions: (string | null)[] = []
     const invalid = refusal(422, 'API003')
     invalid.json.error.details = { field_path: 'params.teams', rule: 'minItems', expected: '1' }
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: { ...graph, params_schema } }))
+    await publishReport(page, () => releaseResponse('request', { ...graph, params_schema }))
     await page.route(origin + start, (route, request) => {
       submissions.push(request.postData())
       return route.fulfill(invalid)
     })
     await page.setViewportSize({ width: 320, height: 256 })
-    await page.goto(origin + session)
-    await button('default').press('Enter')
-    await button('weekly_report Version 7').press('Enter')
+    await openReportByKeyboard(page)
     await field('ticket').fill('"A"')
     await field('region').fill('"south"')
     await field('seats').fill('0')
@@ -199,17 +215,14 @@ async function checkParameterSources() {
     const extra = field('Additional')
     const errors = page.locator('.parameter-error')
     const submissions: (string | null)[] = []
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({
+    await publishReport(page, () => ({
       headers: { 'X-Kora-Start': 'request' }, contentType: 'application/json', body: release,
     }))
     await page.route(origin + start, (route, request) => {
       submissions.push(request.postData())
-      return route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+      return route.fulfill({ json: overlap })
     })
-    await page.goto(origin + session)
-    await button('default').press('Enter')
-    await button('weekly_report Version 7').press('Enter')
+    await openReportByKeyboard(page)
 
     await button('Start run').press('Enter')
 
@@ -296,18 +309,17 @@ async function refreshDuringStart() {
       const headers = { 'X-Kora-Start': 'request' }
       const field = page.getByRole('textbox', { name: /messages/u })
       const button = (name: string) => page.getByRole('button', { name, exact: true })
-      const requests: { body: string | null; key: string | null }[] = []
+      const requests: Submission[] = []
       const release = new AbortController()
       const held = once(release.signal, 'abort')
       let reads = 0
-      await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-      await page.route(origin + details, route => route.fulfill({ headers, json: ++reads === 1 ? card : next }))
+      await publishReport(page, () => ({ headers, json: ++reads === 1 ? card : next }))
       await page.route(origin + details + '?graph_version=' + graph.graph_version_id, route => route.fulfill({ headers, json: card }))
       await page.route(origin + start, async (route, request) => {
         requests.push({ body: request.postData(), key: await request.headerValue('idempotency-key') })
         await held
         await route.fulfill(busy && requests.length === 1 ? refusal(503, 'API011')
-          : { json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+          : { json: overlap })
       })
       await page.goto(origin + session)
       await button('default').click()
@@ -365,16 +377,13 @@ async function rejectionAfterRefresh() {
       const refresh = new AbortController()
       const heldStart = once(submission.signal, 'abort')
       const heldRead = once(refresh.signal, 'abort')
-      await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-      await page.route(origin + details, route => route.fulfill({ headers, json }))
+      await publishReport(page, () => ({ headers, json }))
       await page.route(origin + start, async route => {
         await heldStart
         await route.fulfill(scenario === 'unavailable' ? refusal(503, 'API011') : invalid)
       })
       await page.setViewportSize({ width: 390, height: 740 })
-      await page.goto(origin + session)
-      await button('default').press('Enter')
-      await button('weekly_report Version 7').press('Enter')
+      await openReportByKeyboard(page)
       await page.getByText('Published input schema').press('Enter')
       await field.fill('[]')
       await page.evaluate(async () => { await document.fonts.ready })
@@ -427,7 +436,7 @@ async function catalogBack() {
     const retry = button('Retry same request')
     const invalid = refusal(422, 'API003')
     invalid.json.error.details = { field_path: 'params.messages', rule: 'minItems', expected: '1' }
-    const submissions: { key: string | null; body: string | null }[] = []
+    const submissions: Submission[] = []
     const stay = async () => {
       const prompt = page.waitForEvent('dialog')
       await page.evaluate(() => { history.back() })
@@ -438,8 +447,7 @@ async function catalogBack() {
     await page.route(origin + root + 'runs?**', route => route.fulfill({
       json: { items: [], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' },
     }))
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: card }))
+    await publishReport(page)
     await page.route(origin + start, async (route, request) => {
       submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
       await route.fulfill(submissions.length === 1 ? invalid : submissions.length === 2 ? { status: 201, json: {} } : { json: receipt })
@@ -503,12 +511,11 @@ async function changedDefault() {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const requests: (string | null)[] = []
     let changed = false
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({ headers, json: changed ? next : card }))
+    await publishReport(page, () => ({ headers, json: changed ? next : card }))
     await page.route(origin + details + '?graph_version=' + graph.graph_version_id, route => route.fulfill({ headers, json: card }))
     await page.route(origin + start, (route, request) => {
       requests.push(request.postData())
-      return route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+      return route.fulfill({ json: overlap })
     })
     await page.goto(origin + session)
     await button('default').click()
@@ -548,8 +555,7 @@ async function rejectionChecks(output: string) {
     const invalid = refusal(422, 'API003')
     const expected = 'x'.repeat(120)
     invalid.json.error.details = { field_path: 'params.messages', rule: 'additionalProperties', expected }
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: card }))
+    await publishReport(page)
     await page.route(origin + start, route => route.fulfill(invalid))
     await page.setViewportSize({ width: 320, height: 256 })
     await page.goto(origin + session)
@@ -579,18 +585,14 @@ async function rejectionChecks(output: string) {
     const params_schema = { required: ['ticket'], properties: { ticket: { type: 'string' } } }
     const invalid = refusal(422, 'API003')
     invalid.json.error.details = { field_path: 'params.ticket', rule: 'enum', expected: 'enum' }
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' },
-      json: { ...graph, params_schema } }))
+    await publishReport(page, () => releaseResponse('request', { ...graph, params_schema }))
     const release = new AbortController()
     await page.route(origin + start, async route => {
       if (!release.signal.aborted) await once(release.signal, 'abort')
       await route.fulfill(invalid)
     })
     await page.setViewportSize({ width: 320, height: 256 })
-    await page.goto(origin + session)
-    await button('default').press('Enter')
-    await button('weekly_report Version 7').press('Enter')
+    await openReportByKeyboard(page)
     await ticket.fill('"draft"')
     await page.evaluate(async () => { await document.fonts.ready })
 
@@ -669,22 +671,18 @@ async function reloadChecks() {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
     const field = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
     const reload = button('Reload graphs')
-    const submissions: { key: string | null; body: string | null }[] = []
+    const submissions: Submission[] = []
     const interrupt = async () => {
       await page.route(origin + details, route => route.fulfill(refusal(503, 'API011')), { times: 1 })
       await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
       await reload.waitFor()
     }
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => route.fulfill({ headers: { 'X-Kora-Start': 'request' },
-      json: { ...graph, params_schema: {} } }))
+    await publishReport(page, () => releaseResponse('request', { ...graph, params_schema: {} }))
     await page.route(origin + start, async (route, request) => {
       submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
-      await route.fulfill({ json: submissions.length === 1 ? {} : { outcome: 'skipped', reason: 'overlap', run_id: null } })
+      await route.fulfill({ json: submissions.length === 1 ? {} : overlap })
     })
-    await page.goto(origin + session)
-    await button('default').press('Enter')
-    await button('weekly_report Version 7').press('Enter')
+    await openReportByKeyboard(page)
     await field.fill('{"ticket":42}')
     await interrupt()
 
@@ -735,20 +733,17 @@ export async function checkStringQuoting() {
     let detailReads = 0
     const release = new AbortController()
     const held = once(release.signal, 'abort')
-    await page.route(origin + list + '?**', route => route.fulfill({ json: { items: [graph], next_cursor: null } }))
-    await page.route(origin + details, route => {
+    await publishReport(page, () => {
       detailReads++
-      return route.fulfill({ headers: { 'X-Kora-Start': 'request' }, json: { ...graph, params_schema } })
+      return releaseResponse('request', { ...graph, params_schema })
     })
     await page.route(origin + start, async (route, request) => {
       submissions.push(request.postData())
       await held
-      await route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
+      await route.fulfill({ json: overlap })
     })
     await page.setViewportSize({ width: 320, height: 812 })
-    await page.goto(origin + session)
-    await button('default').press('Enter')
-    await button('weekly_report Version 7').press('Enter')
+    await openReportByKeyboard(page)
 
     assert.equal(await quoteButtons.count(), 0)
 
@@ -842,6 +837,602 @@ export async function checkStringQuoting() {
   })
 }
 
+const account = { owner: 'operator', approve: false, platform: false,
+  items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' }
+const empty = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
+const monthly = { ...graph, graph: 'monthly_report', graph_version_id: 'gv_' + '2'.repeat(26) }
+const messages = '[{"id":"M1","customer_id":"C1","text":"Late\\ndelivery"}]'
+
+class PublishedGraphs {
+  firstPage: { items: (typeof graph)[]; next_cursor: string | null } = {
+    items: [{ ...graph, graph: 'daily_report' }, monthly, graph], next_cursor: 'more',
+  }
+  details: Reply | Promise<Reply> = releaseResponse()
+  receipt: Reply = { status: 201, json: receipt }
+  readonly submissions: Submission[] = []
+
+  holdDetails(signal: AbortSignal, json: Release = card) {
+    this.details = once(signal, 'abort').then(() => releaseResponse('request', json))
+  }
+
+  async startRun(route: Route, request: Request) {
+    assert.equal(await request.headerValue('x-csrf-token'), csrf)
+    assert.equal(await request.headerValue('content-type'), 'application/json')
+    assert.equal(await request.headerValue('origin'), origin)
+    this.submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
+    await route.fulfill(this.receipt)
+  }
+}
+
+function pendingReview() {
+  const item = {
+    version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,
+    deadline: new Date(Date.now() + 42 * 60000).toISOString().replace('Z', '000Z'), id: '01JCE8H63M86YBS2P0NN4R3JDQ',
+    run_id: saved.run_id, graph_version_id: saved.graph_version_id, attempt_id: saved.attempt_id.slice(4),
+    result_id: '01JCE8H63M86YBS2P0NN4R3JDP', session_id: '01JCE8H63M86YBS2P0NN4R3JDR',
+    result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), cost_digest: 'c'.repeat(64),
+    source_digest: 'd'.repeat(64), schema_digest: 'e'.repeat(64), graph_digest: 'f'.repeat(64),
+  }
+  const revision = '0'.repeat(64)
+  const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
+  const historyPage = events(saved.run_id, false)
+  const [approval, step, started] = historyPage.items
+  assert(approval && step && started)
+  const node = { node_instance_id: 'node_' + item.id, attempt_id: null }
+  const waiting = { ...historyPage, items: [
+    { ...approval, ...node, kind: 'approval.requested' }, { ...step, ...node }, started,
+  ] }
+  return { item, revision, cost, waiting }
+}
+
+class RunReview {
+  readonly question = pendingReview()
+  readonly answers: unknown[] = []
+  granted = true
+  history = events(saved.run_id, true)
+  output: typeof saved.output | ReturnType<typeof nestedOutput> = saved.output
+
+  async respond(route: Route, request: Request) {
+    assert.equal(request.method(), 'POST')
+    assert.equal(await request.headerValue('x-csrf-token'), csrf)
+    assert.equal(await request.headerValue('origin'), origin)
+    this.answers.push(request.postDataJSON())
+    await route.fulfill(this.answers.length === 1 ? refusal(409, 'API006')
+      : { json: { id: this.question.item.id, decision: 'approve', run_status: 'succeeded' } })
+  }
+}
+
+async function serveOperatorConsole(page: Page, diagnostics: Diagnostics, graphs: PublishedGraphs, review: RunReview) {
+  const { item, revision, cost, waiting } = review.question
+  await page.route(origin + '/**', async (route, request) => {
+    const url = new URL(request.url())
+    const path = url.pathname + url.search
+    assert.equal(await request.headerValue('authorization'), null)
+    if (path === session || path === run) {
+      await route.fulfill({ path: join(assets, 'index.html'), headers: {
+        'Set-Cookie': '__Host-kora_csrf=' + csrf + '; Secure; Path=/; SameSite=Strict',
+        'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src data:; form-action 'none'",
+      } })
+    } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
+      await route.fulfill({ path: join(assets, path) })
+    } else if (path === '/api/v1/auth/current-session?limit=100') {
+      await route.fulfill({ headers: review.granted ? { 'X-Kora-Inbox': 'default' } : {}, json: account })
+    } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
+      await route.fulfill({ status: 204 })
+    } else if (path === root + 'inbox') {
+      await route.fulfill({ json: { items: [item], next_cursor: null } })
+    } else if (path === root + 'inbox/' + item.id) {
+      await route.fulfill({ json: { item, revision, result: { ...saved, output: review.output }, cost } })
+    } else if (path === root + 'inbox/' + item.id + '/respond') {
+      await review.respond(route, request)
+    } else if (path === start && request.method() === 'POST') {
+      await graphs.startRun(route, request)
+    } else {
+      assert.equal(request.method(), 'GET')
+      assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
+      if (path === list + '?limit=100') await route.fulfill({ json: graphs.firstPage })
+      else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
+      else if (path === details) await route.fulfill(await graphs.details)
+      else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
+        await route.fulfill({ json: review.history })
+      } else if (path === root + 'runs/' + empty + '/events?limit=20') {
+        await route.fulfill({ json: { ...waiting, items: [] } })
+      } else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
+      else { diagnostics.add('unexpected', 'request'); await route.abort() }
+    }
+  })
+}
+
+function launchForm(page: Page) {
+  return {
+    field: page.getByRole('textbox', { name: /messages/u }),
+    send: page.getByRole('button', { name: 'Start run' }),
+    retry: page.getByRole('button', { name: 'Retry same request' }),
+    back: page.getByRole('button', { name: 'Back to graphs' }),
+    select: page.getByRole('button', { name: 'weekly_report Version 7' }),
+    reload: page.getByRole('button', { name: 'Reload graphs' }),
+  }
+}
+
+async function recheckOnFocus(page: Page, url: string) {
+  const refreshed = page.waitForResponse(url)
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await refreshed
+}
+
+async function reopenMessages(page: Page, graphs: PublishedGraphs) {
+  const { back, select, field } = launchForm(page)
+  graphs.details = releaseResponse()
+
+  await back.click()
+  await select.click()
+  await field.fill(messages)
+}
+
+async function expectLaunchCleared(page: Page) {
+  const { field, retry, send } = launchForm(page)
+
+  assert.equal(await field.count(), 0)
+  assert.equal(await retry.count(), 0)
+  assert.equal(await send.count(), 0)
+}
+
+async function expectUnconfirmedSignOut(page: Page) {
+  assert.equal(await page.locator('[data-personal]').count(), 0)
+  assert(await page.getByText(/check whether it started/u).isVisible())
+}
+
+async function recoverCatalog(page: Page, graphs: PublishedGraphs) {
+  const { reload, select } = launchForm(page)
+
+  await page.goto(origin + session)
+  await page.getByRole('button', { name: 'default' }).press('Enter')
+  await page.locator('.graph-catalog [role="alert"], .graph-catalog ul').waitFor()
+
+  assert.equal(await page.locator('.graph-catalog li').count(), 0)
+  assert.match(await page.getByRole('alert').innerText(), /CLT003/u)
+  assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
+  graphs.firstPage.items = [{ ...graph, graph: 'daily_report', graph_version_id: 'gv_' + '1'.repeat(26) }, monthly, graph]
+
+  await reload.click()
+  await select.waitFor()
+
+  assert.equal(await page.locator('.graph-catalog li').count(), 3)
+  assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
+  assert.equal(graphs.submissions.length, 0)
+
+  graphs.firstPage = { items: [], next_cursor: null }
+
+  await page.getByRole('button', { name: 'Refresh graphs' }).press('Enter')
+  await page.getByText('kora deploy').waitFor()
+  assert(await page.getByText(/No published graphs yet/u).isVisible())
+
+  assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
+
+  graphs.firstPage.next_cursor = 'more'
+  await page.getByRole('button', { name: 'Switch namespace,' }).click()
+  await inspect(page)
+}
+
+async function validateAndLaunchReport(page: Page, submissions: readonly Submission[]) {
+  const { field, send } = launchForm(page)
+
+  assert.equal(await field.getAttribute('aria-describedby'), 'description-0')
+  await field.fill('[invalid]')
+  await send.press('Enter')
+  await page.getByText('Enter a JSON array in square brackets.').waitFor()
+
+  assert(await field.evaluate(el => el === document.activeElement))
+  assert.equal(await field.getAttribute('aria-invalid'), 'true')
+  assert(await field.evaluate(element => {
+    const error = element.nextElementSibling
+    return error?.id === 'input-error' && error.getBoundingClientRect().bottom <= innerHeight
+  }))
+  assert.equal(await field.getAttribute('aria-describedby'), 'description-0 input-error')
+  assert.equal(submissions.length, 0)
+  await field.fill('[{"text":"First line\nSecond line"}]')
+
+  await send.press('Enter')
+  await page.getByText('Use \\n for line breaks').waitFor()
+
+  assert(await field.evaluate(el => el === document.activeElement))
+  assert.equal(await page.getByText(/Put strings in double quotes/u).count(), 0)
+  assert.equal(submissions.length, 0)
+  const extra = page.getByRole('textbox', { name: /Additional/u })
+  await field.fill(messages)
+  await extra.fill('{\n"note":"raw\ttab"\n}')
+
+  await send.press('Enter')
+  await page.getByText('Use \\n for line breaks and \\t for tabs.').waitFor()
+
+  assert(await extra.evaluate(el => el === document.activeElement))
+  assert.equal(submissions.length, 0)
+  await extra.fill('{"messages":[]}')
+  await send.click()
+  await page.getByText('Supply each parameter only once.').waitFor()
+
+  assert.equal(submissions.length, 0)
+  assert(await extra.evaluate(el => el === document.activeElement))
+  assert.equal(await extra.getAttribute('aria-describedby'), 'parameter-help input-error')
+  assert.equal(await field.getAttribute('aria-invalid'), 'false')
+
+  await extra.fill('{"count":9007199254740993}')
+  await send.press('Enter')
+  await page.getByRole('table', { name: 'Feedback report' }).waitFor()
+
+  assert.equal(page.url(), origin + run)
+  assert(await page.getByRole('heading', { level: 1, name: 'Run history' })
+    .evaluate(el => el === document.activeElement && el.matches(':focus-visible')))
+  assert.equal(submissions.length, 1)
+  assert.equal(submissions[0]?.body, `{"graph_version":"${graph.graph_version_id}","params":{"messages":${messages},"count":9007199254740993}}`)
+  assert.equal(submissions[0].key?.length, 36)
+  assert(await page.evaluate(() => {
+    const state: unknown = history.state
+    return typeof state === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(state)
+      && !localStorage.length && !sessionStorage.length
+  }))
+
+  return submissions[0].key
+}
+
+async function recheckSchemaDraft(page: Page, graphs: PublishedGraphs) {
+  const { field, back, select, send } = launchForm(page)
+
+  await page.goBack()
+  graphs.details = releaseResponse('request', { ...card, number: 8 })
+  await inspect(page)
+  await page.getByText(/default version changed/u).waitFor()
+
+  assert.equal(await field.count(), 0)
+  graphs.details = releaseResponse('request', { ...graph, params_schema: { $ref: 'artifact:messages', minimum: 0.5 } })
+  await back.click()
+  await select.click()
+  const raw = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
+  await raw.fill('not JSON')
+  await send.click()
+  await page.getByRole('alert').filter({ hasText: /unique keys/u }).waitFor()
+
+  assert.match(await page.getByRole('alert').innerText(), /\\n.*"key": "value"/u)
+  await raw.fill('{"secret":"draft"}')
+  await page.getByText('Full release with input schema').click()
+
+  assert.match(await page.locator('pre').innerText(), /"minimum":0\.5/u)
+  await raw.focus()
+  await raw.evaluate(element => {
+    if (element instanceof HTMLTextAreaElement) element.setSelectionRange(2, 8, 'backward')
+  })
+  await recheckOnFocus(page, origin + details)
+
+  assert.equal(await raw.inputValue(), '{"secret":"draft"}')
+  assert(await raw.evaluate(element => element === document.activeElement))
+  assert.deepEqual(await raw.evaluate(element => element instanceof HTMLTextAreaElement
+    && [element.selectionStart, element.selectionEnd, element.selectionDirection]), [2, 8, 'backward'])
+  assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
+
+  const releaseRead = new AbortController()
+  graphs.holdDetails(releaseRead.signal, { ...graph, params_schema: {} })
+  try {
+    const rechecking = page.waitForRequest(origin + details)
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    await rechecking
+    await page.getByText('Loading parameters…').waitFor()
+
+    assert.equal(await raw.count(), 0)
+
+    await back.focus()
+  } finally {
+    releaseRead.abort()
+  }
+  await raw.waitFor()
+
+  assert(await back.evaluate(element => element === document.activeElement))
+  assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
+}
+
+async function inspectWithoutStartAccess(page: Page, graphs: PublishedGraphs) {
+  const { back, select, send } = launchForm(page)
+  graphs.details = releaseResponse('denied')
+  await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+  await page.getByText(/need Operator access/u).waitFor()
+
+  assert.equal(await page.locator('textarea').count(), 0)
+  assert.equal(await page.locator('details[data-disclosure="schema"][open]').count(), 0)
+
+  const schema = page.getByText('Published input schema', { exact: true })
+  await schema.press('Enter')
+  await schema.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
+  await recheckOnFocus(page, origin + details)
+  await page.getByRole('region', { name: 'Published input schema' }).waitFor()
+
+  await checkKeyboardFocus(schema)
+  assert.equal(await send.count(), 0)
+  assert.equal(await page.locator('textarea').count(), 0)
+
+  for (const grant of ['cli-session', 'denied', 'unavailable', 'unrecognized']) {
+    graphs.details = releaseResponse(grant)
+
+    await back.press('Enter')
+    await select.press('Enter')
+    await page.getByText('Published input schema').waitFor()
+
+    assert.equal(await send.count(), 0)
+    assert.equal(await page.locator('textarea').count(), 0)
+  }
+}
+
+async function retryMismatchedReceipt(page: Page, graphs: PublishedGraphs, originalKey: string) {
+  const { field, send, retry } = launchForm(page)
+  const { submissions } = graphs
+  await reopenMessages(page, graphs)
+  graphs.receipt = { json: { ...receipt, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDJ' } }
+
+  await send.click()
+  await retry.waitFor()
+
+  assert.equal(page.url(), origin + session)
+  assert(!await field.isEditable())
+  assert.notEqual(originalKey, submissions[1]?.key)
+  graphs.receipt = { json: overlap }
+
+  await retry.click()
+  await page.getByText(/Skipped because/u).waitFor()
+
+  assert.deepEqual(submissions[2], submissions[1])
+  assert.equal(page.url(), origin + session)
+}
+
+async function rejectInvalidAndForbiddenStarts(page: Page, graphs: PublishedGraphs) {
+  const { field, send, retry } = launchForm(page)
+  const invalid = refusal(422, 'API003')
+  invalid.json.error.details = { field_path: 'params.messages[0].id', rule: 'required', expected: 'required field' }
+  graphs.receipt = invalid
+  await send.click()
+  await page.getByText(/API003/u).waitFor()
+  assert(await page.getByText('params.messages[0].id — required (required field)').isVisible())
+
+  assert.equal(await field.inputValue(), messages)
+  assert.equal(await page.getByText(/private details/u).count(), 0)
+  graphs.receipt = refusal(403, 'API005')
+
+  await send.click()
+  await page.getByText(/API005/u).waitFor()
+
+  assert.equal(await field.count(), 0)
+  assert.equal(graphs.submissions.length, 5)
+  assert(await page.getByText(/original run may have started/u).isVisible())
+  assert(await page.getByText(/Check Operator access/u).isVisible())
+  assert.equal(await retry.count(), 0)
+  assert.equal(await send.count(), 0)
+}
+
+async function loseAccessDuringRetry(page: Page, graphs: PublishedGraphs) {
+  const { field, send, retry, reload, select } = launchForm(page)
+  const { submissions } = graphs
+  for (const action of ['focus', 'retry']) {
+    await reopenMessages(page, graphs)
+    graphs.details = refusal(503, 'API011')
+
+    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    const recheckAccess = page.getByRole('button', { name: 'Recheck access' })
+    await recheckAccess.waitFor()
+
+    assert(await page.getByText(/temporarily busy/u).isVisible())
+    assert.equal(await field.count(), 0)
+    graphs.details = releaseResponse()
+    await recheckAccess.click()
+    await field.waitFor()
+
+    assert.equal(await field.inputValue(), messages)
+    graphs.receipt = { status: 201, json: {} }
+    await send.click()
+    await retry.waitFor()
+    graphs.details = refusal(403, 'API005')
+    graphs.receipt = graphs.details
+
+    if (action === 'focus') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+    else await retry.click()
+    await page.getByText(/original run may have started/u).waitFor()
+
+    await expectLaunchCleared(page)
+    assert.equal(await page.locator('pre').count(), 0)
+  }
+  assert.equal(submissions.length, 8)
+  assert.deepEqual(submissions[6], submissions[7])
+  graphs.details = refusal(401, 'API009')
+
+  await reload.click()
+  await page.getByRole('button', { name: 'Next page' }).click()
+  await select.click()
+  await page.getByText(/Sign in to view/u).waitFor()
+
+  await expectUnconfirmedSignOut(page)
+}
+
+async function clearDraftOnUnreadableDenial(page: Page, graphs: PublishedGraphs) {
+  const { field, send, retry } = launchForm(page)
+  for (const [action, requestId, body, visibleIds] of [
+    ['start', 'req_denied', 'private refusal', 1],
+    ['focus', 'req_' + csrf, '{}', 0],
+  ] as const) {
+    for (const status of [401, 403]) {
+      const denied = { status, contentType: 'application/json', headers: { 'X-Request-ID': requestId }, body }
+      graphs.details = releaseResponse()
+      graphs.receipt = action === 'start' ? denied : { status: 201, json: {} }
+      await page.goto(origin + session)
+      await inspect(page)
+      await field.fill(messages)
+
+      await send.click()
+      if (action === 'focus') {
+        await retry.waitFor()
+        graphs.details = denied
+        await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+      }
+      await page.getByText(status === 401 ? /Sign in to view/u : /original run may have started/u).waitFor()
+
+      await expectLaunchCleared(page)
+      assert.equal(await page.getByText(/private refusal/u).count(), 0)
+      if (status === 401) {
+        await expectUnconfirmedSignOut(page)
+      } else {
+        assert.equal(await page.getByText('req_denied').count(), visibleIds)
+        assert.equal(await page.getByText(csrf).count(), 0)
+        assert(await page.getByText('HTTP 403').isVisible())
+        graphs.details = releaseResponse()
+
+        await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
+
+        assert.equal(await field.inputValue(), '')
+        assert(!await field.isEditable())
+        assert.equal(await retry.count(), 0)
+        assert.equal(await send.count(), 0)
+      }
+    }
+  }
+  assert.equal(graphs.submissions.length, 12)
+}
+
+async function leaveReviewWithoutAccess(page: Page, review: RunReview) {
+  const { item, waiting } = review.question
+  review.history = waiting
+  const reviewButton = page.getByRole('button', { name: 'Review in Inbox' })
+  await page.goto(origin + run)
+  await reviewButton.click()
+  await page.getByText(item.question).waitFor()
+  await page.getByRole('textbox', { name: /Feedback/u }).fill('Private draft')
+  await page.locator('#more-actions').press('Enter')
+  await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
+  await page.getByLabel('Run ID in default').fill(empty)
+  await page.keyboard.press('Enter')
+  await page.getByText('No events yet.').waitFor()
+  await page.getByRole('button', { name: /Account and access, operator/u }).waitFor()
+
+  assert.equal(await page.locator('.inbox').count(), 0)
+  review.granted = false
+  await page.evaluate(() => { history.back() })
+  await page.waitForURL(origin + run)
+  await page.locator('.history-list').getByText('approval.requested', { exact: true }).waitFor()
+  await page.getByRole('button', { name: 'Check for result' }).waitFor()
+
+  assert.equal(await reviewButton.count(), 0)
+  assert.equal(await page.locator('textarea').count(), 0)
+  assert.deepEqual(review.answers, [])
+  review.granted = true
+}
+
+async function reviewReport(page: Page, review: RunReview, output: string) {
+  const { item, revision } = review.question
+  const feedback = page.getByRole('textbox', { name: /Feedback/u })
+  const questions = page.getByRole('button', { name: 'All questions' })
+
+  await page.goto(origin + session)
+  await checkSessionRow(page)
+  await page.getByRole('button', { name: 'Inbox' }).click()
+  await page.getByText(item.question).click()
+  await page.getByText('Versions and SHA-256 digests').click()
+  await page.getByText(item.result_digest).waitFor()
+  assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), saved.output)
+  await responsive(page, output, 'inbox')
+  await feedback.fill('Please revise')
+  await recheckOnFocus(page, origin + root + 'inbox/' + item.id)
+  assert.equal(await feedback.inputValue(), 'Please revise')
+  await page.getByRole('button', { name: 'Reject' }).click()
+  await page.getByText(/changed, expired/u).waitFor()
+
+  assert(await page.locator('.inbox-error').evaluate(el => el === document.activeElement))
+  assert.deepEqual(await page.locator('.inbox-error code').allTextContents(), ['API006', 'req_synthetic'])
+  assert.doesNotMatch(await page.locator('.inbox').innerText(), /private details/u)
+  assert.equal(await page.locator('pre').count(), 0)
+  review.output = nestedOutput('array', 17)
+  await questions.click()
+
+  await page.getByText(item.question).click()
+  await page.getByText('The API response was invalid. Try again.').waitFor()
+  assert.equal(await page.locator('.inbox-error code').textContent(), 'CLT003')
+
+  assert.equal(await page.locator('pre').count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: 'Reject' }).count(), 0)
+
+  review.output = saved.output
+  await questions.click()
+  await page.getByText(item.question).click()
+  await page.getByRole('button', { name: 'Approve and finish' }).click()
+  await page.getByText('Result approved. Run succeeded.').waitFor()
+
+  assert(await page.getByRole('status').filter({ hasText: 'Result approved. Run succeeded.' })
+    .evaluate(el => el === document.activeElement))
+  assert.deepEqual(review.answers, [
+    { decision: 'reject', revision, comments: 'Please revise' },
+    { decision: 'approve', revision, comments: '' },
+  ])
+}
+
+async function signOutDuringRead(page: Page, hold: AbortController) {
+  await page.getByRole('button', { name: 'Switch namespace,' }).click()
+  const pending = page.waitForRequest(origin + details)
+
+  await inspect(page)
+  const held = await pending
+  const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === held })
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByText(/Sign in to view/u).waitFor()
+  hold.abort()
+
+  assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
+  assert.equal(await page.locator('textarea').count(), 0)
+}
+
+async function launchAndReviewReport(output: string) {
+  const graphs = new PublishedGraphs()
+  const review = new RunReview()
+  const owner = new Ownership()
+  owner.origin = origin
+  const diagnostics = new Diagnostics()
+  const hold = new AbortController()
+  try {
+    const browser = await owner.startBrowser()
+    const context = await contextFor(browser, origin, diagnostics)
+    const page = await context.newPage()
+    await context.addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic',
+      secure: true, httpOnly: true, sameSite: 'Strict' }])
+    await serveOperatorConsole(page, diagnostics, graphs, review)
+
+    await recoverCatalog(page, graphs)
+    await appearance(page, output)
+    const originalKey = await validateAndLaunchReport(page, graphs.submissions)
+    diagnostics.check()
+
+    await recheckSchemaDraft(page, graphs)
+    await inspectWithoutStartAccess(page, graphs)
+    await retryMismatchedReceipt(page, graphs, originalKey)
+    diagnostics.check()
+
+    await rejectInvalidAndForbiddenStarts(page, graphs)
+    await loseAccessDuringRetry(page, graphs)
+    await clearDraftOnUnreadableDenial(page, graphs)
+    await leaveReviewWithoutAccess(page, review)
+
+    graphs.holdDetails(hold.signal)
+    await reviewReport(page, review, output)
+    await signOutDuringRead(page, hold)
+
+    const errors = ['422', '403', '503', '403', '503', '403', '401', '401', '403', '401', '403', '409']
+    assert.deepEqual(diagnostics.events.map(event => event.kind),
+      [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
+    assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)
+
+    const { item, revision, waiting, cost } = review.question
+    await inboxFocusChecks(page, diagnostics, origin, account, waiting, { item, revision, result: saved, cost })
+    assert.equal(review.answers.length, 2)
+    await context.close()
+  } finally {
+    hold.abort()
+    checkCleanup(await owner.close())
+  }
+}
+
 export async function graphLaunchChecks(output: string) {
   await candidateChecks()
   await evaluationChecks(output)
@@ -859,487 +1450,5 @@ export async function graphLaunchChecks(output: string) {
   await runInspectionChecks(output)
   await boundInboxChecks(output)
   await personalInboxChecks(output)
-  const item = {
-    version: 1, question: 'Accept these classifications?', step: 'review', graph: graph.graph, agent: saved.node_path,
-    deadline: new Date(Date.now() + 42 * 60000).toISOString().replace('Z', '000Z'), id: '01JCE8H63M86YBS2P0NN4R3JDQ',
-    run_id: saved.run_id, graph_version_id: saved.graph_version_id, attempt_id: saved.attempt_id.slice(4),
-    result_id: '01JCE8H63M86YBS2P0NN4R3JDP', session_id: '01JCE8H63M86YBS2P0NN4R3JDR',
-    result_digest: 'a'.repeat(64), session_digest: 'b'.repeat(64), cost_digest: 'c'.repeat(64),
-    source_digest: 'd'.repeat(64), schema_digest: 'e'.repeat(64), graph_digest: 'f'.repeat(64),
-  }
-  const revision = '0'.repeat(64)
-  const cost = { version: 1, usd_estimate: null, pricing_status: 'not_billable', completeness: 'partial' }
-  let reviewOutput: object = saved.output
-  const empty = 'run_01JCE8H63M86YBS2P0NN4R3JDJ'
-  const historyPage = events(saved.run_id, false)
-  const [approval, step, started] = historyPage.items
-  assert(approval && step && started)
-  const node = { node_instance_id: 'node_' + item.id, attempt_id: null }
-  const waiting = { ...historyPage, items: [
-    { ...approval, ...node, kind: 'approval.requested' }, { ...step, ...node }, started,
-  ] }
-  const account = { owner: 'operator', approve: false, platform: false,
-    items: [{ name: 'default', transcripts: true }], next_cursor: null, observed_at: '2026-12-16T09:00:00.123456Z' }
-  let reviewing = false
-  let granted = true
-  const answers: unknown[] = []
-  const monthly = { ...graph, graph: 'monthly_report', graph_version_id: 'gv_' + '2'.repeat(26) }
-  let firstPage = [{ ...graph, graph: 'daily_report' }, monthly, graph]
-  let next: string | null = 'more'
-  const owner = new Ownership()
-  owner.origin = origin
-  const diagnostics = new Diagnostics()
-  const submissions: { key: string | null; body: string | null }[] = []
-  const respond = (route: Route, access = 'request', json: object = card) =>
-    route.fulfill({ json, headers: { 'X-Kora-Start': access } })
-  let read = (route: Route) => respond(route)
-  let submit = (route: Route) => route.fulfill({ status: 201, json: receipt })
-  const hold = new AbortController()
-  try {
-    const browser = await owner.startBrowser()
-    const context = await contextFor(browser, origin, diagnostics)
-    const page = await context.newPage()
-    const field = page.getByRole('textbox', { name: /messages/u })
-    const send = page.getByRole('button', { name: 'Start run' })
-    const reload = page.getByRole('button', { name: 'Reload graphs' })
-    const back = page.getByRole('button', { name: 'Back to graphs' })
-    const select = page.getByRole('button', { name: 'weekly_report Version 7' })
-    await context.addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic',
-      secure: true, httpOnly: true, sameSite: 'Strict' }])
-    await page.route(origin + '/**', async (route, request) => {
-      const url = new URL(request.url())
-      const path = url.pathname + url.search
-      assert.equal(await request.headerValue('authorization'), null)
-      if (path === session || path === run) {
-        await route.fulfill({ path: join(assets, 'index.html'), headers: {
-          'Set-Cookie': '__Host-kora_csrf=' + csrf + '; Secure; Path=/; SameSite=Strict',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; img-src data:; form-action 'none'",
-        } })
-      } else if (/^\/assets\/[\w.-]+\.(?:js|css|woff2)$/u.test(path)) {
-        await route.fulfill({ path: join(assets, path) })
-      } else if (path === '/api/v1/auth/current-session?limit=100') {
-        await route.fulfill({ headers: granted ? { 'X-Kora-Inbox': 'default' } : {}, json: account })
-      } else if (path === '/api/v1/auth/session' && request.method() === 'DELETE') {
-        await route.fulfill({ status: 204 })
-      } else if (path === root + 'inbox') {
-        await route.fulfill({ json: { items: [item], next_cursor: null } })
-      } else if (path === root + 'inbox/' + item.id) {
-        await route.fulfill({ json: { item, revision, result: { ...saved, output: reviewOutput }, cost } })
-      } else if (path === root + 'inbox/' + item.id + '/respond') {
-        assert.equal(request.method(), 'POST')
-        assert.equal(await request.headerValue('x-csrf-token'), csrf)
-        assert.equal(await request.headerValue('origin'), origin)
-        answers.push(request.postDataJSON())
-        await route.fulfill(answers.length === 1 ? refusal(409, 'API006')
-          : { json: { id: item.id, decision: 'approve', run_status: 'succeeded' } })
-      } else if (path === start && request.method() === 'POST') {
-        assert.equal(await request.headerValue('x-csrf-token'), csrf)
-        assert.equal(await request.headerValue('content-type'), 'application/json')
-        assert.equal(await request.headerValue('origin'), origin)
-        submissions.push({ key: await request.headerValue('idempotency-key'), body: request.postData() })
-        await submit(route)
-      } else {
-        assert.equal(request.method(), 'GET')
-        assert((await request.headerValue('cookie'))?.includes('__Host-kora_session=synthetic'))
-        if (path === list + '?limit=100') await route.fulfill({ json: { items: firstPage, next_cursor: next } })
-        else if (path === list + '?limit=100&cursor=more') await route.fulfill({ json: { items: [graph], next_cursor: null } })
-        else if (path === details) await read(route)
-        else if (path === root + 'runs/' + saved.run_id + '/events?limit=20') {
-          await route.fulfill({ json: reviewing ? waiting : events(saved.run_id, true) })
-        } else if (path === root + 'runs/' + empty + '/events?limit=20') {
-          await route.fulfill({ json: { ...waiting, items: [] } })
-        } else if (path === root + 'runs/' + saved.run_id + '/result') await route.fulfill({ json: saved })
-        else { diagnostics.add('unexpected', 'request'); await route.abort() }
-      }
-    })
-
-    await page.goto(origin + session)
-    await page.getByRole('button', { name: 'default' }).press('Enter')
-    await page.locator('.graph-catalog [role="alert"], .graph-catalog ul').waitFor()
-
-    assert.equal(await page.locator('.graph-catalog li').count(), 0)
-    assert.match(await page.getByRole('alert').innerText(), /CLT003/u)
-    assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
-    firstPage = [{ ...graph, graph: 'daily_report', graph_version_id: 'gv_' + '1'.repeat(26) }, monthly, graph]
-
-    await reload.click()
-    await select.waitFor()
-
-    assert.equal(await page.locator('.graph-catalog li').count(), 3)
-    assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
-    assert.equal(submissions.length, 0)
-    firstPage = []
-    next = null
-
-    await page.getByRole('button', { name: 'Refresh graphs' }).press('Enter')
-    await page.getByText('kora deploy').waitFor()
-    assert(await page.getByText(/No published graphs yet/u).isVisible())
-
-    assert.equal(await page.getByText(/Choose a graph/u).count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Next page' }).count(), 0)
-    next = 'more'
-    await page.getByRole('button', { name: 'Switch namespace,' }).click()
-    await inspect(page)
-    await appearance(page, output)
-
-    assert.equal(await field.getAttribute('aria-describedby'), 'description-0')
-    await field.fill('[invalid]')
-    await send.press('Enter')
-    await page.getByText('Enter a JSON array in square brackets.').waitFor()
-
-    assert(await field.evaluate(el => el === document.activeElement))
-    assert.equal(await field.getAttribute('aria-invalid'), 'true')
-    assert(await field.evaluate(element => {
-      const error = element.nextElementSibling
-      return error?.id === 'input-error' && error.getBoundingClientRect().bottom <= innerHeight
-    }))
-    assert.equal(await field.getAttribute('aria-describedby'), 'description-0 input-error')
-    assert.equal(submissions.length, 0)
-    await field.fill('[{"text":"First line\nSecond line"}]')
-
-    await send.press('Enter')
-    await page.getByText('Use \\n for line breaks').waitFor()
-
-    assert(await field.evaluate(el => el === document.activeElement))
-    assert.equal(await page.getByText(/Put strings in double quotes/u).count(), 0)
-    assert.equal(submissions.length, 0)
-    const messages = '[{"id":"M1","customer_id":"C1","text":"Late\\ndelivery"}]'
-    const extra = page.getByRole('textbox', { name: /Additional/u })
-    await field.fill(messages)
-    await extra.fill('{\n"note":"raw\ttab"\n}')
-
-    await send.press('Enter')
-    await page.getByText('Use \\n for line breaks and \\t for tabs.').waitFor()
-
-    assert(await extra.evaluate(el => el === document.activeElement))
-    assert.equal(submissions.length, 0)
-    await extra.fill('{"messages":[]}')
-    await send.click()
-    await page.getByText('Supply each parameter only once.').waitFor()
-
-    assert.equal(submissions.length, 0)
-    assert(await extra.evaluate(el => el === document.activeElement))
-    assert.equal(await extra.getAttribute('aria-describedby'), 'parameter-help input-error')
-    assert.equal(await field.getAttribute('aria-invalid'), 'false')
-    await extra.fill('{"count":9007199254740993}')
-    await send.press('Enter')
-    await page.getByRole('table', { name: 'Feedback report' }).waitFor()
-
-    assert.equal(page.url(), origin + run)
-    assert(await page.getByRole('heading', { level: 1, name: 'Run history' })
-      .evaluate(el => el === document.activeElement && el.matches(':focus-visible')))
-    assert.equal(submissions.length, 1)
-    assert.equal(submissions[0]?.body, `{"graph_version":"${graph.graph_version_id}","params":{"messages":${messages},"count":9007199254740993}}`)
-    assert.equal(submissions[0].key?.length, 36)
-    assert(await page.evaluate(() => {
-      const state: unknown = history.state
-      return typeof state === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(state)
-        && !localStorage.length && !sessionStorage.length
-    }))
-    diagnostics.check()
-
-    await page.goBack()
-    read = route => respond(route, 'request', { ...card, number: 8 })
-    await inspect(page)
-    await page.getByText(/default version changed/u).waitFor()
-
-    assert.equal(await field.count(), 0)
-    read = route => respond(route, 'request', { ...graph, params_schema: { $ref: 'artifact:messages', minimum: 0.5 } })
-    await back.click()
-    await select.click()
-    const raw = page.getByRole('textbox', { name: 'Parameters as a JSON object' })
-    await raw.fill('not JSON')
-    await send.click()
-    await page.getByRole('alert').filter({ hasText: /unique keys/u }).waitFor()
-
-    assert.match(await page.getByRole('alert').innerText(), /\\n.*"key": "value"/u)
-    await raw.fill('{"secret":"draft"}')
-    await page.getByText('Full release with input schema').click()
-
-    assert.match(await page.locator('pre').innerText(), /"minimum":0\.5/u)
-    await raw.focus()
-    await raw.evaluate(element => {
-      if (element instanceof HTMLTextAreaElement) element.setSelectionRange(2, 8, 'backward')
-    })
-    const recheck = page.waitForResponse(origin + details)
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await recheck
-
-    assert.equal(await raw.inputValue(), '{"secret":"draft"}')
-    assert(await raw.evaluate(element => element === document.activeElement))
-    assert.deepEqual(await raw.evaluate(element => element instanceof HTMLTextAreaElement
-      && [element.selectionStart, element.selectionEnd, element.selectionDirection]), [2, 8, 'backward'])
-    assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
-
-    const release = new AbortController()
-    read = async route => {
-      await once(release.signal, 'abort')
-      await respond(route, 'request', { ...graph, params_schema: {} })
-    }
-    const rechecking = page.waitForRequest(origin + details)
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await rechecking
-    await page.getByText('Loading parameters…').waitFor()
-
-    assert.equal(await raw.count(), 0)
-
-    await back.focus()
-    release.abort()
-    await raw.waitFor()
-
-    assert(await back.evaluate(element => element === document.activeElement))
-    assert(await page.getByRole('region', { name: 'Published input schema' }).isVisible())
-
-    read = route => respond(route, 'denied')
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await page.getByText(/need Operator access/u).waitFor()
-
-    assert.equal(await page.locator('textarea').count(), 0)
-    assert.equal(await page.locator('details[data-disclosure="schema"][open]').count(), 0)
-
-    const schema = page.getByText('Published input schema', { exact: true })
-    await schema.press('Enter')
-    await schema.evaluate(element => { element.scrollIntoView({ block: 'center' }) })
-    const viewerRefresh = page.waitForResponse(origin + details)
-
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await viewerRefresh
-    await page.getByRole('region', { name: 'Published input schema' }).waitFor()
-
-    await checkKeyboardFocus(schema)
-    assert.equal(await send.count(), 0)
-    assert.equal(await page.locator('textarea').count(), 0)
-
-    for (const grant of ['cli-session', 'denied', 'unavailable', 'unrecognized']) {
-      read = route => respond(route, grant)
-
-      await back.press('Enter')
-      await select.press('Enter')
-      await page.getByText('Published input schema').waitFor()
-
-      assert.equal(await send.count(), 0)
-      assert.equal(await page.locator('textarea').count(), 0)
-    }
-    read = route => respond(route)
-    await back.click()
-    await select.click()
-    await field.fill(messages)
-    submit = route => route.fulfill({ json: { ...receipt, graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDJ' } })
-
-    await send.click()
-    const retry = page.getByRole('button', { name: 'Retry same request' })
-    await retry.waitFor()
-
-    assert.equal(page.url(), origin + session)
-    assert(!await field.isEditable())
-    assert.notEqual(submissions[0].key, submissions[1]?.key)
-    submit = route => route.fulfill({ json: { outcome: 'skipped', reason: 'overlap', run_id: null } })
-
-    await retry.click()
-    await page.getByText(/Skipped because/u).waitFor()
-
-    assert.deepEqual(submissions[2], submissions[1])
-    assert.equal(page.url(), origin + session)
-    diagnostics.check()
-
-    const invalid = refusal(422, 'API003')
-    invalid.json.error.details = { field_path: 'params.messages[0].id', rule: 'required', expected: 'required field' }
-    submit = route => route.fulfill(invalid)
-    await send.click()
-    await page.getByText(/API003/u).waitFor()
-    assert(await page.getByText('params.messages[0].id — required (required field)').isVisible())
-
-    assert.equal(await field.inputValue(), messages)
-    assert.equal(await page.getByText(/private details/u).count(), 0)
-    submit = route => route.fulfill(refusal(403, 'API005'))
-
-    await send.click()
-    await page.getByText(/API005/u).waitFor()
-
-    assert.equal(await field.count(), 0)
-    assert.equal(submissions.length, 5)
-    assert(await page.getByText(/original run may have started/u).isVisible())
-    assert(await page.getByText(/Check Operator access/u).isVisible())
-    assert.equal(await retry.count(), 0)
-    assert.equal(await send.count(), 0)
-    for (const action of ['focus', 'retry']) {
-      read = route => respond(route)
-      await back.click()
-      await select.click()
-      await field.fill(messages)
-      read = route => route.fulfill(refusal(503, 'API011'))
-
-      await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-      const recheckAccess = page.getByRole('button', { name: 'Recheck access' })
-      await recheckAccess.waitFor()
-
-      assert(await page.getByText(/temporarily busy/u).isVisible())
-      assert.equal(await field.count(), 0)
-      read = route => respond(route)
-      await recheckAccess.click()
-      await field.waitFor()
-
-      assert.equal(await field.inputValue(), messages)
-      submit = route => route.fulfill({ status: 201, json: {} })
-      await send.click()
-      await retry.waitFor()
-      read = route => route.fulfill(refusal(403, 'API005'))
-      submit = read
-
-      if (action === 'focus') await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-      else await retry.click()
-      await page.getByText(/original run may have started/u).waitFor()
-
-      assert.equal(await field.count(), 0)
-      assert.equal(await retry.count(), 0)
-      assert.equal(await send.count(), 0)
-      assert.equal(await page.locator('pre').count(), 0)
-    }
-    assert.equal(submissions.length, 8)
-    assert.deepEqual(submissions[6], submissions[7])
-    read = route => route.fulfill(refusal(401, 'API009'))
-
-    await reload.click()
-    await page.getByRole('button', { name: 'Next page' }).click()
-    await select.click()
-    await page.getByText(/Sign in to view/u).waitFor()
-
-    assert.equal(await page.locator('[data-personal]').count(), 0)
-    assert(await page.getByText(/check whether it started/u).isVisible())
-    for (const action of ['start', 'focus']) {
-      for (const status of [401, 403]) {
-        const denied = (route: Route) => route.fulfill({ status, contentType: 'application/json',
-          headers: { 'X-Request-ID': action === 'start' ? 'req_denied' : 'req_' + csrf },
-          body: action === 'start' ? 'private refusal' : '{}' })
-        read = route => respond(route)
-        submit = action === 'start' ? denied : route => route.fulfill({ status: 201, json: {} })
-        await page.goto(origin + session)
-        await inspect(page)
-        await field.fill(messages)
-
-        await send.click()
-        if (action === 'focus') {
-          await retry.waitFor()
-          read = denied
-          await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-        }
-        await page.getByText(status === 401 ? /Sign in to view/u : /original run may have started/u).waitFor()
-
-        assert.equal(await field.count(), 0)
-        assert.equal(await retry.count(), 0)
-        assert.equal(await send.count(), 0)
-        assert.equal(await page.getByText(/private refusal/u).count(), 0)
-        if (status === 401) {
-          assert.equal(await page.locator('[data-personal]').count(), 0)
-          assert(await page.getByText(/check whether it started/u).isVisible())
-        } else {
-          assert.equal(await page.getByText('req_denied').count(), action === 'start' ? 1 : 0)
-          assert.equal(await page.getByText(csrf).count(), 0)
-          assert(await page.getByText('HTTP 403').isVisible())
-          read = route => respond(route)
-
-          await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-
-          assert.equal(await field.inputValue(), '')
-          assert(!await field.isEditable())
-          assert.equal(await retry.count(), 0)
-          assert.equal(await send.count(), 0)
-        }
-      }
-    }
-    assert.equal(submissions.length, 12)
-    reviewing = true
-    const reviewButton = page.getByRole('button', { name: 'Review in Inbox' })
-    await page.goto(origin + run)
-    await reviewButton.click()
-    await page.getByText(item.question).waitFor()
-    await page.getByRole('textbox', { name: /Feedback/u }).fill('Private draft')
-    await page.locator('#more-actions').press('Enter')
-    await page.getByRole('button', { name: 'Open run by ID' }).press('Enter')
-    await page.getByLabel('Run ID in default').fill(empty)
-    await page.keyboard.press('Enter')
-    await page.getByText('No events yet.').waitFor()
-    await page.getByRole('button', { name: /Account and access, operator/u }).waitFor()
-
-    assert.equal(await page.locator('.inbox').count(), 0)
-    granted = false
-    await page.evaluate(() => { history.back() })
-    await page.waitForURL(origin + run)
-    await page.locator('.history-list').getByText('approval.requested', { exact: true }).waitFor()
-    await page.getByRole('button', { name: 'Check for result' }).waitFor()
-
-    assert.equal(await reviewButton.count(), 0)
-    assert.equal(await page.locator('textarea').count(), 0)
-    assert.deepEqual(answers, [])
-    granted = true
-    read = async route => {
-      await once(hold.signal, 'abort')
-      await respond(route)
-    }
-    await page.goto(origin + session)
-    await checkSessionRow(page)
-    await page.getByRole('button', { name: 'Inbox' }).click()
-    await page.getByText(item.question).click()
-    await page.getByText('Versions and SHA-256 digests').click()
-    await page.getByText(item.result_digest).waitFor()
-    assert.deepEqual(JSON.parse(await page.locator('pre').innerText()), saved.output)
-    await responsive(page, output, 'inbox')
-    await page.getByRole('textbox', { name: /Feedback/u }).fill('Please revise')
-    const refreshed = page.waitForResponse(origin + root + 'inbox/' + item.id)
-    await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
-    await refreshed
-    assert.equal(await page.getByRole('textbox', { name: /Feedback/u }).inputValue(), 'Please revise')
-    await page.getByRole('button', { name: 'Reject' }).click()
-    await page.getByText(/changed, expired/u).waitFor()
-
-    assert(await page.locator('.inbox-error').evaluate(el => el === document.activeElement))
-    assert.deepEqual(await page.locator('.inbox-error code').allTextContents(), ['API006', 'req_synthetic'])
-    assert.doesNotMatch(await page.locator('.inbox').innerText(), /private details/u)
-    assert.equal(await page.locator('pre').count(), 0)
-    reviewOutput = nestedOutput('array', 17)
-    await page.getByRole('button', { name: 'All questions' }).click()
-
-    await page.getByText(item.question).click()
-    await page.getByText('The API response was invalid. Try again.').waitFor()
-    assert.equal(await page.locator('.inbox-error code').textContent(), 'CLT003')
-
-    assert.equal(await page.locator('pre').count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Approve and finish' }).count(), 0)
-    assert.equal(await page.getByRole('button', { name: 'Reject' }).count(), 0)
-
-    reviewOutput = saved.output
-    await page.getByRole('button', { name: 'All questions' }).click()
-    await page.getByText(item.question).click()
-    await page.getByRole('button', { name: 'Approve and finish' }).click()
-    await page.getByText('Result approved. Run succeeded.').waitFor()
-
-    assert(await page.getByRole('status').filter({ hasText: 'Result approved. Run succeeded.' })
-      .evaluate(el => el === document.activeElement))
-    assert.deepEqual(answers, [
-      { decision: 'reject', revision, comments: 'Please revise' },
-      { decision: 'approve', revision, comments: '' },
-    ])
-    await page.getByRole('button', { name: 'Switch namespace,' }).click()
-    const pending = page.waitForRequest(origin + details)
-
-    await inspect(page)
-    const held = await pending
-    const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === held })
-    await page.getByRole('button', { name: 'Sign out' }).click()
-    await page.getByText(/Sign in to view/u).waitFor()
-    hold.abort()
-
-    assert.equal((await cancelled).failure()?.errorText, 'net::ERR_ABORTED')
-    assert.equal(await page.locator('textarea').count(), 0)
-    const errors = ['422', '403', '503', '403', '503', '403', '401', '401', '403', '401', '403', '409']
-    assert.deepEqual(diagnostics.events.map(event => event.kind),
-      [...errors.flatMap(() => ['http', 'console']), 'requestfailed'])
-    assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), errors)
-    await inboxFocusChecks(page, diagnostics, origin, account, waiting, { item, revision, result: saved, cost })
-    assert.equal(answers.length, 2)
-    await context.close()
-  } finally {
-    hold.abort()
-    checkCleanup(await owner.close())
-  }
+  await launchAndReviewReport(output)
 }
