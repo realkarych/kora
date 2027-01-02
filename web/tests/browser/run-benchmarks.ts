@@ -4,8 +4,8 @@ import type { Page } from 'playwright'
 import { checkKeyboardFocus } from './page.ts'
 import { loadBenchmarkCase, openReview, previewBenchmark, startHeldBenchmark } from './review-page.ts'
 import {
-  budgetExceeded, heldResponse, matrixPreview, receipt, recordedMatrix, reviewEntry, reviewEnvelope,
-  ReviewPosts, reviewPost, unexpected,
+  budgetExceeded, ConcurrentReview, heldResponse, matrixPreview, receipt, recordedMatrix, reviewEntry, reviewEnvelope,
+  ReviewPosts, reviewPost, ReviewReads, unexpected,
 } from './review-responses.ts'
 import { journey, origin, root } from './run-list.ts'
 import { button, history, pagePath, pin, recorded, run, topology, url, version } from './topology-fixture.ts'
@@ -482,17 +482,103 @@ const matrixEntry = (
     state, completed, trials: 2, scores: makeScores(variants), rows: [] },
 })
 
-async function checkSingleBenchmark(page: Page) {
-  const entries = [matrixEntry('bench-only', 'finished')]
+async function checkHistoryFocus(page: Page) {
+  const reads = new ReviewReads()
+  const featured = matrixEntry('bench-only', 'finished')
+  const newer = matrixEntry('newer', 'finished', 2, clockC)
+  const axis = benchmarkAxis(page, featured.key)
+  const toggle = page.locator('button[data-history-key="bench-only"]')
+  const summary = page.locator('.benchmark-history > summary')
+  reads.entries = [featured]
 
-  await openReview(page, route => route.fulfill({ json: reviewEnvelope(entries) }))
+  await openReview(page, route => reads.reply(route))
 
-  await page.getByRole('region', { name: 'Quality vs Cost · bench-only' }).waitFor()
+  await axis.waitFor()
   assert.equal(await page.locator('.benchmark-history').count(), 0)
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  const pending = reads.holdSnapshot([newer, featured])
+
+  try {
+    await button(page, 'Refresh review').press('Enter')
+    await pending.started
+    await page.getByText('Checking run evidence…').waitFor()
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('Tab')
+    await page.keyboard.press('l')
+
+    await checkKeyboardFocus(axis)
+    assert.equal(await axis.inputValue(), 'latency')
+  } finally {
+    pending.release()
+  }
+
+  await toggle.waitFor()
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => { resolve() })))
+  })
+
+  await checkKeyboardFocus(toggle)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await axis.inputValue(), 'latency')
+
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Enter')
+  await toggle.waitFor({ state: 'detached' })
+  await page.keyboard.press('Enter')
+  await toggle.waitFor()
+
+  await checkKeyboardFocus(summary)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
 }
 
 function benchmarkAxis(page: Page, key: string) {
   return page.getByRole('region', { name: 'Quality vs Cost · ' + key }).getByLabel('Horizontal axis')
+}
+
+async function checkSimultaneousHistoryReplies(page: Page) {
+  const review = new ConcurrentReview()
+  review.reads.entries = [matrixEntry('featured', 'finished', 2, clockB)]
+  await openReview(page, route => review.reply(route))
+  await loadBenchmarkCase(page)
+  await previewBenchmark(page)
+  const axis = benchmarkAxis(page, 'featured')
+  const toggle = page.locator('button[data-history-key="featured"]')
+  const pair = await page.evaluateHandle(() => {
+    const fetch = window.fetch.bind(window)
+    const replies: (() => void)[] = []
+    window.fetch = async (input, init) => {
+      const received = await fetch(input, init)
+      if (typeof input !== 'string' || !input.endsWith('/review')) return received
+      const response = new Response(await received.arrayBuffer(), received)
+      return new Promise<Response>(resolve => { replies.push(() => { resolve(response) }) })
+    }
+    return { replies, release() {
+      window.fetch = fetch
+      for (const reply of replies) reply()
+    } }
+  })
+
+  try {
+    await button(page, 'Check recordings').press('Enter')
+    const receipt = await page.waitForFunction(pair => pair.replies.length === 1, pair)
+    await receipt.dispose()
+    await button(page, 'Refresh review').press('Enter')
+    const refresh = await page.waitForFunction(pair => pair.replies.length === 2, pair)
+    await refresh.dispose()
+    await axis.press('l')
+  } finally {
+    await pair.evaluate(pair => { pair.release() })
+    await pair.dispose()
+  }
+
+  await toggle.waitFor()
+  await page.getByText('Checking run evidence…').waitFor({ state: 'hidden' })
+  await checkKeyboardFocus(toggle)
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(await axis.inputValue(), 'latency')
 }
 
 async function checkOlderPlots(page: Page) {
@@ -732,7 +818,8 @@ async function checkRotatedHistory(page: Page) {
 }
 
 export async function checkBenchmarkHistory() {
-  await journey('disabled', checkSingleBenchmark, false, true)
+  await journey('disabled', checkHistoryFocus, false, true)
+  await journey('disabled', checkSimultaneousHistoryReplies, false, true)
   await journey('disabled', checkHistoryAccess, false, true)
   await journey('disabled', checkRotatedHistory, false, true)
 }

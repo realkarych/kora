@@ -1,18 +1,14 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { flushSync } from 'react-dom'
-import type { ListRunEventsResponse, RunEvent } from './api/generated/run-events'
-import EventInspector, { AttemptHistory, HistoryTime } from './EventInspector'
+import type { RunEvent } from './api/generated/run-events'
 import './eventId.css'
 import { settlement, terminal } from './runStates'
 import { ResultLink, StepFailure } from './StepActions'
 import { stepKind } from './stepEvidence'
-import EventRow from './EventRow'
-import { checkedSelection, exactEvent, type Inspection } from './runInspection'
-import { useRunOverview } from './useRunOverview'
-import { useHistoryFocus } from './useHistoryFocus'
-import { useHistoryRefresh, useHistoryRequests, type HistoryAction } from './useHistoryRequests'
+import TimelineEvents, { Freshness, TimelineInspector } from './TimelineEvents'
+import { useRunOverview, type EventScope } from './useRunOverview'
+import { changedStep, useRunHistory, type RunHistory } from './useRunHistory'
 import Icon from './Icon'
-import { shortId } from './identifiers'
 import RunTools from './RunTools'
 import RunIdentity from './RunIdentity'
 import RunGraph from './RunGraph'
@@ -31,36 +27,10 @@ import ActionStatus from './ActionStatus'
 import './artifacts.css'
 import RunDestination from './RunDestination'
 import RunSummary, { type ResultAccess } from './RunSummary'
-import { restoreFocus, type GraphPosition, type RunNavigation } from './runNavigation'
-import { historyFailure } from './historyFailure'
+import { restoreFocus, type RunNavigation } from './runNavigation'
 import { csrfToken } from './api/currentSession'
 
-const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
-
 type Scope = { namespace: string; run: string }
-type Failure = ReturnType<typeof historyFailure>
-type DisplayedPage = { page: ListRunEventsResponse; cursor: string | null }
-const changedStep = 'The selected step or attempt has changed. Inspect the step again.'
-const missingEvent = 'The inspected event or its attempt is no longer on this page.'
-type Origin = Readonly<{ usage: boolean; cursor: string | null; selection: Inspection & { attempt: string }; offset: number }>
-type View =
-  | { kind: 'loading'; displayed?: DisplayedPage; revalidating?: boolean; quiet?: boolean; label?: string; reload?: boolean; retry?: boolean }
-  | { kind: 'ready'; displayed: DisplayedPage; missing?: string; stale?: boolean; checkingAccess?: boolean }
-  | { kind: 'unlisted'; reload: false; retry: false }
-  | Failure
-
-function Notice({ failure, canPoll }: { failure: Failure; canPoll: boolean }) {
-  const message = failure.message ?? (failure.latest && canPoll
-    ? 'Connection interrupted while loading events. Choose Retry page to check again and resume updates.'
-    : 'Connection interrupted while loading events. Choose Retry page to check again.')
-  return <>
-    <p><code>{failure.code}</code> {message}</p>
-    {failure.outcome && <p>{failure.outcome}</p>}
-    {failure.requestId && <p>Request <code>{failure.requestId}</code></p>}
-    {failure.errorRequestId && <p>Error request <code>{failure.errorRequestId}</code></p>}
-  </>
-}
-
 type TimelineProps = Scope & {
   access: ResultAccess
   unlisted: boolean
@@ -80,32 +50,30 @@ type TimelineProps = Scope & {
   denyTranscripts: () => void
 }
 
-export default function RunTimeline({
-  namespace, run, access, unlisted, marker, suspended, submitting, queues, runHeading, back, expire, refreshed,
-  revokeReview, denyTranscripts, navigation, visit, graphRuns, newRun,
-}: TimelineProps) {
-  const [view, setView] = useState<View>({ kind: 'loading' })
-  const [observedEnd, setObservedEnd] = useState<ReturnType<typeof terminal>>()
-  const [revision, revise] = useState(0)
-  const [usage, setUsage] = useState(false)
+function GraphNotice({ loading, failure, retry }: ReturnType<typeof useTopology>) {
+  if (loading) return <p className="graph-notice" role="status">Loading graph…</p>
+  if (!failure) return null
+  const missingGraph = failure.status === 404 && failure.code === 'API001'
+  return <div className="graph-notice" role="status">
+    {failure.status === 503 && failure.code === 'API011'
+      ? 'The graph service is temporarily busy' : 'Graph unavailable'} ({failure.code}).
+    {missingGraph && ' The catalog has no map for this version. It may be an unpublished candidate.'}
+    {' '}Recorded events are still available.
+    {failure.requestId && <span>Request <code>{failure.requestId}</code></span>}
+    {failure.errorRequestId && failure.errorRequestId !== failure.requestId
+      && <span>Error request <code>{failure.errorRequestId}</code></span>}
+    {!missingGraph && <button type="button" onClick={retry}>Retry graph</button>}
+  </div>
+}
+
+function useTranscriptAccess({ namespace, run, marker, expire, access, revokeReview }:
+  Pick<TimelineProps, 'namespace' | 'run' | 'marker' | 'expire' | 'access' | 'revokeReview'>) {
   const [inputsDenied, setInputsDenied] = useState(false)
   const [traceDenied, denyTrace] = useState(false)
-  const [uncertainCancellation, setUncertainCancellation] = useState(false)
-  const [inspection, select] = useState<Inspection | 'step-changed' | 'event-missing' | null>(null)
-  const graph = useRef<() => GraphPosition>(null)
-  const [finalAttempt, setFinalAttempt] = useState<string>()
-  const [initialGraph, setInitialGraph] = useState<GraphPosition>()
-  const [nodeFilter, filter] = useState<string | null>(null)
-  const selection = typeof inspection === 'string' ? null : inspection
-  const [origin, follow] = useState<Origin | null>(null)
-  const returning = useRef<Origin | null>(null)
-  const moving = useRef<{ previous: string | null; revalidating: boolean } | null>(null)
-  const requested = useRef<string | null>(null)
-  const [tabs, setTabs] = useState<HTMLDivElement | null>(null)
-  const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
-  const tools = useRef<HTMLDivElement>(null)
-  const restoring = useRef<ReturnType<RunNavigation['arrive']>>(null)
-
+  const recheck = useCallback(() => {
+    setInputsDenied(false)
+    denyTrace(false)
+  }, [])
   const onAccessLost = useCallback(() => {
     flushSync(() => {
       if (marker !== csrfToken()) expire()
@@ -114,277 +82,34 @@ export default function RunTimeline({
   }, [marker, expire])
 
   const scope = { namespace, run, marker, expire, onAccessLost }
-  const requests = useHistoryRequests(scope)
-  const { polling, begin, abort, stopPoll } = requests
-  const displayed = 'displayed' in view ? view.displayed : undefined
-  if (unlisted && displayed) {
-    setObservedEnd(undefined)
-    select(null)
-    follow(null)
-    setView({ kind: 'unlisted', reload: false, retry: false })
-  }
-
-  useLayoutEffect(() => {
-    if (view.kind === 'unlisted') {
-      navigation.clear()
-      abort()
-      moving.current = null
-      returning.current = null
-      restoring.current = null
-      requested.current = null
-    }
-    if (!displayed) return
-    navigation.display({ cursor: displayed.cursor, selection, graph: () => graph.current?.() })
-    const position = restoring.current
-    if (position && view.kind === 'ready' && !suspended) {
-      restoring.current = null
-      if (!position.selection || selection) window.scrollTo(0, position.offset)
-    }
-    return () => { navigation.display(null) }
-  }, [displayed, view.kind, navigation, selection, suspended, abort])
-
-  const { earlier, latest, retryButton, heading, focusHistory, trackFocus } = useHistoryFocus(view, suspended)
-
-  const load = useCallback(async (
-    cursor: string | null,
-    action: HistoryAction = 'read',
-    fromStep = false,
-  ) => {
-    const request = begin(action)
-    if (!request) return
-    const revalidate = action === 'focus'
-    if (revalidate) {
-      setInputsDenied(false)
-      denyTrace(false)
-      setInitialGraph(undefined)
-    }
-    if (action === 'traverse') moving.current = { previous: requested.current, revalidating: false }
-    if (moving.current && revalidate) moving.current.revalidating = true
-    if (action === 'initial') {
-      restoring.current = navigation.arrive()
-      cursor = restoring.current?.cursor ?? null
-      setInitialGraph(restoring.current?.graph)
-      setUsage(restoring.current?.usage ?? false)
-    }
-    if (requested.current !== cursor || typeof action === 'object') filter(null)
-    requested.current = cursor
-    const quiet = !fromStep && cursor === null && (action === 'cost' || action === 'read' || action === 'result'
-      || (action === 'traverse' && !returning.current))
-    if (!revalidate && action !== 'poll') select(null)
-    const focus = trackFocus(fromStep, request.signal)
-    if (action !== 'poll') setView(previous => ({ kind: 'loading', revalidating: revalidate, quiet,
-      displayed: 'displayed' in previous ? previous.displayed : undefined,
-      reload: previous.kind === 'ready' || previous.reload,
-      retry: previous.kind !== 'ready' && previous.retry }))
-    const delayed = quiet || action === 'poll' ? undefined : () => {
-      setView(view => view.kind === 'loading' && !view.displayed ? { ...view, label: 'Loading events…' } : view)
-    }
-    const fail = (failure: Failure) => {
-      restoring.current = null
-      if (!failure.retry) {
-        setObservedEnd(undefined)
-        requested.current = null
-        returning.current = null
-        follow(null)
-      }
-      focus.failed(typeof action === 'object' ? action : undefined)
-      setView(failure)
-    }
-    const onDenied = (requestId: string | null) => {
-      focus.release()
-      moving.current = null
-      navigation.clear()
-      select(null)
-      fail(historyFailure({ kind: 'denied', requestId }))
-      refreshed()
-    }
-    const read = await request.read(cursor, onDenied, delayed)
-    focus.release()
-    if (!request.finish()) return
-    const { result } = read
-    moving.current = null
-    const authorized = marker === csrfToken()
-    if (result.kind !== 'page' || !authorized) select(null)
-    if (!authorized) { expire(); return }
-
-    if (result.kind === 'denied' || (result.kind === 'api-error' && result.status === 403)) {
-      focus.denied()
-      setView(historyFailure(result))
-      return
-    }
-    if (result.kind === 'page') {
-      cursor = read.cursor
-      requested.current = cursor
-      const finished = read.latestEnd ?? terminal(result.page.items)
-      focus.ready(!!finished, result.page.next_cursor === null)
-      if (finished) setObservedEnd(finished)
-      if (action === 'read' || (finished && action !== 'result')) revise(value => value + 1)
-      const target = returning.current
-      if (target) {
-        returning.current = null
-        follow(null)
-        const confirmed = checkedSelection(result.page, target.selection)
-        select(confirmed)
-        if (confirmed) restoring.current = target
-        else focusHistory()
-        const missing = target.selection.stepId ? changedStep : missingEvent
-        setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: confirmed ? undefined : missing })
-      } else {
-        const position = restoring.current
-        const requestedEvent = typeof action === 'object' ? action : read.linked
-        if (requestedEvent) {
-          const confirmed = checkedSelection(result.page, requestedEvent)
-          select(confirmed ?? 'event-missing')
-          if (!confirmed) focusHistory()
-        } else select(current => {
-          if (typeof current === 'string') return current
-          const before: Inspection | null = position?.selection ?? current
-          const confirmed = checkedSelection(result.page, before)
-          if (before && !confirmed) return before.stepId ? 'step-changed' : 'event-missing'
-          return confirmed
-        })
-        setView({ kind: 'ready', displayed: { page: result.page, cursor }, checkingAccess: revalidate, missing: read.missing })
-      }
-    } else if (result.kind !== 'cancelled') {
-      const failure = historyFailure(result, cursor)
-      if (failure.code === 'API009') { expire(); return }
-      fail(failure)
-    }
-    if (revalidate) refreshed()
-    return result.kind === 'page' ? result.page.items : undefined
-  }, [begin, marker, expire, refreshed, navigation, focusHistory, trackFocus])
-
-  const busy = view.kind === 'loading'
-  const page = displayed?.page
-  const historical = displayed?.cursor != null
-  const interrupted = view.kind === 'ready' && !!view.stale
-  const checking = view.kind === 'ready' && !!view.checkingAccess && access === 'checking'
-  const quiet = busy && !!view.quiet && !!page
-  const stale = (busy && !quiet) || checking || interrupted
-  const finished = observedEnd !== undefined
-  const cancelled = observedEnd === 'run.cancelled'
-  const canPoll = !finished && !unlisted && !suspended && access !== 'checking' && access !== 'unavailable'
-  const live = canPoll && !!page && !historical && !busy && !stale
-
-  useHistoryRefresh(live ? page : undefined, requested, load, requests)
-
-  const syncResult = useCallback(() => load(null, 'result'), [load])
-  const freshness = (attempt = false) => page && (stale || historical) && <div className="history-freshness" data-stale={stale}>
-    {stale && <strong>{interrupted ? 'Stale history. Reload latest to check again.'
-      : busy && !view.revalidating ? 'Stale history. Loading events…'
-        : 'Stale history. Checking for updates…'}</strong>}
-    {!attempt && (historical ? 'Earlier page · ' : 'Latest page · ')}Observed <HistoryTime timestamp={page.observed_at} />
-  </div>
-  const keepSummary = view.kind === 'ready' || quiet || (busy && view.revalidating)
-  const selectedEvent = selection?.marker?.event ?? selection?.event
-  const source = page?.items.find(event => event.id === selectedEvent)
-  const inspectingStep = selection?.stepId ?? origin?.selection.stepId
-  const showActions = (!source && !origin) || !!inspectingStep
-  const cursor = page?.next_cursor
-  const reload = view.kind === 'ready' || view.reload
-  const retry = view.kind !== 'ready' && view.retry
-  const initial = busy && reload === undefined
-
-  const close = useCallback(() => {
-    returning.current = null
-    follow(null)
-    select(null)
-    if (!moving.current) return
-    const { previous, revalidating } = moving.current
-    requested.current = previous
-    moving.current = null
-    abort()
-    setView(current => current.kind === 'loading' && current.displayed
-      ? { kind: 'ready', displayed: current.displayed, stale: revalidating } : current)
-    if (revalidating) refreshed()
-  }, [abort, refreshed])
-
-  function startFollowing() {
-    if (marker !== csrfToken()) { expire(); return }
-    if (!displayed || !selection?.attempt) return
-    follow({ usage, selection: { ...selection, attempt: selection.attempt }, cursor: displayed.cursor, offset: window.scrollY })
-    select(null)
-  }
-
-  function reloadLatest() {
-    if (busy) return
-    returning.current = null
-    if (!page) follow(null)
-    void load(null, origin && page ? 'traverse' : 'read')
-  }
-
-  const destination = page && !suspended && <RunDestination namespace={namespace} run={run} busy={busy || submitting}
-    visit={(target, offset) => {
-      if (marker !== csrfToken()) { expire(); return false }
-      return visit(target, offset)
-    }} />
-
   const resultDenied = useCallback(() => {
     denyTrace(true)
     revokeReview()
   }, [revokeReview])
-  const permitted = !suspended && access !== 'checking' && access !== 'unavailable'
-  const inspectable = permitted && (view.kind === 'ready' || quiet) && !stale
-  const paging = busy && !!page && !view.revalidating && !quiet
-  const showEvidence = !unlisted && (inspectable || (paging && permitted))
-  const topology = useTopology(scope, page, showEvidence)
-  useLayoutEffect(() => {
-    if (topology.definition && heading.current?.matches(':focus-visible')) {
-      heading.current.scrollIntoView({ block: 'nearest' })
-    }
-  }, [topology.definition, heading])
-  useLayoutEffect(() => {
-    if (initialGraph && graph.current) setInitialGraph(undefined)
-  }, [initialGraph, topology.definition])
-  const filtered = topology.definition && !origin && nodeFilter && page?.items.some(item => item.node_instance_id === nodeFilter)
-    ? nodeFilter : null
-  if (nodeFilter && !filtered) filter(null)
-  const visibleEvents = filtered ? page?.items.filter(event => event.node_instance_id === filtered) : page?.items
-  const eventIds = visibleEvents?.map(event => event.id) ?? []
-  const missingGraph = topology.failure?.status === 404 && topology.failure.code === 'API001'
-  const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
-  const completion = artifacts && page && !historical && (live || finished)
-    ? page.items.find(event => (event.kind.startsWith('node.') && settlement(event))
-      || (event.kind === observedEnd && !event.node_instance_id && !event.attempt_id))?.id : undefined
   const canReadInputs = access !== 'denied' && !inputsDenied
   const denyInputs = () => { setInputsDenied(true) }
+  return { scope, canReadInputs, denyInputs, allowed: canReadInputs && !traceDenied, recheck, resultDenied }
+}
+
+function useRunEvidence(transcripts: ReturnType<typeof useTranscriptAccess>,
+  { display, availability, summary, denyHistory }: Pick<RunHistory, 'display' | 'availability' | 'summary' | 'denyHistory'>,
+  denyTranscripts: () => void) {
+  const { scope, canReadInputs, denyInputs, allowed } = transcripts
+  const { page, observedEnd, historical, finished } = display
+  const { inspectable } = availability
+  const artifacts = inspectable && document.querySelector('meta[name="kora-artifacts"]')?.getAttribute('content') === 'enabled'
+  const completion = artifacts && page && availability.followCompletions
+    ? page.items.find(event => (event.kind.startsWith('node.') && settlement(event))
+      || (event.kind === observedEnd && !event.node_instance_id && !event.attempt_id))?.id : undefined
   const compare = artifacts && canReadInputs && !!page
   const artifactScope = { ...scope, denyInputs: canReadInputs ? denyInputs : undefined,
     compareInputs: (item: Detail) => compare && <RunInputs scope={scope} page={page} compare={item} deny={denyInputs} /> }
-  function denyHistory(failure: Parameters<typeof historyFailure>[0]) {
-    stopPoll()
-    abort()
-    navigation.clear()
-    setObservedEnd(undefined)
-    select(null)
-    requested.current = null
-    focusHistory()
-    setView({ ...historyFailure(failure), retry: false, reload: false, outcome: null,
-      message: 'Access to this run was denied. Check your namespace access in Your session.' })
-    refreshed()
-  }
-
-  const overview = useRunOverview(scope, showEvidence ? page : undefined,
-    historical, requestId => { denyHistory({ kind: 'denied', requestId }) })
-  const snapshot = overview.snapshot
-  function inspectRecorded(event: RunEvent, opener?: string) {
-    if (marker !== csrfToken()) { expire(); return }
-    if (!page || !inspectable || busy || origin || selection || overview.state?.loading) return
-    const target = exactEvent(event, page, opener)
-    if (!snapshot) {
-      select(checkedSelection(page, target) ?? 'event-missing')
-      return
-    }
-    const destination = snapshot.cursors.get(event.id)
-    if (destination !== undefined) void load(destination, target)
-  }
-
   const success = page?.items.find(event => event.attempt_id
     && (event.kind === 'attempt.succeeded' || event.kind === 'node.succeeded'))?.attempt_id
-  const patches = useRunPatches(scope, inspectable && !unlisted
-    && !!(success || finished || historical || cursor), success ?? undefined, revision,
+  const patches = useRunPatches(scope, inspectable && !!availability.evidence
+    && !!(success || finished || historical || page?.next_cursor), success ?? undefined, summary.revision,
     () => { denyHistory({ kind: 'denied', requestId: null }) })
-  const patchProps = { scope, result: patches.result, allowed: canReadInputs && !traceDenied,
+  const patchProps = { scope, result: patches.result, allowed,
     deny: () => { denyTranscripts(); patches.refresh() } }
 
   function attemptTools(attempt: string, node: string | null) {
@@ -394,25 +119,112 @@ export default function RunTimeline({
       {artifacts && <RunArtifacts key={attempt} {...artifactScope} attempt={attempt} node={node} />}
       {compare && <RunArtifacts key={JSON.stringify([attempt, page.graph, page.graph_version_id, page.graph_version_number])}
         {...scope} attempt={attempt} node={node}
-        denyInputs={denyInputs} comparison={{ page, render: (item, json) => <InputPreview run={run} compare={item} json={json} /> }} />}
-      {canReadInputs && !traceDenied
+        denyInputs={denyInputs} comparison={{ page, render: (item, json) => <InputPreview run={scope.run} compare={item} json={json} /> }} />}
+      {allowed
         ? <AttemptTrace key={'trace-' + attempt} scope={scope} attempt={attempt} denied={denyTranscripts} />
         : <p className="attempt-context" id="trace-denied" tabIndex={-1} aria-live="polite">
           Transcripts access required to inspect attempt trace.
         </p>}
     </>
   }
-  const showCost = (view.kind === 'ready' && !stale) || quiet
-  const cost = showCost && !suspended && !origin && <RunCost
+  const inspections = page && inspectable && <>
+    {canReadInputs && <RunInputs scope={scope} page={page} deny={denyInputs} />}
+    {artifacts && <RunArtifacts {...artifactScope} completion={completion} />}
+    <ActionStatus {...scope} />
+  </>
+  return { inspections, artifacts, attemptTools, patches: <RunPatches {...patchProps} /> }
+}
+
+type RangeHistory = Pick<RunHistory, 'display' | 'graph' | 'position' | 'availability' | 'focus' | 'denyHistory'>
+
+function useEventRange(scope: EventScope, { display, graph, position, availability, focus, denyHistory }: RangeHistory) {
+  const { page, historical, busy } = display
+  const { heading } = focus
+  const topology = useTopology(scope, page, !!availability.evidence)
+  useLayoutEffect(() => {
+    if (topology.definition && heading.current?.matches(':focus-visible')) {
+      heading.current.scrollIntoView({ block: 'nearest' })
+    }
+  }, [topology.definition, heading])
+  const { nodeFilter, filter } = graph
+  const filtered = topology.definition && !position.origin && nodeFilter && page?.items.some(item => item.node_instance_id === nodeFilter)
+    ? nodeFilter : null
+  if (nodeFilter && !filtered) filter(null)
+  const overview = useRunOverview(scope, availability.evidence, historical, requestId => { denyHistory({ kind: 'denied', requestId }) })
+  const inactive = busy || !!position.origin || !!position.selection
+  const inspect = (event: RunEvent, opener?: string) => { position.inspectRecorded(overview, event, opener) }
+  const controls = availability.evidence && (historical || page?.next_cursor || overview.state)
+    && <RunOverview overview={overview} busy={inactive} />
+  const timing = availability.evidence && <TimingPanel overview={overview} page={availability.evidence} historical={historical}
+    inspect={inspect} busy={inactive} />
+  return { topology, filtered, snapshot: overview.snapshot, controls, timing, paging: availability.paging || !!overview.state?.loading,
+    inspect: overview.snapshot ? inspect : position.inspectNode }
+}
+
+type HeaderProps = Pick<TimelineProps, 'run' | 'runHeading' | 'back' | 'submitting'> & {
+  display: RunHistory['display']
+  paging: Pick<RunHistory['paging'], 'reload' | 'reloadLatest' | 'refreshing'>
+  newRun?: TimelineProps['newRun']
+  latest: RunHistory['focus']['latest']
+  finalAttempt?: string
+  inspect?: () => void
+}
+
+function TimelineHeader({ display, paging, latest, finalAttempt, run, runHeading, back, inspect, newRun, submitting }: HeaderProps) {
+  const { page, historical, observedEnd, busy, stale } = display
+  return <div className="run-graph run-header">
+    <RunIdentity run={run} page={page} historical={historical} observedEnd={observedEnd}
+      finalAttempt={finalAttempt} heading={runHeading} back={back} inspect={inspect} />
+    {paging.reload !== undefined && <div className="timeline-actions">
+      <span className="refreshing" data-visible={paging.refreshing}>Refreshing…</span>
+      {paging.reload && <button type="button" ref={latest} aria-label="Reload latest" title="Reload latest"
+        aria-disabled={busy} onClick={() => { paging.reloadLatest() }}><Icon name="refresh" /></button>}
+      {page && newRun && <button className="primary" type="button" disabled={!!stale || submitting}
+        onClick={() => { newRun(page.graph) }}><Icon name="play" />New run <span>on default</span></button>}
+    </div>}
+  </div>
+}
+
+export default function RunTimeline(props: TimelineProps) {
+  const { run, namespace, marker, expire, navigation, suspended, unlisted, access, refreshed, submitting, visit } = props
+  const [uncertainCancellation, setUncertainCancellation] = useState(false)
+  const [finalAttempt, setFinalAttempt] = useState<string>()
+  const [tabs, setTabs] = useState<HTMLDivElement | null>(null)
+  const [reviewSlot, setReviewSlot] = useState<HTMLDivElement | null>(null)
+  const tools = useRef<HTMLDivElement>(null)
+
+  const transcripts = useTranscriptAccess(props)
+  const { scope, recheck } = transcripts
+  const history = useRunHistory(scope, { navigation, suspended, unlisted, access, refreshed, recheck })
+  const { display, position, graph, paging, focus } = history
+  const { page, historical, busy, finished, observedEnd } = display
+  const { source, selection, origin } = position
+  const { attachGraph, initial, filter } = graph
+  const range = useEventRange(scope, history)
+  const { topology, snapshot, controls } = range
+  const evidence = useRunEvidence(transcripts, history, props.denyTranscripts)
+  const { inspectable } = history.availability
+  const cancelled = observedEnd === 'run.cancelled'
+  const more = !position.active && page && !suspended
+  const commands = more && inspectable
+  const stepPaging = !origin && !selection && history.availability.evidence
+  const inspected = selection ?? origin?.selection
+  const destination = page && !suspended && <RunDestination namespace={namespace} run={run} busy={busy || submitting}
+    visit={(target, offset) => {
+      if (marker !== csrfToken()) { expire(); return false }
+      return visit(target, offset)
+    }} />
+
+  const cost = history.availability.cost && !origin && <RunCost
     syncing={busy}
-    syncHistory={!source && !historical ? () => { void load(null, 'cost') } : undefined}
+    syncHistory={!source && !historical ? paging.syncCost : undefined}
     key={selection?.attempt}
     target={selection?.attempt ? { attempt: selection.attempt, node: selection.node } : undefined}
     {...scope}
-    denied={denyHistory} />
+    denied={history.denyHistory} />
 
   function jump(target: 'Result' | 'Inputs' | 'Artifacts' | 'Actions' | 'Version') {
-    if (source) flushSync(close)
+    if (source) flushSync(position.close)
     if (target === 'Result') {
       const result = document.getElementById('run-result')
       result?.focus({ preventScroll: true })
@@ -431,73 +243,32 @@ export default function RunTimeline({
     }
     if (event.kind !== 'node.failed') return null
     return <StepFailure event={event} items={page?.items ?? []} kind={stepKind(topology.definition, event.node_path)}
-      canReadInputs={canReadInputs} artifacts={inspector && artifacts} jump={jump} />
+      canReadInputs={transcripts.canReadInputs} artifacts={inspector && evidence.artifacts} jump={jump} />
   }
 
-  function inspectNode(event: RunEvent, stepId?: string) {
-    if (marker !== csrfToken()) { expire(); return }
-    follow(null)
-    select({ event: event.id, node: event.node_instance_id, recorded: event.attempt_id, attempt: null, stepId })
-  }
-
-  function historyNotice() {
-    if (view.kind === 'failed') return <Notice failure={view} canPoll={canPoll} />
-    if (view.kind === 'unlisted') return 'This namespace is no longer in your session.'
-    if (busy) return view.label
-    const missing = view.missing
-    if (missing != null) return missing
-    if (inspection === 'event-missing') return missingEvent
-    return page?.items.length === 0 ? 'No events yet.' : null
-  }
-
-  const overviewControls = page && showEvidence && (historical || cursor || overview.state)
-    && <RunOverview overview={overview} busy={busy || !!origin || !!selection} />
-  const commands = !source && !origin && page && inspectable
-  const more = !source && !origin && page && !suspended
-  const stepPaging = !source && !origin && !selection && showEvidence
   return <>
-    <div className="run-graph run-header">
-      <RunIdentity run={run} page={page} historical={historical} observedEnd={observedEnd}
-        finalAttempt={finalAttempt} heading={runHeading} back={back} inspect={commands ? () => { jump('Version') } : undefined} />
-      {!initial && <div className="timeline-actions">
-        <span className="refreshing" data-visible={quiet || polling}>Refreshing…</span>
-        {reload && <button type="button" ref={latest} aria-label="Reload latest" title="Reload latest"
-          aria-disabled={busy} onClick={reloadLatest}><Icon name="refresh" /></button>}
-        {page && showActions && !suspended && <button className="primary" type="button" disabled={stale || submitting}
-          onClick={() => { newRun(page.graph) }}><Icon name="play" />New run <span>on default</span></button>}
-      </div>}
-    </div>
+    <TimelineHeader display={display} paging={paging} latest={focus.latest} run={run} runHeading={props.runHeading}
+      back={props.back} finalAttempt={finalAttempt} submitting={submitting}
+      inspect={commands ? () => { jump('Version') } : undefined}
+      newRun={!position.inspecting && !suspended ? props.newRun : undefined} />
     {more && cost && <button type="button" className="skip-tools" onClick={() => {
       const button = tools.current?.querySelector<HTMLButtonElement>('[data-inspect="Cost"]')
       restoreFocus(button?.getClientRects().length ? button : document.getElementById('more-actions'))
     }}>Skip to run tools</button>}
-    {page && <div className="page-freshness" aria-live={source || origin ? 'off' : 'polite'}>{freshness()}</div>}
-    {inspection === 'step-changed' && <p className="review-prompt" role="status">{changedStep}</p>}
-    {topology.loading && <p className="graph-notice" role="status">Loading graph…</p>}
-    {topology.failure && <div className="graph-notice" role="status">
-      {topology.failure.status === 503 && topology.failure.code === 'API011'
-        ? 'The graph service is temporarily busy' : 'Graph unavailable'} ({topology.failure.code}).
-      {missingGraph && ' The catalog has no map for this version. It may be an unpublished candidate.'}
-      {' '}Recorded events are still available.
-      {topology.failure.requestId && <span>Request <code>{topology.failure.requestId}</code></span>}
-      {topology.failure.errorRequestId && topology.failure.errorRequestId !== topology.failure.requestId
-        && <span>Error request <code>{topology.failure.errorRequestId}</code></span>}
-      {!missingGraph && <button type="button" onClick={topology.retry}>Retry graph</button>}
-    </div>}
+    {page && <div className="page-freshness" aria-live={position.active ? 'off' : 'polite'}><Freshness display={display} /></div>}
+    {position.issue === 'step-changed' && <p className="review-prompt" role="status">{changedStep}</p>}
+    <GraphNotice {...topology} />
     <div className="run-workspace" data-mapped={!!topology.definition}>
-      <RunTools ref={tools} tabs={setTabs} review={setReviewSlot} destination={more && destination} cost={!source && cost} inspections={commands && <>
-        {canReadInputs && <RunInputs scope={scope} page={page} deny={denyInputs} />}
-        {artifacts && <RunArtifacts {...artifactScope} completion={completion} />}
-        <ActionStatus {...scope} />
-      </>}>
+      <RunTools ref={tools} tabs={setTabs} review={setReviewSlot} destination={more && destination} cost={!source && cost}
+        inspections={commands && evidence.inspections}>
         {more && <>
           {commands && <RunVersion scope={scope} page={page} />}
-          <button type="button" disabled={stale || submitting} onClick={() => { graphRuns(page.graph) }}>
+          <button type="button" disabled={!!display.stale || submitting} onClick={() => { props.graphRuns(page.graph) }}>
             <Icon name="runs" />Runs for this graph
           </button>
-          <button type="button" onClick={() => { restoreFocus(heading.current) }}><Icon name="history" />Events</button>
+          <button type="button" onClick={() => { restoreFocus(focus.heading.current) }}><Icon name="history" />Events</button>
           {commands && <>
-            <RunCancellation {...scope} events={page.items} finished={finished} refresh={reloadLatest} uncertain={setUncertainCancellation} />
+            <RunCancellation {...scope} events={page.items} finished={finished} refresh={paging.reloadLatest} uncertain={setUncertainCancellation} />
             {cancelled && <RunCleanup {...scope} uncertain={setUncertainCancellation} />}
           </>}
         </>}
@@ -506,87 +277,33 @@ export default function RunTimeline({
         Cancellation delivery is unknown. {cancelled ? 'Check cleanup for this run.' : finished
           ? 'Reload latest to check the run status.' : 'Preview cancellation again to check this run.'}
       </p>}
-      {!topology.definition && !topology.loading && overviewControls && <div className="graph-context">{overviewControls}</div>}
+      {!topology.definition && !topology.loading && controls && <div className="graph-context">{controls}</div>}
       {page && topology.definition && <RunGraph tabs={tabs} key={page.graph_version_id} definition={topology.definition}
-        ref={graph} version={page.graph_version_id} initial={initialGraph?.version === page.graph_version_id ? initialGraph : undefined}
+        ref={attachGraph} version={page.graph_version_id} initial={initial?.version === page.graph_version_id ? initial : undefined}
         events={snapshot?.events ?? page.items} finished={snapshot ? !!terminal(snapshot.events) : finished}
-        historical={historical} context={overviewControls} overview={!!snapshot}
-        queues={queues} paging={paging || !!overview.state?.loading} busy={busy} inspect={snapshot ? inspectRecorded : inspectNode} stepActions={stepActions}
-        earlierPage={stepPaging && cursor != null ? () => { if (!busy) void load(cursor, 'read', true) } : undefined}
-        latestPage={stepPaging && historical ? () => { if (!busy) { returning.current = null; void load(null, 'read', true) } } : undefined}
-        filtered={filtered} filter={filter} />}
+        historical={historical} context={controls} overview={!!snapshot}
+        queues={props.queues} paging={range.paging} busy={busy} inspect={range.inspect} stepActions={stepActions}
+        earlierPage={stepPaging && page.next_cursor != null ? () => { paging.earlier(true) } : undefined}
+        latestPage={stepPaging && historical ? () => { paging.reloadLatest(true) } : undefined}
+        filtered={range.filtered} filter={filter} />}
       <div className="run-report">
-        {page && !source && !origin && inspectable && !historical && !unlisted &&
+        {commands && !historical && !unlisted &&
           <RunReview slot={reviewSlot} key={namespace + run + page.graph_version_id + marker + access} {...scope} version={page.graph_version_id} visit={visit} />}
-        <RunPatches {...patchProps} />
-        {page && keepSummary && <RunSummary mapped={!!topology.definition} key={page.graph_version_id} graphVersion={page.graph_version_id}
-          historical={historical} namespace={namespace} run={run} observedEnd={observedEnd}
-          revision={revision} busy={busy} syncResult={syncResult} usage={usage}
-          events={page.items} revokeReview={resultDenied} onAccessLost={onAccessLost}
-          inspectStep={inspectNode} setFinalAttempt={setFinalAttempt}
-          access={(busy && !quiet) || interrupted ? 'refreshing' : access} marker={marker} expire={expire}
-          inspecting={!inspectingStep && (!!source || !!origin)} />}
-        {page && showEvidence && <TimingPanel
-          overview={overview} page={page} historical={historical} inspect={inspectRecorded}
-          busy={busy || !!origin || !!selection} />}
+        {evidence.patches}
+        {page && history.availability.summary && <RunSummary mapped={!!topology.definition} key={page.graph_version_id} graphVersion={page.graph_version_id}
+          historical={historical} {...scope} observedEnd={observedEnd} {...history.summary} busy={busy}
+          events={page.items} revokeReview={transcripts.resultDenied} inspectStep={position.inspectNode} setFinalAttempt={setFinalAttempt}
+          access={history.availability.summary} inspecting={position.inspecting} />}
+        {range.timing}
       </div>
-      <div className="run-evidence">
-        <div className={initial ? 'timeline-loading' : !page ? 'history-failure' : undefined}>
-          {!initial && <div className={page ? 'timeline-observed' : undefined}>
-            <h2 ref={heading} tabIndex={-1}>Events</h2>
-            {page && <>
-              <span>{historical ? 'Earlier page' : 'Latest page'} · Newest first · {filtered && <>{visibleEvents?.length} of </>}{page.items.length} on this page</span>
-              <span>Observed <HistoryTime timestamp={page.observed_at} /> · {localZone}</span>
-            </>}
-          </div>}
-          <div className="history-notice" role="status" aria-atomic="true">
-            {historyNotice()}
-          </div>
-          {retry && <button type="button" ref={retryButton} aria-disabled={busy}
-            onClick={() => { if (!busy) void load(requested.current) }}>Retry page</button>}
-        </div>
-        {page !== undefined && (page.items.length > 0 || origin) && <div className="history-layout">
-          <div className="history-list">
-            {filtered && <div className="event-filter">
-              <span>Filtered by instance</span><code title={filtered}>{visibleEvents?.find(event => event.node_path)?.node_path ?? shortId(filtered)}</code>
-              <span>Only recorded events on this page. Inspect a step to follow an attempt.</span>
-              <button type="button" onClick={() => { filter(null); heading.current?.focus() }}>Clear filter</button>
-            </div>}
-            {topology.definition && <div className="event-labels" aria-hidden="true">
-              <span>Time</span><span>Event</span><span>Step</span><span>Details</span>
-            </div>}
-            <ol aria-busy={busy} role="list" aria-label="Run events">
-              {visibleEvents?.map(event => <EventRow key={event.id} event={event} peers={eventIds}
-                compact={!!topology.definition}
-                selected={event.id === source?.id} busy={busy} inspect={next => {
-                  follow(null)
-                  select(next)
-                }} />)}
-            </ol>
-            {!origin && cursor != null && <button type="button" ref={earlier} aria-disabled={busy}
-              onClick={() => { if (!busy) void load(cursor) }}>Earlier events</button>}
-          </div>
-          {!suspended && source && selection && <EventInspector key={selection.stepId ?? source.id} source={source} events={page.items}
-            stepActions={stepActions(source, selection.attempt, true)} stepId={selection.exact?.opener ?? selection.stepId} freshness={freshness()} cost={cost}
-            attemptTools={selection.attempt && attemptTools(selection.attempt, selection.node)}
-            finished={finished} attempt={selection.attempt} busy={busy} close={close} follow={startFollowing}
-            choose={attempt => { select({ ...selection, attempt }) }}>
-            {destination}
-          </EventInspector>}
-          {!suspended && origin && displayed && <AttemptHistory key={displayed.cursor} run={run}
-            attemptTools={attemptTools(origin.selection.attempt, origin.selection.node)}
-            stepId={origin.selection.exact?.opener ?? origin.selection.stepId} freshness={freshness(true)}
-            attempt={origin.selection.attempt} openerId={origin.selection.event} events={page.items}
-            latest={displayed.cursor === null} more={cursor != null} busy={busy}
-            close={close} earlier={() => { if (cursor != null) void load(cursor, 'traverse') }}
-            restart={reloadLatest} returnToEvent={() => {
-              returning.current = origin
-              void load(origin.cursor, 'traverse')
-            }}>
-            {destination}
-          </AttemptHistory>}
-        </div>}
-      </div>
+      <TimelineEvents display={display} notice={history.notice} focus={focus} paging={paging} position={position}
+        filtered={range.filtered} clearFilter={() => { filter(null) }} compact={!!topology.definition}>
+        {!suspended && <TimelineInspector display={display} paging={paging} position={position} run={run} cost={cost}
+          stepActions={source && stepActions(source, selection?.attempt, true)}
+          attemptTools={inspected?.attempt && evidence.attemptTools(inspected.attempt, inspected.node)}>
+          {destination}
+        </TimelineInspector>}
+      </TimelineEvents>
     </div>
   </>
 }
