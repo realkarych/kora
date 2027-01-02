@@ -65,6 +65,8 @@ from kora.ir.node import ErrorClass
 from kora.ir.structured_json import MAX_JSON_BYTES
 from kora.ir.topology import BranchNode, Subgraph, SubgraphNode
 
+MAX_MAPPED_SETTLEMENTS_PER_SWEEP = 8
+
 
 async def has_subgraph_wrapper(connection: AsyncConnection, run_id: str) -> bool:
     return (
@@ -777,6 +779,25 @@ async def close_cancelled_attempts(context: ExpiryContext, plan: SubgraphPlan) -
                 await close_undispatched_attempt(context, child.active, body=body)
 
 
+async def _settle_mapped_siblings(
+    context: ExpiryContext, plan: SubgraphPlan, index: int, owner: str
+) -> None:
+    siblings = plan.root.nodes[index + 1 : index + MAX_MAPPED_SETTLEMENTS_PER_SWEEP]
+    for node in siblings:
+        if node.mapped != owner or node.predecessors != (f"{owner}__batch",):
+            break
+        saved = await instance(context, node)
+        if saved.status != "pending" or saved.active is not None:
+            break
+        state = await settle_dependencies(
+            context, plan.checked.pin, plan.root, saved.identity, node.path
+        )
+        if state is DependencySettlementState.REFUSED:
+            raise ReadinessRejected()
+        if state is not DependencySettlementState.SETTLED:
+            break
+
+
 async def advance_subgraphs(
     context: ExpiryContext,
     plan: SubgraphPlan,
@@ -806,7 +827,7 @@ async def advance_subgraphs(
         if cancel:
             return await stop_run(context, plan, False)
         candidates: list[tuple[str, BodyIteration | None]] = []
-        for node in plan.root.nodes:
+        for index, node in enumerate(plan.root.nodes):
             saved = await instance(context, node)
             if saved.status in FINISHED:
                 continue
@@ -818,6 +839,8 @@ async def advance_subgraphs(
                 outcome = await dependencies(context, plan, plan.root, node, saved)
                 if outcome is DependencyOutcome.WAITING:
                     continue
+                if outcome is DependencyOutcome.SKIPPED and node.mapped is not None:
+                    await _settle_mapped_siblings(context, plan, index, node.mapped)
                 if outcome is not DependencyOutcome.SATISFIED:
                     return Work(True)
             if node.kind == "subgraph":
