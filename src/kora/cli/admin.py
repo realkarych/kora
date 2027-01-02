@@ -79,14 +79,17 @@ def _summary_identity(result: "AdminResult", action: str) -> str:
     return f"{verb} identity {result.document.get('owner_id')} ({state})."
 
 
-def _group(name: str, help_text: str) -> typer.Typer:
-    return typer.Typer(
+def _group(name: str, help_text: str, parent: typer.Typer | None = None) -> typer.Typer:
+    group = typer.Typer(
         name=name,
         help=help_text,
         add_completion=False,
         pretty_exceptions_enable=False,
         rich_markup_mode=None,
     )
+    if parent is not None:
+        parent.add_typer(group)
+    return group
 
 
 def build_admin_app(
@@ -94,10 +97,10 @@ def build_admin_app(
 ) -> typer.Typer:
     """Register the team administration commands."""
     app = _group("admin", "Team authorization administration commands.")
-    members_app = _group("members", "Manage namespace team memberships.")
-    account_app = _group("account", "Inspect or update graph accounts.")
-    identities_app = _group("identities", "Manage global team identities.")
-    tokens_app = _group("tokens", "Manage team credentials.")
+    members_app = _group("members", "Manage namespace team memberships.", app)
+    account_app = _group("account", "Inspect or update graph accounts.", app)
+    identities_app = _group("identities", "Manage global team identities.", app)
+    tokens_app = _group("tokens", "Manage team credentials.", app)
 
     def resolve_namespace(option: str | None) -> str:
         from kora.client.settings import read_namespace
@@ -113,6 +116,7 @@ def build_admin_app(
 
         from kora.cli.graphs import report
         from kora.cli.output import invalid_argument
+        from kora.client.operations import response_document
         from kora.client.settings import CLI_CREDENTIAL_VARIABLE, read_client_settings
         from kora.models.team_admin import (
             AdminAccountCommand,
@@ -141,7 +145,7 @@ def build_admin_app(
             call,
             as_json,
             summary,
-            lambda result: result.document,
+            response_document,
         )
 
     @members_app.command(name="list", help="List memberships for a namespace.")
@@ -292,8 +296,4 @@ def build_admin_app(
             lambda _result: "Token revoked.",
         )
 
-    app.add_typer(members_app, name="members")
-    app.add_typer(account_app, name="account")
-    app.add_typer(identities_app, name="identities")
-    app.add_typer(tokens_app, name="tokens")
     return app

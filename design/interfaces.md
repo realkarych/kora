@@ -380,6 +380,8 @@ If `kora schedule set` lacks required options, it exits with status 2 and lists 
 
 Successful responses contain `items` with at most one `cron` entry. A mutation by an Operator without Viewer returns an empty array. It shows the version, local settings, pause state, UTC `next_fire_at` (null while paused) and `last` (null before the first occurrence). The last outcome records scheduled and observed UTC times, version, run ID for acceptance, reason for a skip or rejection and the limit and usage on saturation. No input values or credentials are returned.
 
+When `last` is present, the human-readable `kora schedule` summary labels `last.scheduled_at` as scheduled and `last.at` as observed alongside the outcome and its run ID or reason.
+
 The CLI and MCP check any returned settings against `set` and verify the pause state after `pause` or `resume`. The next occurrence must agree with the pause state. A contradiction yields `CLT003` with an unknown outcome. Check the saved schedule with Viewer access before retrying.
 
 Use `kora result run_ID --json` to read a completed report with result access. The [offline example](../tests/api/test_report_scenario.py) uses controlled time and a recorded agent.
@@ -788,6 +790,8 @@ A namespace can subscribe to approval requests, invalidations, expirations, run 
 ## Changing an operation
 
 Keep the request and response models, [API registration](../src/kora/api/application.py), client, CLI, MCP, affected console views and [parity tests](../tests/api/test_parity.py) together. Regenerate affected clients through the existing tooling. Check both success and refusal through each public surface. Internal worker operations remain service operations.
+
+Each [operating MCP registration](../src/kora/mcp/operating.py) pairs a schema with its handler. The CLI and MCP share [trigger inputs](../src/kora/client/operations.py) and the command models for schedules, webhooks and team administration. The [registration test](../tests/client/test_operation_registration.py) compares those Typer commands with `tools/list`. The [trigger test](../tests/client/test_trigger_parity.py) sends every optional start argument through HTTP, CLI and MCP and checks the receipt, saved inputs and effects of replay and refusal.
 
 See [manual-trigger tests](../tests/api/test_trigger_route.py), [start receipts](../src/kora/engine/start_replay.py), [event queries](../src/kora/api/run_event_query.py) and [console session handling](../src/kora/api/console_sessions.py).
 

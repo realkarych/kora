@@ -6,6 +6,7 @@ from kora.cli.app import CLI_COMPONENT
 from kora.cli.graphs import report
 from kora.cli.output import invalid_argument
 from kora.client.documents import NAMESPACE
+from kora.client.operations import response_document
 from kora.client.run_filters import NAME
 from kora.client.settings import (
     CLI_CREDENTIAL_VARIABLE,
@@ -84,6 +85,4 @@ def webhook_command(
             text += "\n" + _key_guidance(item.binding_id)
         return text
 
-    report(
-        diagnostics, FINISHED, call, as_json, summary, lambda result: result.document
-    )
+    report(diagnostics, FINISHED, call, as_json, summary, response_document)
