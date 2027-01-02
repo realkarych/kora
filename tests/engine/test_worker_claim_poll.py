@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal, cast
 
 import pytest
@@ -10,6 +11,7 @@ from sqlalchemy import Connection, delete, event, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.util.concurrency import await_
 
+from kora.api.agent_execution import AgentExecution
 from kora.api.installed_worker import installed_worker_profile
 from kora.cel_eval.thread import Evaluator
 from kora.db.claim_source_values import ClaimSourcesRejected, prepare_claim_sources
@@ -21,12 +23,17 @@ from kora.db.tables import (
     attempt_claim_read_admission,
     attempt_dispatcher,
     attempt_first_claim_basis,
+    node_instance,
     run,
     worker,
 )
 from kora.db.worker_claim_poll import advance_claim_cursor
+from kora.engine.agent_completion import finish_agent
+from kora.engine.attempt_claims import ClaimOutcome
 from kora.engine.claim_context import claim_worker
+from kora.engine.claim_selection import ClaimDelivery
 from kora.engine.claim_sources import update_claim_sources
+from kora.engine.lease_recovery import recover_expired_lease
 from kora.engine.locks import TransitionLocks
 from kora.engine.namespace_policy import (
     NamespacePolicyConfiguration,
@@ -40,8 +47,13 @@ from kora.engine.worker_claim_poll import (
     WorkerClaimPoll,
 )
 from kora.engine.worker_registration import register_worker
+from kora.ir import ErrorClass
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.models.worker_claims import decoded_claim
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.agent_records import AgentRecords
 from tests.api.claim_support import LIMITS as POLL_LIMITS
 from tests.api.claim_support import admit_expiry_run, poller
 from tests.api.deployment_cases import evaluator, skeleton_ir
@@ -56,6 +68,9 @@ from tests.engine.claim_support import (
     claim_case,
     state,
 )
+from tests.engine.heartbeat_support import HEARTBEAT_LIMITS
+from tests.engine.test_agent_completion import SOURCE, closed_grant, publish
+from tests.engine.test_attempt_heartbeats import sealed_request
 from tests.engine.test_claim_expiry_handoff import contender as register_contender
 from tests.engine.test_claim_sources import ALLOWANCE
 from tests.plugins.authentication.support import AuthorityClock
@@ -324,7 +339,11 @@ async def test_live_replay_admits_exact_aggregate_before_snapshot_checkout(
 
 
 async def revise_replay_sources(
-    database: Database, case: ClaimCase, change: Literal["source", "policy"]
+    database: Database,
+    case: ClaimCase,
+    change: Literal["source", "policy"],
+    *,
+    revision: int = 2,
 ) -> None:
     binding = case.binding
     namespace_id = binding.run.namespace_id
@@ -350,10 +369,10 @@ async def revise_replay_sources(
                         {"handle": ALLOWANCE},
                     ),
                     POLL_LIMITS.snapshot.sources,
-                    2,
+                    revision,
                     case.clock.now(),
                 )
-                == 3
+                == revision + 1
             )
         else:
             await locks.acquire_scopes(namespace_policy_scopes(namespace_id))
@@ -510,38 +529,141 @@ async def test_competing_worker_skips_the_first_grant_after_selection(
     assert database.writer_is_free()
 
 
+async def seal_first_grant(
+    database: Database, case: ClaimCase, first: ClaimDelivery, tmp_path: Path
+) -> ClaimRequestDescriptor:
+    claim = decoded_claim(ObjectReader(first.encode().decode()).object()).claim
+    assert claim is not None
+    clock = AuthorityClock(case.clock.now())
+    records = AgentRecords(
+        database, AgentArtifacts(tmp_path / "store"), clock, case.identifiers
+    )
+    execution = AgentExecution(
+        database,
+        clock,
+        case.identifiers,
+        replace(POLL_LIMITS, history=HEARTBEAT_LIMITS),
+        records,
+    )
+    descriptor = ClaimRequestDescriptor.model_validate(
+        sealed_request() | {"retention_class": "combined"}
+    )
+    return await execution.seal(claim, case.principal, descriptor)
+
+
+async def advance_first_grant(
+    database: Database,
+    case: ClaimCase,
+    first: ClaimDelivery,
+    tmp_path: Path,
+    stage: str,
+) -> None:
+    claim = first.system
+    if stage in ("expired", "released", "regranted"):
+        case.clock.advance(121)
+        if stage == "released":
+            async with database.transaction() as writer:
+                assert await recover_expired_lease(
+                    await case.context(writer), claim.attempt_id
+                )
+        elif stage == "regranted":
+            other = replace(
+                case, query=case.query.model_copy(update={"claim_id": "next"})
+            )
+            assert (await other.claim(database)).outcome is ClaimOutcome.GRANTED
+        return
+    descriptor = await seal_first_grant(database, case, first, tmp_path)
+    if stage == "sealed":
+        return
+    async with closed_grant(database, case, claim, seal=False) as (authority, current):
+        if stage == "closed":
+            return
+        if stage == "succeeded":
+            await publish(authority, current)
+        await finish_agent(
+            authority,
+            current,
+            request_digest=descriptor.digest,
+            source_binding_digest=SOURCE if stage == "succeeded" else None,
+            error=ErrorClass.HARNESS_ERROR if stage == "failed" else None,
+        )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "change", ["expired", "owner", "closed", "basis", "admission", "policy", "source"]
+    "stage",
+    ["sealed", "closed", "succeeded", "failed", "expired", "released", "regranted"],
+)
+async def test_first_selection_superseded_by_grant_progress(
+    database: Database, evaluator: Evaluator, tmp_path: Path, stage: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    async with database.transaction() as writer:
+        await writer.execute(update(node_instance).values(attempt_count=1))
+    query, principal = await register_contender(database, case)
+    contender = replace(case, query=query, principal=principal)
+    selected = await contender.prepare(database)
+    first = await case.claim(database)
+    assert first.delivery is not None
+    await advance_first_grant(database, case, first.delivery, tmp_path, stage)
+    before = await state(database)
+
+    async with database.transaction() as writer:
+        result = await contender.apply(writer, selected)
+    after = await state(database)
+
+    assert result.outcome is ClaimOutcome.INELIGIBLE
+    assert result.delivery is None
+    assert before == after
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        "zero_lease",
+        "owner",
+        "cleared",
+        "closed",
+        "epoch",
+        "basis",
+        "wrong_basis",
+        "admission",
+        "policy",
+        "source",
+        "post_seal",
+    ],
 )
 async def test_stale_first_selection_still_rejects_unexplained_changes(
-    database: Database, evaluator: Evaluator, change: str
+    database: Database, evaluator: Evaluator, tmp_path: Path, change: str
 ) -> None:
     case = await claim_case(database, evaluator)
     query, principal = await register_contender(database, case)
     contender = replace(case, query=query, principal=principal)
     selected = await contender.prepare(database)
     first = await case.claim(database)
+    assert first.delivery is not None
     if change == "source" or change == "policy":
         await revise_replay_sources(database, case, change)
+    elif change == "post_seal":
+        await seal_first_grant(database, case, first.delivery, tmp_path)
+        await revise_replay_sources(database, case, "source", revision=3)
     else:
+        mutations = {
+            "zero_lease": update(attempt).values(lease_until=case.clock.now()),
+            "owner": update(attempt).values(lease_owner=query.worker_id),
+            "cleared": update(attempt).values(lease_owner=None, lease_until=None),
+            "epoch": update(attempt).values(lease_epoch=2),
+            "closed": update(attempt_dispatcher).values(closed_at=case.clock.now()),
+            "basis": delete(attempt_first_claim_basis),
+            "wrong_basis": update(attempt_first_claim_basis).values(source_revision=3),
+            "admission": delete(attempt_claim_read_admission),
+        }
         async with database.transaction() as writer:
-            if change == "expired":
-                await writer.execute(
-                    update(attempt).values(lease_until=case.clock.now())
-                )
-            elif change == "owner":
-                await writer.execute(
-                    update(attempt).values(lease_owner=query.worker_id)
-                )
-            elif change == "closed":
-                await writer.execute(
-                    update(attempt_dispatcher).values(closed_at=case.clock.now())
-                )
-            elif change == "basis":
-                await writer.execute(delete(attempt_first_claim_basis))
-            else:
-                await writer.execute(delete(attempt_claim_read_admission))
+            await writer.execute(mutations[change])
     before = await state(database)
 
     with pytest.raises(ClaimSourcesRejected) as failure:
@@ -549,7 +671,6 @@ async def test_stale_first_selection_still_rejects_unexplained_changes(
             await contender.apply(writer, selected)
     after = await state(database)
 
-    assert first.delivery is not None
     assert failure.type is ClaimSourcesRejected
     assert after == before
     assert database.units_in_flight() == 0
