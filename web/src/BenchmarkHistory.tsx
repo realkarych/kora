@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type Dispatch, type SetStateAction } from 'react'
+import { useLayoutEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import type { Matrix } from './api/benchmark'
 import { restoreFocus } from './runNavigation'
 import BenchmarkScatter, { type Axis } from './BenchmarkScatter'
@@ -8,7 +8,6 @@ export type History = {
   open: boolean
   expanded: Set<string>
   axes: Map<string, Axis>
-  focus: string | null
 }
 
 function matrixSummary(report: Matrix) {
@@ -18,17 +17,29 @@ function matrixSummary(report: Matrix) {
   return shown ? report.baseline + ' vs ' + shown + extra : report.baseline
 }
 
-type Props = { matrices: Matrix[]; history: History; change: Dispatch<SetStateAction<History>> }
+type Props = {
+  matrices: Matrix[]
+  history: History
+  change: Dispatch<SetStateAction<History>>
+  pendingFocusRef: RefObject<string | null>
+}
 
-export default function BenchmarkHistory({ matrices, history, change }: Props) {
+export default function BenchmarkHistory({ matrices, history, change, pendingFocusRef }: Props) {
   const details = useRef<HTMLDetailsElement>(null)
-  const { open, expanded, axes, focus } = history
+  const { open, expanded, axes } = history
   useLayoutEffect(() => {
-    if (!focus || !details.current) return
+    const focus = pendingFocusRef.current
+    if (!focus) return
+    pendingFocusRef.current = null
+    if (!details.current?.open || !expanded.has(focus) || document.activeElement !== document.body) return
     const buttons = details.current.querySelectorAll<HTMLButtonElement>('button[data-history-key]')
     const match = Array.from(buttons).find(button => button.dataset.historyKey === focus)
-    if (match) restoreFocus(match)
-  }, [focus])
+    if (!match) return
+    restoreFocus(match)
+    queueMicrotask(() => {
+      if (document.activeElement === match) match.scrollIntoView({ block: 'nearest' })
+    })
+  }, [pendingFocusRef, matrices, expanded])
 
   function toggle(key: string) {
     change(previous => {

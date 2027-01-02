@@ -17,14 +17,16 @@ type Props = ReviewScope & { slot: HTMLElement | null; visit: (run: string, offs
 type Actions = { busy: boolean; submit: (operation: object) => void }
 
 function emptyHistory(): History {
-  return { open: false, expanded: new Set(), axes: new Map(), focus: null }
+  return { open: false, expanded: new Set(), axes: new Map() }
 }
 
 function useBenchmarkHistory() {
   const [history, change] = useState(emptyHistory)
+  const pendingFocusRef = useRef<string | null>(null)
 
   function update(previous: Review | null, next: Review | null) {
     if (!next || (previous?.operator && !next.operator)) {
+      pendingFocusRef.current = null
       change(emptyHistory())
       return
     }
@@ -32,17 +34,19 @@ function useBenchmarkHistory() {
     const latest = previous?.matrices.find(report => report.state === 'finished')
     const wasFeatured = previous?.matrices.some(report => report.key === key && (report.state !== 'finished' || report === latest))
     const older = next.matrices.filter(report => report.state === 'finished').slice(1)
-    const focus = key && wasFeatured && older.some(report => report.key === key) ? key : null
+    const focus = key && (wasFeatured || pendingFocusRef.current === key)
+      && older.some(report => report.key === key) ? key : null
+    pendingFocusRef.current = focus
     const visible = new Set(next.matrices.map(report => report.key))
     change(current => {
       const expanded = new Set([...current.expanded].filter(key => visible.has(key)))
       if (focus) expanded.add(focus)
       const axes = new Map([...current.axes].filter(([key]) => visible.has(key)))
-      return { open: older.length > 0 && (current.open || !!focus), expanded, axes, focus }
+      return { open: older.length > 0 && (current.open || !!focus), expanded, axes }
     })
   }
 
-  return { history, change, update }
+  return { history, change, pendingFocusRef, update }
 }
 
 function CaseDraft({ busy, submit, draft }: Actions & { draft: string }) {
@@ -122,7 +126,7 @@ function Causes({ view, run, plan, busy, submit }: Actions & { view: Review; run
 }
 
 export default function RunReview({ slot, visit, ...scope }: Props) {
-  const { history, change, update } = useBenchmarkHistory()
+  const { history, change, pendingFocusRef, update } = useBenchmarkHistory()
   const review = useRunReview(scope, update)
   const { view, builder, message, submit, plan, assessment } = review
   const busy = review.phase === 'loading'
@@ -148,7 +152,7 @@ export default function RunReview({ slot, visit, ...scope }: Props) {
       <p className="workflow-context"><bdi>{view.graph}</bdi> · <code>{scope.version}</code> · {view.unavailable
         ?? (view.outcomes ? 'Expected outcomes supplied by this version.' : 'Built-in review check.')}</p>
       {builder && <BenchmarkBuilder {...builder} />}
-      <BenchmarkHistory matrices={view.matrices} history={history} change={change} />
+      <BenchmarkHistory matrices={view.matrices} history={history} change={change} pendingFocusRef={pendingFocusRef} />
       <ProcessTiming {...view.timing} />
       <details>
         <summary>Recent runs on this version · {view.sample.length}</summary>
