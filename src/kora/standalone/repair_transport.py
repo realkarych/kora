@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import os
 import socket
@@ -124,7 +125,11 @@ class RepairTransport:
             if loop.time() >= deadline:
                 raise TimeoutError
             await loop.sock_sendall(endpoint, line)
-            endpoint.shutdown(socket.SHUT_WR)
+            try:
+                endpoint.shutdown(socket.SHUT_WR)
+            except OSError as error:
+                if error.errno != errno.ENOTCONN:
+                    raise
             reply = await _read_line(endpoint)
         self._verify_site()
         decoded = decode_strict_json(reply, LINE_BYTES, 1)
