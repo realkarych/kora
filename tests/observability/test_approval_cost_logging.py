@@ -15,13 +15,8 @@ from tests.engine.approval_cost_support import (
     cost_usage,
     coverage,
 )
-from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
-    Configure,
-    Pipe,
-    wait_until,
-)
+from tests.observability import unavailable_sink as sink
+from tests.observability.conftest import Configure, Pipe
 
 
 @pytest.mark.asyncio
@@ -77,15 +72,7 @@ async def test_approval_cost_diagnostics_exclude_content(
 async def test_approval_cost_survives_unavailable_diagnostic_sink(
     database: Database, configure: Configure, pipe: Pipe, broken: bool
 ) -> None:
-    diagnostics = configure(
-        LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536),
-        pipe.write_end,
-    )
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
     case = await cost_case(database)
     async with database.transaction() as writer:
         _, identity = await cost_attempt(
@@ -94,15 +81,8 @@ async def test_approval_cost_survives_unavailable_diagnostic_sink(
         await cost_usage(writer, identity)
 
     result = await case.calculate(database)
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert result.usd_estimate == "0.1"
-    assert snapshot.dropped_total() > 0
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert database.units_in_flight() == 0

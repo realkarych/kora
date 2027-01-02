@@ -14,14 +14,12 @@ from kora.engine.start_replay import ReplayOutcome, read_manual_start_candidate
 from kora.observability import Level, LoggingSettings
 from kora.protocols.authentication import Principal
 from tests.engine.start_support import KEY, PRIVATE, replay_scenario
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -111,13 +109,7 @@ async def test_manual_start_replay_survives_unavailable_sink(
 ) -> None:
     scenario = await replay_scenario(database)
     before = await scenario.snapshot()
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
     scope = scenario.identity
     request = prepare_manual_start_request(
         scope.namespace_id, scope.graph_id, {"private": PRIVATE}
@@ -129,23 +121,14 @@ async def test_manual_start_replay_survives_unavailable_sink(
         candidate = await read_manual_start_candidate(
             connection, scenario.principal, request, "new-manual-start"
         )
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
     after = await scenario.snapshot()
 
     assert first == second
     assert first.outcome is ReplayOutcome.MATCHED
     assert candidate.replay.outcome is ReplayOutcome.ABSENT
     assert candidate.version_id == scenario.version_id
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert before == after
     assert database.units_in_flight() == 0
 

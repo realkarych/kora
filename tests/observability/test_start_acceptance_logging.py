@@ -6,14 +6,12 @@ from kora.engine.start_acceptance import AcceptanceOutcome, StartAcceptance
 from kora.observability import Level, LoggingSettings
 from tests.api.deployment_cases import OWNER, evaluator
 from tests.engine.start_cases import KEY, deploy, request_for, start, start_rows
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 __all__ = ["evaluator"]
@@ -85,27 +83,14 @@ async def test_manual_start_acceptance_survives_unavailable_sink(
     broken: bool,
 ) -> None:
     case = await deploy(database, evaluator)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
 
     result = await start(database, case)
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
     rows = await start_rows(database)
 
     assert isinstance(result, StartAcceptance)
     assert result.outcome is AcceptanceOutcome.ACCEPTED
     assert (len(rows["run"]), len(rows["receipt"]), len(rows["event"])) == (1, 1, 1)
-    assert snapshot.dropped_total() > 0
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert database.units_in_flight() == 0

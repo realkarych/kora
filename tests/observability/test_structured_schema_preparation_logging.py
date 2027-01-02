@@ -7,12 +7,12 @@ from kora.ir.structured_schema_input import PreparedStructuredSchemaInput
 from kora.ir.structured_schema_preparation import prepare_structured_schema_input
 from kora.observability import Level, LoggingSettings
 from tests.ir.structured_schema_cases import builtin, contract, preparation_input
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -96,7 +96,7 @@ def test_structured_output_preparation_survives_unavailable_diagnostic_sink(
 ) -> None:
     candidate = preparation_input({"annotation": "private_schema_content"})
     expected = prepare_structured_schema_input(candidate)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
+    settings = sink.debug_settings()
     diagnostics = configure(settings, pipe.write_end)
     if broken:
         pipe.close_read_end()
@@ -105,16 +105,7 @@ def test_structured_output_preparation_survives_unavailable_diagnostic_sink(
         prepare_structured_schema_input(candidate) == expected
         for _ in range(settings.queue_records * 4)
     )
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert results_match
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)

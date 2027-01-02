@@ -5,14 +5,12 @@ from kora.engine.admission_discovery import AdmissionDiscoveryFailed, AdmissionS
 from kora.observability import Level, LoggingSettings
 from tests.db.closing import ConnectionLedger
 from tests.engine.promotion_support import promotion_case
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -67,27 +65,12 @@ async def test_admission_discovery_releases_reader_with_unavailable_sink(
     case = await promotion_case(database)
     await case.promote(database)
     ledger = ConnectionLedger(database)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
 
     async with database.read_transaction() as reader:
         page = await AdmissionSweep().next_page(reader)
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert len(page.node_ids) == 2
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert ledger.outstanding == database.units_in_flight() == 0

@@ -10,12 +10,12 @@ from kora.engine.locks import (
 from kora.observability import Level, LoggingSettings
 from tests.engine.lock_support import RUN_A, lock_inventory
 from tests.engine.test_graph_publication_target import publication_locks, seed_target
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -61,8 +61,7 @@ async def test_engine_lock_diagnostics_are_content_free(
 async def test_engine_locks_release_with_unavailable_sink(
     database: Database, configure: Configure, pipe: Pipe, broken: bool
 ) -> None:
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
+    diagnostics = configure(sink.debug_settings(), pipe.write_end)
     if broken:
         pipe.close_read_end()
 
@@ -72,18 +71,9 @@ async def test_engine_locks_release_with_unavailable_sink(
             await locks.acquire_run(RUN_A)
             await locks.acquire_scopes((Scope(ScopeKind.GLOBAL),))
             locks.require(RUN_A)
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert database.writer_is_free()
     assert database.units_in_flight() == 0
     assert await lock_inventory(database) == []

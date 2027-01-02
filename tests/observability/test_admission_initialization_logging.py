@@ -9,14 +9,12 @@ from kora.engine.price_initialization import PriceConfiguration
 from kora.observability import Level, LoggingSettings
 from tests.db.seed import START
 from tests.engine.test_admission_initialization import initializer, namespace_id, rates
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 PRIVATE: str = "private-admission-configuration"
@@ -89,31 +87,16 @@ async def test_admission_initialization_commits_with_unavailable_sink(
     database: Database, configure: Configure, pipe: Pipe, broken: bool
 ) -> None:
     service = initializer(database)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
 
     await service.initialize(diagnostics)
     await service.initialize(diagnostics)
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     async with database.read_transaction() as connection:
         assert (
             await connection.scalar(select(func.count()).select_from(price_table)) == 1
         )
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert database.writer_is_free()
     assert database.units_in_flight() == 0

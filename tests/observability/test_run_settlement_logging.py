@@ -12,13 +12,8 @@ from kora.engine.run_settlement import (
 )
 from kora.observability import Level, LoggingSettings
 from tests.engine.settlement_support import finished_run, settlement_context
-from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
-    Configure,
-    Pipe,
-    wait_until,
-)
+from tests.observability import unavailable_sink as sink
+from tests.observability.conftest import Configure, Pipe
 
 
 @pytest.mark.asyncio
@@ -82,31 +77,16 @@ async def test_run_settlement_diagnostics_exclude_private_metadata(
 async def test_run_settlement_survives_unavailable_diagnostic_sink(
     database: Database, configure: Configure, pipe: Pipe, broken: bool
 ) -> None:
-    diagnostics = configure(
-        LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536),
-        pipe.write_end,
-    )
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
     case = await finished_run(database, held=True)
 
     async with database.transaction() as writer:
         result = await settle_run(await settlement_context(writer, case))
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
     saved, _, _ = await case.snapshot(database)
 
     assert result is RunSettlementState.SETTLED
     assert saved["status"] == "succeeded"
     assert saved["target_held_since"] is None
-    assert snapshot.dropped_total() > 0
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert database.units_in_flight() == 0

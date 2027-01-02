@@ -5,12 +5,12 @@ from kora.observability import Level, LoggingSettings, bound_scope
 from tests.ir.approval_input_cases import unavailable_inputs
 from tests.ir.inline_schema_cases import document_for
 from tests.ir.retry_expression_cases import retrying
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -79,23 +79,11 @@ def test_retry_expression_result_survives_unavailable_sink(
 ) -> None:
     document = document_for(nodes={"check": retrying("unknown")})
     expected = validate_retry_expressions(document)
-    settings = LoggingSettings(queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
+    diagnostics = sink.for_validation(configure, pipe, broken)
 
     for _ in range(2000):
         actual = validate_retry_expressions(document)
         assert actual == expected
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
