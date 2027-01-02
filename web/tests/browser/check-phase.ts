@@ -7,10 +7,11 @@ const sources = new Set([
   'artifacts', 'attempt-trace', 'auth-mode', 'bound-inbox', 'build', 'candidates', 'checked-review',
   'evaluations', 'event-ids', 'experiments', 'failure', 'graph-launch', 'inbox-focus', 'limits',
   'live-run', 'mapped-attempt', 'navigation-response', 'negative', 'network', 'ownership', 'ownership-checks', 'page', 'personal-inbox', 'proxy',
-  'resources', 'run', 'run-artifacts', 'run-cost', 'run-events-api', 'run-history',
-  'run-inspection', 'run-list', 'run-overview', 'run-patches', 'run-result', 'run-steps', 'run-topology', 'runner-checks',
-  'runner-mode', 'server', 'session-run', 'smoke', 'team-bound-inbox', 'team-experiments',
-  'team-inbox', 'team-release', 'trace-details',
+  'process-review', 'resources', 'review-page', 'review-responses', 'run', 'run-artifacts', 'run-benchmarks',
+  'run-cost', 'run-events-api', 'run-history', 'run-inspection', 'run-list', 'run-map', 'run-overview',
+  'run-patches', 'run-result', 'run-steps', 'run-topology', 'runner-checks', 'runner-mode', 'server',
+  'session-run', 'smoke', 'step-inspection', 'team-bound-inbox', 'team-driver', 'team-experiments', 'team-inbox',
+  'team-release', 'topology-fixture', 'trace-details',
 ])
 
 export function failureSite(error: Error): { source: string; line: number } | undefined {
