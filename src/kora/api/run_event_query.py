@@ -1,12 +1,11 @@
-import base64
 import re
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl, unquote_plus
 
 from pydantic import Field, StrictStr
 
+from kora.api.cursors import EncodedCursor, decode_cursor_bytes
 from kora.ir.parameter_issue import ParameterIssue, ParameterRule
-from kora.models.errors import WireRecord
 from kora.models.run_events import (
     CURSOR_BYTES,
     CURSOR_PATTERN,
@@ -20,7 +19,7 @@ CanonicalId = Annotated[StrictStr, Field(pattern=f"^{ULID_PATTERN}$")]
 RAW_QUERY_BYTES: int = 3 * (CURSOR_BYTES + len("limit=100&cursor=&follow=false"))
 
 
-class RunEventPosition(WireRecord):
+class RunEventPosition(EncodedCursor):
     version: Literal[1] = 1
     operation: Literal["run_events"] = "run_events"
     order: Literal["id_desc"] = "id_desc"
@@ -29,13 +28,6 @@ class RunEventPosition(WireRecord):
     limit: EventLimit
     ceiling: CanonicalId
     after: CanonicalId
-
-    def encode(self) -> str:
-        return (
-            base64.urlsafe_b64encode(self.model_dump_json().encode())
-            .rstrip(b"=")
-            .decode("ascii")
-        )
 
 
 INVALID_CURSOR = ParameterIssue(
@@ -122,10 +114,7 @@ def decode_event_position(
     if cursor is None:
         return None
     try:
-        data = base64.b64decode(
-            cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-        )
-        position = RunEventPosition.model_validate_json(data)
+        position = RunEventPosition.model_validate_json(decode_cursor_bytes(cursor))
     except ValueError:
         raise InvalidPageParameter(INVALID_CURSOR) from None
     if (

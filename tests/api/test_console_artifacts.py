@@ -294,6 +294,8 @@ async def test_list_and_lineage_cursors_are_scoped_and_paginate_in_order(
             for url in (
                 f"{listing}?limit=2&cursor={page.next_cursor}",
                 f"{listing}?limit=1&cursor={edges.next_cursor}",
+                f"{lineage}?direction=upstream&limit=2&cursor={edges.next_cursor}",
+                f"{lineage}?direction=upstream&limit=1&cursor={edges.next_cursor}=",
                 f"{lineage}?direction=downstream&limit=1&cursor={edges.next_cursor}",
                 f"{peer}?direction=upstream&limit=1&cursor={edges.next_cursor}",
                 listing + "?limit=101",

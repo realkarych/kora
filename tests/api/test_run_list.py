@@ -131,6 +131,7 @@ async def test_discovery_projects_only_pinned_identity_across_releases(
                 ("since", "2025-01-01T00:00:00Z"),
                 ("until", "2027-01-01T00:00:00Z"),
                 ("limit", "2"),
+                ("cursor", f"{page.next_cursor}="),
             )
         ]
         all_runs = await client.get(PATH)

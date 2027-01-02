@@ -12,12 +12,14 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import Connection, event, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from kora.api.console_assets import ConsoleAssets
 from kora.api.console_routes import REDEMPTION
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.api.personal_inbox import selector as inbox_selector
 from kora.cel_eval.thread import Evaluator
 from kora.client import KoraClient
 from kora.conformance.capture import Capture
@@ -389,6 +391,27 @@ async def check_ack(
 
             assert result.status_code == 200
             assert result.json() == ack
+
+
+def test_personal_inbox_cursor_requires_the_original_filter_and_limit() -> None:
+    payload = (
+        b'{"operation":"personal_inbox","namespace":"01ARZ3NDEKTSV4RRFFQ69G5FAV",'
+        b'"status":"unread","limit":1,"before":"01ARZ3NDEKTSV4RRFFQ69G5FAW"}'
+    )
+    cursor = b64encode(payload, altchars=b"-_").rstrip(b"=")
+    namespace = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    raw = b"status=unread&limit=1&cursor=" + cursor
+
+    query, before = inbox_selector(raw, namespace)
+
+    assert query.cursor == cursor.decode("ascii")
+    assert before == "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+    with pytest.raises(ValueError, match="^$"):
+        inbox_selector(b"status=unread&limit=2&cursor=" + cursor, namespace)
+    with pytest.raises(ValueError, match="^$"):
+        inbox_selector(b"status=read&limit=1&cursor=" + cursor, namespace)
+    with pytest.raises(ValidationError):
+        inbox_selector(raw + b"=", namespace)
 
 
 @pytest.mark.asyncio
