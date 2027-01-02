@@ -2344,7 +2344,7 @@ class PricingEvidence:
                 "is in manifest/completion"
             )
             serialization_started = time.perf_counter()
-            encoded_parent = report.to_json().encode()
+            encoded_parent = report.to_json(compact=True).encode()
             serialization_seconds = time.perf_counter() - serialization_started
             self.retain("parent.json", encoded_parent)
             serialization_seconds += self.parent_write_seconds

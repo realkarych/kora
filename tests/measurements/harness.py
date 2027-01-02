@@ -95,7 +95,7 @@ class Report:
             for workload, values in grouped.items()
         }
 
-    def to_json(self) -> str:
+    def to_json(self, *, compact: bool = False) -> str:
         return json.dumps(
             {
                 "started_at": self.started_at,
@@ -118,7 +118,8 @@ class Report:
                     for s in self.samples
                 ],
             },
-            indent=2,
+            indent=None if compact else 2,
+            separators=(",", ":") if compact else None,
         )
 
 
