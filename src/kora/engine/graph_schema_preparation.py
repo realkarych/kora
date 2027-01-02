@@ -233,9 +233,14 @@ def prepare_installed_graph_schema(
     binding: OutputPublicationBinding,
     *,
     max_encoded_bytes: int,
+    checked: CheckedInventorySources | None = None,
 ) -> GraphOutputRefusal | None:
     value = checked_graph_schema_input(
-        ir_text, type_contracts, candidate, max_encoded_bytes=max_encoded_bytes
+        ir_text,
+        type_contracts,
+        candidate,
+        max_encoded_bytes=max_encoded_bytes,
+        checked=checked,
     )
     prepared = prepare_effective_artifact_type(value, binding.behaviors)
     if isinstance(prepared, EffectiveRefusal):

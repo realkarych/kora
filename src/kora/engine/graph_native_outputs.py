@@ -45,7 +45,7 @@ def derive_native_output(
     by_name = {cast(str, record["name"]): record for record in inputs.records}
     if name not in by_name or by_name[name]["builtin_revision"] != "1":
         raise GraphValueRejected(GraphValueFailure.VERSION)
-    budget = TextBudget(inputs.remaining)
+    budget = inputs.text_budget(inputs.remaining)
     if inventory_texts is not None and name in inventory_texts:
         text = inventory_texts[name]
         if name == "AgentSession":
@@ -55,7 +55,9 @@ def derive_native_output(
     checker: JsonObject
     binding: str | None
     if name == "AgentSession":
-        checker = agent_session_checker(TextBudget(inputs.remaining - saved_size))
+        checker = agent_session_checker(
+            inputs.text_budget(inputs.remaining - saved_size)
+        )
         budget.reserve(VIEW_BYTES)
         binding = "kora.agent-session-view.v1"
     else:

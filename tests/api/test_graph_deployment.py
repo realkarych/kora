@@ -247,7 +247,11 @@ async def test_deployment_preparation_admits_documents_within_its_budgets(
     )
 
     assert not isinstance(within, DeploymentRefusal | DeploymentFindings)
-    assert exhausted is DeploymentRefusal.INCOMPLETE
+    assert type(exhausted) is DeploymentFindings
+    [finding] = exhausted.diagnostics.errors
+    assert (finding.code, finding.path) == ("API003", ("graph", "nodes"))
+    assert "output inventory budget" in finding.message
+    assert "shorten large prompts" in finding.message
 
 
 @pytest.mark.asyncio

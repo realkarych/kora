@@ -1,7 +1,7 @@
 import json
 import math
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from json.encoder import encode_basestring, encode_basestring_ascii
@@ -33,19 +33,29 @@ class GraphValueRejected(ValueError):
         super().__init__(reason.value)
 
 
+def _budget_failure() -> GraphValueRejected:
+    return GraphValueRejected(GraphValueFailure.BUDGET)
+
+
 @dataclass
 class TextBudget:
     remaining: int
     ascii_only: bool = True
+    exhausted: Callable[[], GraphValueRejected] = field(
+        default=_budget_failure, kw_only=True, repr=False
+    )
 
     def __post_init__(self) -> None:
         if type(self.remaining) is not int or self.remaining <= 0:
-            raise GraphValueRejected(GraphValueFailure.BUDGET)
+            raise self.exhausted()
 
     def reserve(self, count: int) -> None:
         if count > self.remaining:
-            raise GraphValueRejected(GraphValueFailure.BUDGET)
+            raise self.exhausted()
         self.remaining -= count
+
+    def scratch(self, limit: int) -> "TextBudget":
+        return TextBudget(limit, self.ascii_only, exhausted=self.exhausted)
 
 
 def utf8_width(point: int) -> int:
@@ -97,9 +107,9 @@ def scalar_text(value: object, budget: TextBudget) -> str:
         available = budget.remaining - (integer < 0)
         bits = integer.bit_length()
         if available < 1 or bits > 4 * available:
-            raise GraphValueRejected(GraphValueFailure.BUDGET)
+            raise budget.exhausted()
         if (bits * 30103) // 100000 + 1 > available and abs(integer) >= 10**available:
-            raise GraphValueRejected(GraphValueFailure.BUDGET)
+            raise budget.exhausted()
         rendered = to_json(integer).decode("ascii")
     elif value is None:
         rendered = "null"
@@ -128,7 +138,7 @@ def write_frame(value: object, budget: TextBudget, sort_keys: bool) -> WriteFram
         mapping = cast(dict[object, object], value)
         if sort_keys:
             if len(mapping) > (budget.remaining + 1) // 5:
-                raise GraphValueRejected(GraphValueFailure.BUDGET)
+                raise budget.exhausted()
             if any(type(key) is not str for key in mapping):
                 raise GraphValueRejected(GraphValueFailure.INVALID)
             keys = sorted(cast(dict[str, object], value))
