@@ -10,7 +10,7 @@ const sources = new Set([
   'process-review', 'resources', 'review-page', 'review-responses', 'run', 'run-artifacts', 'run-benchmarks',
   'run-cost', 'run-events-api', 'run-history', 'run-inspection', 'run-list', 'run-map', 'run-overview',
   'run-patches', 'run-result', 'run-steps', 'run-topology', 'runner-checks', 'runner-mode', 'server',
-  'session-run', 'smoke', 'step-inspection', 'team-bound-inbox', 'team-experiments', 'team-inbox',
+  'session-run', 'smoke', 'step-inspection', 'team-bound-inbox', 'team-driver', 'team-experiments', 'team-inbox',
   'team-release', 'topology-fixture', 'trace-details',
 ])
 
