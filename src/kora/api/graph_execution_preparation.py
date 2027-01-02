@@ -31,7 +31,10 @@ from kora.engine.graph_execution_contract import (
     execution_contract_read_reservation,
     structured_output_preparation_reservation,
 )
-from kora.engine.graph_output_inventory import build_graph_output_inventory
+from kora.engine.graph_output_inventory import (
+    OutputInventoryExceeded,
+    build_graph_output_inventory,
+)
 from kora.engine.graph_output_policy import OutputPublicationBinding
 from kora.engine.graph_output_values import saved_array
 from kora.engine.graph_parameter_evaluation import (
@@ -71,6 +74,10 @@ from kora.protocols.storage_models import StorageIdentity
 
 
 class UnsupportedParameterSchema(Exception):
+    pass
+
+
+class _SubmittedInventoryExceeded(GraphValueRejected):
     pass
 
 
@@ -334,9 +341,13 @@ def _contract(
     types = saved_array(
         build_graph_type_contracts(ir_text, max_encoded_bytes=cel.output_context_bytes)
     )
-    outputs = build_graph_output_inventory(
-        ir_text, types, binding=binding, max_encoded_bytes=cel.output_context_bytes
-    )
+    try:
+        outputs = build_graph_output_inventory(
+            ir_text, types, binding=binding, max_encoded_bytes=cel.output_context_bytes
+        )
+    except OutputInventoryExceeded as exceeded:
+        clear_traceback(exceeded)
+        raise _SubmittedInventoryExceeded(exceeded.reason) from None
     if not isinstance(outputs, str):
         reason = (
             GraphValueFailure.BUDGET
@@ -604,6 +615,18 @@ async def prepare_graph_deployment_inputs(
     except UnsupportedParameterSchema as unsupported:
         clear_traceback(unsupported)
         return GraphDeploymentCelRefusal(parameter_schema_findings())
+    except _SubmittedInventoryExceeded as exceeded:
+        clear_traceback(exceeded)
+        finding = Diagnostic(
+            code="API003",
+            path=("graph", "nodes"),
+            message=(
+                "The graph exceeds the output inventory budget. "
+                "Lower max_items on fan_out nodes, declare fewer outputs "
+                "or shorten large prompts."
+            ),
+        )
+        return GraphDeploymentCelRefusal(DiagnosticCollection((finding,), (), 0, 0))
     except GraphValueRejected as rejected:
         error = GraphValueRejected(rejected.reason)
     except EvaluatorUnavailable as unavailable:

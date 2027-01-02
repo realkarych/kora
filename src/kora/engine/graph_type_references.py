@@ -35,14 +35,15 @@ def child_path(parent: SchemaPath | None, segment: str | int) -> SchemaPath:
 
 
 def array_text(value: object, budget: TextBudget) -> str:
-    text = render_object({"v": value}, TextBudget(budget.remaining + 6))
+    scratch = TextBudget(budget.remaining + 6, exhausted=budget.exhausted)
+    text = render_object({"v": value}, scratch)
     budget.reserve(len(text) - 6)
     return text[5:-1]
 
 
 def path_text(path: SchemaPath, budget: TextBudget) -> str:
     if 2 * path.depth + 1 > budget.remaining:
-        raise GraphValueRejected(GraphValueFailure.BUDGET)
+        raise budget.exhausted()
     segments: list[JsonValue] = []
     current: SchemaPath | None = path
     while current is not None:
