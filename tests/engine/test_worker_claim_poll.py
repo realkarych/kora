@@ -20,6 +20,7 @@ from kora.db.tables import (
     attempt,
     attempt_claim_read_admission,
     attempt_dispatcher,
+    attempt_first_claim_basis,
     run,
     worker,
 )
@@ -446,6 +447,113 @@ async def test_replay_final_native_snapshot_rechecks_current_state_and_closes(
     assert observer.snapshots == 2
     assert "write" not in observer.entries
     observer.assert_closed_and_read_only(writers=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_tail", [False, True])
+async def test_competing_worker_skips_the_first_grant_after_selection(
+    database: Database, evaluator: Evaluator, with_tail: bool
+) -> None:
+    case = await claim_case(database, evaluator)
+    tail = await another_run(database, case) if with_tail else None
+    query, principal = await register_contender(database, case)
+    replica = Database(database.settings)
+    observer = NativeClaimTransactions(replica)
+    observer.pause_writer = True
+    loser = case.poller(replica)
+    winner = case.poller(database)
+
+    try:
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            pending = tasks.create_task(loser.poll(query, principal))
+            await observer.writer_entered.wait()
+            try:
+                first = await winner.poll(case.query, case.principal)
+                committed = await state(database)
+            finally:
+                observer.release_writer.set()
+            second = await pending
+        settled = await state(database)
+        replay = await loser.poll(case.query, case.principal)
+        after = await state(database)
+        released = replica.writer_is_free() and replica.units_in_flight() == 0
+    finally:
+        await replica.close()
+
+    assert observer.entries.index("snapshot") < observer.entries.index("write")
+    assert first is not None
+    assert first.system.attempt_id == case.binding.attempt_id
+    assert replay is not None
+    assert replay.encode() == first.encode()
+    assert after == settled
+    [grant] = committed["attempt_dispatcher"]
+    assert grant["worker_id"] == case.query.worker_id
+    assert grant["lease_epoch"] == 1
+    assert grant["closed_at"] is None
+    assert grant in settled["attempt_dispatcher"]
+    if tail is None:
+        assert second is None
+        assert all(
+            settled[name] == rows
+            for name, rows in committed.items()
+            if name != "worker"
+        )
+    else:
+        assert second is not None
+        assert second.system.attempt_id == tail.binding.attempt_id
+        assert second.system.current_grant.worker_id == query.worker_id
+        assert len(settled["attempt_dispatcher"]) == 2
+    assert observer.ledger.opened == observer.ledger.closed
+    assert released
+    assert observer.ledger.outstanding == 0
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["expired", "owner", "closed", "basis", "admission", "policy", "source"]
+)
+async def test_stale_first_selection_still_rejects_unexplained_changes(
+    database: Database, evaluator: Evaluator, change: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    query, principal = await register_contender(database, case)
+    contender = replace(case, query=query, principal=principal)
+    selected = await contender.prepare(database)
+    first = await case.claim(database)
+    if change == "source" or change == "policy":
+        await revise_replay_sources(database, case, change)
+    else:
+        async with database.transaction() as writer:
+            if change == "expired":
+                await writer.execute(
+                    update(attempt).values(lease_until=case.clock.now())
+                )
+            elif change == "owner":
+                await writer.execute(
+                    update(attempt).values(lease_owner=query.worker_id)
+                )
+            elif change == "closed":
+                await writer.execute(
+                    update(attempt_dispatcher).values(closed_at=case.clock.now())
+                )
+            elif change == "basis":
+                await writer.execute(delete(attempt_first_claim_basis))
+            else:
+                await writer.execute(delete(attempt_claim_read_admission))
+    before = await state(database)
+
+    with pytest.raises(ClaimSourcesRejected) as failure:
+        async with database.transaction() as writer:
+            await contender.apply(writer, selected)
+    after = await state(database)
+
+    assert first.delivery is not None
+    assert failure.type is ClaimSourcesRejected
+    assert after == before
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
 
 
 @pytest.mark.asyncio
