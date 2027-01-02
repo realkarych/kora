@@ -267,6 +267,13 @@ async def test_run_artifacts_route_paginates_and_scopes_cursors(
             f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
             f"?limit=2&cursor={page_one.next_cursor}"
         )
+        assert page_one.next_cursor.endswith("Q")
+        noncanonical_cursor = page_one.next_cursor[:-1] + "R"
+        noncanonical_res = await client.get(
+            f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
+            f"?limit=2&cursor={noncanonical_cursor}"
+        )
+        retry_res = await client.get(page_two_res.request.url)
         wrong_limit_res = await client.get(
             f"/api/v1/namespaces/default/runs/run_{primary.run_id}/artifacts"
             f"?limit=3&cursor={page_one.next_cursor}"
@@ -326,6 +333,12 @@ async def test_run_artifacts_route_paginates_and_scopes_cursors(
     page_two = ArtifactPage.model_validate_json(page_two_res.content)
     assert [item.id for item in page_two.items] == [f"art_{expected[2]}"]
     assert page_two.next_cursor is None
+    assert base64.urlsafe_b64decode(noncanonical_cursor + "==") == (
+        base64.urlsafe_b64decode(page_one.next_cursor + "==")
+    )
+    assert noncanonical_res.status_code == 422
+    assert retry_res.status_code == 200
+    assert ArtifactPage.model_validate_json(retry_res.content) == page_two
     assert wrong_limit_res.status_code == 422
     assert cross_run_res.status_code == 422
     assert cross_ns_res.status_code == 422

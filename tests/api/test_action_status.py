@@ -161,6 +161,7 @@ async def test_action_pages_scope_cursor_and_exclude_approval_content(
             await client.get(url, headers=authorization())
             for url in (
                 f"{path}?limit=2&cursor={cursor}",
+                f"{path}?limit=1&cursor={cursor}=",
                 f"{other}?limit=1&cursor={cursor}",
                 path + "?cursor=broken",
                 path + "?limit=1&limit=1",

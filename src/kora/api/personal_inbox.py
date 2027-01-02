@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import re
 from dataclasses import dataclass
 from typing import Literal
@@ -11,6 +10,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response
 
 from kora.api.console_routes import ConsoleRoutes
+from kora.api.cursors import EncodedCursor, decode_cursor_bytes
 from kora.api.exchange import current_exchange
 from kora.api.routes import RouteName
 from kora.api.run_event_query import RAW_QUERY_BYTES
@@ -25,7 +25,6 @@ from kora.db.namespace_reads import granted_namespace_id
 from kora.db.personal_inbox import acknowledge, inbox_entries
 from kora.engine.authorization import NamespaceOperation, authorized_namespace_ids
 from kora.models.errors import ApiErrorCode as Code
-from kora.models.errors import WireRecord
 from kora.models.personal_inbox import (
     InboxFilter,
     PersonalInboxItem,
@@ -37,19 +36,12 @@ from kora.protocols.identity import Identifier
 from kora.protocols.time import Clock
 
 
-class Position(WireRecord):
+class Position(EncodedCursor):
     operation: Literal["personal_inbox"] = "personal_inbox"
     namespace: Identifier
     status: InboxFilter
     limit: EventLimit
     before: Identifier
-
-    def encode(self) -> str:
-        return (
-            base64.urlsafe_b64encode(self.model_dump_json().encode())
-            .rstrip(b"=")
-            .decode("ascii")
-        )
 
 
 def selector(raw: bytes, namespace: str) -> tuple[PersonalInboxQuery, str | None]:
@@ -69,10 +61,7 @@ def selector(raw: bytes, namespace: str) -> tuple[PersonalInboxQuery, str | None
     cursor = query.cursor
     if cursor is None:
         return query, None
-    data = base64.b64decode(
-        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-    )
-    position = Position.model_validate_json(data)
+    position = Position.model_validate_json(decode_cursor_bytes(cursor))
     if (position.namespace, position.status, position.limit, position.encode()) != (
         namespace,
         query.status,

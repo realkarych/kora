@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import re
 from collections.abc import Callable, Iterator
 from contextlib import AsyncExitStack
@@ -14,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from kora.api.authentication import authenticate_route
+from kora.api.cursors import EncodedCursor, decode_cursor_bytes
 from kora.api.exchange import COMPONENT, current_exchange
 from kora.api.graph_deployment_worker import PreparationReservation
 from kora.api.graph_services import GraphServices
@@ -55,7 +55,7 @@ from kora.ir.deployment_checks import (
     approval_installation_findings,
     installation_findings,
 )
-from kora.models.errors import ApiErrorCode, ApiErrorEnvelope, WireRecord
+from kora.models.errors import ApiErrorCode, ApiErrorEnvelope
 from kora.models.graphs import GRAPH_VERSION_PREFIX, OpaqueObject
 from kora.models.launchable_graphs import (
     GRAPH_RESPONSE_BYTES,
@@ -89,19 +89,12 @@ FINISHED = CATALOG.register(
 )
 
 
-class GraphPosition(WireRecord):
+class GraphPosition(EncodedCursor):
     operation: Literal["launchable_graphs"] = "launchable_graphs"
     version: Literal[1] = 1
     namespace: CanonicalId
     limit: EventLimit
     after: GraphName
-
-    def encode(self) -> str:
-        return (
-            base64.urlsafe_b64encode(self.model_dump_json().encode())
-            .rstrip(b"=")
-            .decode("ascii")
-        )
 
 
 def page_selector(raw: bytes, namespace: str) -> tuple[int, str | None]:
@@ -123,10 +116,7 @@ def page_selector(raw: bytes, namespace: str) -> tuple[int, str | None]:
     cursor = query.cursor
     if cursor is None:
         return query.limit, None
-    data = base64.b64decode(
-        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
-    )
-    position = GraphPosition.model_validate_json(data)
+    position = GraphPosition.model_validate_json(decode_cursor_bytes(cursor))
     if (
         position.namespace != namespace
         or position.limit != query.limit

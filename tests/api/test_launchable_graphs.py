@@ -252,6 +252,7 @@ async def test_graph_pages_recheck_authority_and_bind_namespace_and_limit(
                 "?q=private-text",
                 "?cursor=bad",
                 "?cursor=" + cursor,
+                f"?limit=1&cursor={cursor}=",
                 "/report?version=1",
                 "/bad-name",
             )

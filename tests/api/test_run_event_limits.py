@@ -257,6 +257,7 @@ async def test_run_event_refusals_bind_cursor_scope_and_keep_diagnostics_private
                 CURSOR_ERROR,
             ),
             (source + f"?limit=2&{cursor}", CURSOR_ERROR),
+            (source + f"?limit=1&{cursor}=", CURSOR_ERROR),
             (source + "?limit=101", LIMIT_ERROR),
             (source + "?limit=1&limit=1", {}),
             (source + "?cursor=", CURSOR_ERROR),
