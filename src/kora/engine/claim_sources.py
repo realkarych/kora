@@ -198,17 +198,24 @@ async def _update_claim_sources(
     return revision
 
 
+async def _claim_source_revision(
+    connection: AsyncConnection,
+    binding: ClaimSourceBinding,
+    limits: ClaimSourceReadLimits,
+) -> int | None:
+    if not await verify_claim_source_binding(connection, binding, limits):
+        return None
+    current = await read_claim_source_admission(connection, binding.attempt_id, limits)
+    return None if current is None else current[0]
+
+
 async def claim_sources_current(
     connection: AsyncConnection,
     acquired: AcquiredClaimSources | DecodedClaimSources,
     limits: ClaimSourceReadLimits,
 ) -> bool:
-    if not await verify_claim_source_binding(connection, acquired.binding, limits):
-        return False
-    current = await read_claim_source_admission(
-        connection, acquired.binding.attempt_id, limits
-    )
-    return current is not None and current[0] == acquired.revision
+    current = await _claim_source_revision(connection, acquired.binding, limits)
+    return current is not None and current == acquired.revision
 
 
 async def insert_claim_attempt(
@@ -250,18 +257,28 @@ async def update_claim_sources(
         raise_safe(ClaimSourcesRejected())
 
 
-async def recheck_claim_sources(
+async def recheck_claim_source_revision(
     connection: AsyncConnection,
     locks: TransitionLocks,
     acquired: AcquiredClaimSources | DecodedClaimSources,
     limits: ClaimSourceReadLimits,
-) -> bool:
+) -> int | None:
     try:
         _require_locks(connection, locks, acquired.binding)
-        return await claim_sources_current(connection, acquired, limits)
+        return await _claim_source_revision(connection, acquired.binding, limits)
     except (OSError, SQLAlchemyError):
         del connection, locks, acquired, limits
         raise_safe(ClaimWriterFailed())
     except ValueError:
         del connection, locks, acquired, limits
         raise_safe(ClaimSourcesRejected())
+
+
+async def recheck_claim_sources(
+    connection: AsyncConnection,
+    locks: TransitionLocks,
+    acquired: AcquiredClaimSources | DecodedClaimSources,
+    limits: ClaimSourceReadLimits,
+) -> bool:
+    current = await recheck_claim_source_revision(connection, locks, acquired, limits)
+    return current is not None and current == acquired.revision

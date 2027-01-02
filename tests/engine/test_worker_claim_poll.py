@@ -1,38 +1,59 @@
 import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 from typing import Literal, cast
 
 import pytest
-from sqlalchemy import Connection, delete, event, update
+from sqlalchemy import Connection, delete, event, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.util.concurrency import await_
 
+from kora.api.agent_execution import AgentExecution
 from kora.api.installed_worker import installed_worker_profile
 from kora.cel_eval.thread import Evaluator
 from kora.db.claim_source_values import ClaimSourcesRejected, prepare_claim_sources
 from kora.db.connection import POSTGRESQL_WAL_SETTINGS_QUERY, Database, Dialect
 from kora.db.grant_history_v1 import ACK_FIELDS, TIP_FIELDS
-from kora.db.identifiers import IdentifierGenerator
+from kora.db.identifiers import IdentifierGenerator, encode
 from kora.db.tables import (
     attempt,
     attempt_claim_read_admission,
     attempt_dispatcher,
+    attempt_first_claim_basis,
+    node_instance,
     run,
     worker,
 )
 from kora.db.worker_claim_poll import advance_claim_cursor
+from kora.engine.agent_completion import finish_agent
+from kora.engine.attempt_claims import ClaimOutcome
 from kora.engine.claim_context import claim_worker
+from kora.engine.claim_selection import ClaimDelivery
 from kora.engine.claim_sources import update_claim_sources
+from kora.engine.lease_recovery import recover_expired_lease
 from kora.engine.locks import TransitionLocks
 from kora.engine.namespace_policy import (
     NamespacePolicyConfiguration,
     namespace_policy_scopes,
     write_namespace_policy,
 )
-from kora.engine.worker_claim_poll import ClaimPollLimits, WorkerClaimPoll
+from kora.engine.worker_claim_poll import (
+    ClaimCursor,
+    ClaimPollLimits,
+    ClaimSweep,
+    WorkerClaimPoll,
+)
+from kora.engine.worker_registration import register_worker
+from kora.ir import ErrorClass
 from kora.ir.graph_json import ObjectReader
 from kora.ir.json import JsonObject
+from kora.models.worker_claims import decoded_claim
+from kora.protocols.worker_claim_system import ClaimRequestDescriptor
+from kora.standalone.agent_artifacts import AgentArtifacts
+from kora.standalone.agent_records import AgentRecords
 from tests.api.claim_support import LIMITS as POLL_LIMITS
 from tests.api.claim_support import admit_expiry_run, poller
 from tests.api.deployment_cases import evaluator, skeleton_ir
@@ -47,8 +68,13 @@ from tests.engine.claim_support import (
     claim_case,
     state,
 )
+from tests.engine.heartbeat_support import HEARTBEAT_LIMITS
+from tests.engine.test_agent_completion import SOURCE, closed_grant, publish
+from tests.engine.test_attempt_heartbeats import sealed_request
+from tests.engine.test_claim_expiry_handoff import contender as register_contender
 from tests.engine.test_claim_sources import ALLOWANCE
 from tests.plugins.authentication.support import AuthorityClock
+from tests.support.database_cases import database_cases
 
 __all__ = ["evaluator"]
 
@@ -66,6 +92,7 @@ class NativeClaimTransactions:
         self.entries: list[ClaimTransactionMode] = []
         self.checkout_load: list[int] = []
         self.writer_outcomes: list[str] = []
+        self.ceiling_reads: list[ClaimTransactionMode] = []
         self.wal_reads: list[tuple[bool, tuple[str, ...]]] = []
         self.mutations: list[str] = []
         self.writer_entered: asyncio.Event = asyncio.Event()
@@ -124,6 +151,8 @@ class NativeClaimTransactions:
     def _after(
         self, connection: Connection, cursor: object, statement: str, *rest: object
     ) -> None:
+        if "ORDER BY runtime DESC, id DESC" in statement:
+            self.ceiling_reads.append(self.connections[connection])
         if statement == POSTGRESQL_WAL_SETTINGS_QUERY.text:
             native = postgres_driver(connection.connection.driver_connection)
             self.wal_reads.append(
@@ -310,7 +339,11 @@ async def test_live_replay_admits_exact_aggregate_before_snapshot_checkout(
 
 
 async def revise_replay_sources(
-    database: Database, case: ClaimCase, change: Literal["source", "policy"]
+    database: Database,
+    case: ClaimCase,
+    change: Literal["source", "policy"],
+    *,
+    revision: int = 2,
 ) -> None:
     binding = case.binding
     namespace_id = binding.run.namespace_id
@@ -336,10 +369,10 @@ async def revise_replay_sources(
                         {"handle": ALLOWANCE},
                     ),
                     POLL_LIMITS.snapshot.sources,
-                    2,
+                    revision,
                     case.clock.now(),
                 )
-                == 3
+                == revision + 1
             )
         else:
             await locks.acquire_scopes(namespace_policy_scopes(namespace_id))
@@ -433,6 +466,215 @@ async def test_replay_final_native_snapshot_rechecks_current_state_and_closes(
     assert observer.snapshots == 2
     assert "write" not in observer.entries
     observer.assert_closed_and_read_only(writers=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_tail", [False, True])
+async def test_competing_worker_skips_the_first_grant_after_selection(
+    database: Database, evaluator: Evaluator, with_tail: bool
+) -> None:
+    case = await claim_case(database, evaluator)
+    tail = await another_run(database, case) if with_tail else None
+    query, principal = await register_contender(database, case)
+    replica = Database(database.settings)
+    observer = NativeClaimTransactions(replica)
+    observer.pause_writer = True
+    loser = case.poller(replica)
+    winner = case.poller(database)
+
+    try:
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            pending = tasks.create_task(loser.poll(query, principal))
+            await observer.writer_entered.wait()
+            try:
+                first = await winner.poll(case.query, case.principal)
+                committed = await state(database)
+            finally:
+                observer.release_writer.set()
+            second = await pending
+        settled = await state(database)
+        replay = await loser.poll(case.query, case.principal)
+        after = await state(database)
+        released = replica.writer_is_free() and replica.units_in_flight() == 0
+    finally:
+        await replica.close()
+
+    assert observer.entries.index("snapshot") < observer.entries.index("write")
+    assert first is not None
+    assert first.system.attempt_id == case.binding.attempt_id
+    assert replay is not None
+    assert replay.encode() == first.encode()
+    assert after == settled
+    [grant] = committed["attempt_dispatcher"]
+    assert grant["worker_id"] == case.query.worker_id
+    assert grant["lease_epoch"] == 1
+    assert grant["closed_at"] is None
+    assert grant in settled["attempt_dispatcher"]
+    if tail is None:
+        assert second is None
+        assert all(
+            settled[name] == rows
+            for name, rows in committed.items()
+            if name != "worker"
+        )
+    else:
+        assert second is not None
+        assert second.system.attempt_id == tail.binding.attempt_id
+        assert second.system.current_grant.worker_id == query.worker_id
+        assert len(settled["attempt_dispatcher"]) == 2
+    assert observer.ledger.opened == observer.ledger.closed
+    assert released
+    assert observer.ledger.outstanding == 0
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+async def seal_first_grant(
+    database: Database, case: ClaimCase, first: ClaimDelivery, tmp_path: Path
+) -> ClaimRequestDescriptor:
+    claim = decoded_claim(ObjectReader(first.encode().decode()).object()).claim
+    assert claim is not None
+    clock = AuthorityClock(case.clock.now())
+    records = AgentRecords(
+        database, AgentArtifacts(tmp_path / "store"), clock, case.identifiers
+    )
+    execution = AgentExecution(
+        database,
+        clock,
+        case.identifiers,
+        replace(POLL_LIMITS, history=HEARTBEAT_LIMITS),
+        records,
+    )
+    descriptor = ClaimRequestDescriptor.model_validate(
+        sealed_request() | {"retention_class": "combined"}
+    )
+    return await execution.seal(claim, case.principal, descriptor)
+
+
+async def advance_first_grant(
+    database: Database,
+    case: ClaimCase,
+    first: ClaimDelivery,
+    tmp_path: Path,
+    stage: str,
+) -> None:
+    claim = first.system
+    if stage in ("expired", "released", "regranted"):
+        case.clock.advance(121)
+        if stage == "released":
+            async with database.transaction() as writer:
+                assert await recover_expired_lease(
+                    await case.context(writer), claim.attempt_id
+                )
+        elif stage == "regranted":
+            other = replace(
+                case, query=case.query.model_copy(update={"claim_id": "next"})
+            )
+            assert (await other.claim(database)).outcome is ClaimOutcome.GRANTED
+        return
+    descriptor = await seal_first_grant(database, case, first, tmp_path)
+    if stage == "sealed":
+        return
+    async with closed_grant(database, case, claim, seal=False) as (authority, current):
+        if stage == "closed":
+            return
+        if stage == "succeeded":
+            await publish(authority, current)
+        await finish_agent(
+            authority,
+            current,
+            request_digest=descriptor.digest,
+            source_binding_digest=SOURCE if stage == "succeeded" else None,
+            error=ErrorClass.HARNESS_ERROR if stage == "failed" else None,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stage",
+    ["sealed", "closed", "succeeded", "failed", "expired", "released", "regranted"],
+)
+async def test_first_selection_superseded_by_grant_progress(
+    database: Database, evaluator: Evaluator, tmp_path: Path, stage: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    await admit_expiry_run(database, case, "1h")
+    async with database.transaction() as writer:
+        await writer.execute(update(node_instance).values(attempt_count=1))
+    query, principal = await register_contender(database, case)
+    contender = replace(case, query=query, principal=principal)
+    selected = await contender.prepare(database)
+    first = await case.claim(database)
+    assert first.delivery is not None
+    await advance_first_grant(database, case, first.delivery, tmp_path, stage)
+    before = await state(database)
+
+    async with database.transaction() as writer:
+        result = await contender.apply(writer, selected)
+    after = await state(database)
+
+    assert result.outcome is ClaimOutcome.INELIGIBLE
+    assert result.delivery is None
+    assert before == after
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        "zero_lease",
+        "owner",
+        "cleared",
+        "closed",
+        "epoch",
+        "basis",
+        "wrong_basis",
+        "admission",
+        "policy",
+        "source",
+        "post_seal",
+    ],
+)
+async def test_stale_first_selection_still_rejects_unexplained_changes(
+    database: Database, evaluator: Evaluator, tmp_path: Path, change: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    query, principal = await register_contender(database, case)
+    contender = replace(case, query=query, principal=principal)
+    selected = await contender.prepare(database)
+    first = await case.claim(database)
+    assert first.delivery is not None
+    if change == "source" or change == "policy":
+        await revise_replay_sources(database, case, change)
+    elif change == "post_seal":
+        await seal_first_grant(database, case, first.delivery, tmp_path)
+        await revise_replay_sources(database, case, "source", revision=3)
+    else:
+        mutations = {
+            "zero_lease": update(attempt).values(lease_until=case.clock.now()),
+            "owner": update(attempt).values(lease_owner=query.worker_id),
+            "cleared": update(attempt).values(lease_owner=None, lease_until=None),
+            "epoch": update(attempt).values(lease_epoch=2),
+            "closed": update(attempt_dispatcher).values(closed_at=case.clock.now()),
+            "basis": delete(attempt_first_claim_basis),
+            "wrong_basis": update(attempt_first_claim_basis).values(source_revision=3),
+            "admission": delete(attempt_claim_read_admission),
+        }
+        async with database.transaction() as writer:
+            await writer.execute(mutations[change])
+    before = await state(database)
+
+    with pytest.raises(ClaimSourcesRejected) as failure:
+        async with database.transaction() as writer:
+            await contender.apply(writer, selected)
+    after = await state(database)
+
+    assert failure.type is ClaimSourcesRejected
+    assert after == before
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
 
 
 @pytest.mark.asyncio
@@ -534,9 +776,11 @@ async def test_poll_traverses_only_32_candidates_then_wraps(
             .values(lease_until=None)
         )
     poll = poller(database, AuthorityClock())
+    transactions = NativeClaimTransactions(database)
 
     first = await poll.poll(case.query, case.principal)
     traversed = await state(database)
+    arrival = await another_run(database, tail)
     second = await poll.poll(case.query, case.principal)
     third = await poll.poll(
         case.query.model_copy(update={"claim_id": "wrap"}), case.principal
@@ -544,13 +788,199 @@ async def test_poll_traverses_only_32_candidates_then_wraps(
     wrapped = await state(database)
 
     assert first is None
+    assert transactions.ceiling_reads == ["write"]
     assert traversed["worker"][0]["claim_cursor"] == traversed["attempt"][-2]["id"]
     assert len(traversed["attempt_dispatcher"]) == 0
+    assert arrival.binding.attempt_id > tail.binding.attempt_id
     assert second is not None
     assert second.system.attempt_id == tail.binding.attempt_id
     assert third is None
     assert wrapped["worker"][0]["claim_cursor"] is None
     assert len(wrapped["attempt_dispatcher"]) == 1
+
+
+@asynccontextmanager
+async def blocked_attempt(
+    database: Database, case: ClaimCase, blocker: str
+) -> AsyncGenerator[None]:
+    key = attempt.c.id == case.binding.attempt_id
+    if blocker == "row":
+        async with database.transaction() as holder:
+            locked = await holder.scalar(
+                select(attempt.c.id).where(key).with_for_update()
+            )
+            assert locked == case.binding.attempt_id
+            yield
+        return
+    if blocker == "run":
+        async with database.transaction() as holder:
+            await TransitionLocks(holder).acquire_run(case.binding.run.run_id)
+            yield
+        return
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(attempt)
+            .where(key)
+            .values(lease_until=case.clock.now() + timedelta(seconds=120))
+        )
+    try:
+        yield
+    finally:
+        async with database.transaction() as writer:
+            await writer.execute(update(attempt).where(key).values(lease_until=None))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replicas", [1, 2])
+@pytest.mark.parametrize(
+    ("database_kind", "blocker"),
+    database_cases(sqlite=("lease",), postgresql=("row", "run")),
+)
+async def test_poll_returns_to_unblocked_attempt_despite_continuous_arrivals(
+    database: Database, evaluator: Evaluator, blocker: str, replicas: int
+) -> None:
+    case = await claim_case(database, evaluator, capacity=4)
+    second = await another_run(database, case)
+    last = await another_run(database, case)
+    polls = [case.poller(database) for _ in range(replicas)]
+    ledger = ConnectionLedger(database)
+    arrivals: list[str] = []
+    deliveries: list[str | None] = []
+
+    async with asyncio.timeout(10):
+        async with blocked_attempt(database, case, blocker):
+            skipped = await polls[0].poll(case.query, case.principal)
+        for number in range(3):
+            arrival = await another_run(database, case)
+            arrivals.append(arrival.binding.attempt_id)
+            query = case.query.model_copy(update={"claim_id": f"fresh-{number}"})
+            poll = polls[(number + 1) % replicas]
+            delivery = await poll.poll(query, case.principal)
+            deliveries.append(delivery.system.attempt_id if delivery else None)
+        after = await state(database)
+
+    assert skipped is not None
+    assert skipped.system.attempt_id == second.binding.attempt_id
+    assert last.binding.attempt_id < arrivals[0] < arrivals[1] < arrivals[2]
+    assert deliveries == [last.binding.attempt_id, None, case.binding.attempt_id]
+    assert after["worker"][0]["claim_cursor"] == case.binding.attempt_id
+    assert len(after["attempt_dispatcher"]) == 3
+    assert ledger.outstanding == database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.parametrize(
+    ("generation", "position", "reuse"),
+    [
+        (3, encode(3), False),
+        (4, encode(2), True),
+        (4, encode(3), False),
+        (5, None, False),
+        (5, encode(1), False),
+        (5, encode(2), False),
+        (5, encode(3), True),
+        (5, encode(5), True),
+    ],
+)
+def test_claim_sweep_reuses_only_matching_or_forward_cursor_generations(
+    generation: int, position: str | None, reuse: bool
+) -> None:
+    saved = ClaimSweep(
+        generation=4, position=encode(2), ceiling=encode(5), extended=True
+    )
+    cursor = ClaimCursor(claim_cursor=position, claim_cursor_generation=generation)
+
+    bound = saved.resume(cursor)
+
+    assert bound == ((saved.ceiling, True) if reuse else (None, False))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrap", [False, True])
+async def test_replica_progress_past_the_ceiling_preserves_ready_work_and_rotation(
+    database: Database, evaluator: Evaluator, wrap: bool
+) -> None:
+    case = await claim_case(database, evaluator, capacity=5)
+    original, replica = case.poller(database), case.poller(database)
+
+    async def claim(poll: WorkerClaimPoll, name: str) -> str | None:
+        query = case.query.model_copy(update={"claim_id": name})
+        delivery = await poll.poll(query, case.principal)
+        return delivery.system.attempt_id if delivery else None
+
+    second = await another_run(database, case)
+    async with blocked_attempt(database, case, "lease"):
+        assert await claim(original, "initial") == second.binding.attempt_id
+    if wrap:
+        assert await claim(replica, "wrap") is None
+    third = await another_run(database, case)
+    fourth = await another_run(database, case) if wrap else None
+    async with blocked_attempt(database, case, "lease"):
+        assert await claim(replica, "advance") == third.binding.attempt_id
+    if fourth is None:
+        fourth = await another_run(database, case)
+    before = await state(database)
+    polls = (replica, original) if wrap else (replica, original, replica)
+    arrivals: list[str] = []
+    following: list[str | None] = []
+
+    ready = await claim(original, "ready")
+    for number, poll in enumerate(polls):
+        arrival = await another_run(database, case)
+        arrivals.append(arrival.binding.attempt_id)
+        following.append(await claim(poll, f"arrival-{number}"))
+
+    assert before["worker"][0]["claim_cursor"] == third.binding.attempt_id
+    assert before["worker"][0]["claim_cursor_generation"] == (3 if wrap else 2)
+    assert ready == fourth.binding.attempt_id
+    assert following[:-2] == ([] if wrap else arrivals[:1])
+    assert following[-2:] == [None, case.binding.attempt_id]
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["worker", "incarnation", "wrap"])
+async def test_claim_sweep_does_not_reuse_an_old_bound_at_the_same_cursor(
+    database: Database, evaluator: Evaluator, change: str
+) -> None:
+    case = await claim_case(database, evaluator)
+    original, replica = case.poller(database), case.poller(database)
+    query, principal = case.query, case.principal
+    async with blocked_attempt(database, case, "lease"):
+        assert await original.poll(query, principal) is None
+        if change == "worker":
+            query, principal = await register_contender(database, case)
+            assert await replica.poll(query, principal) is None
+        elif change == "incarnation":
+            registration = replace(
+                case.registration,
+                incarnation_id="replacement",
+                process=case.registration.process.model_copy(update={"pid": 321}),
+            )
+            async with database.transaction() as writer:
+                await register_worker(
+                    writer,
+                    registration,
+                    principal,
+                    portable=False,
+                    now=case.clock.now(),
+                    event_id=case.identifiers.new(),
+                )
+            query = query.model_copy(
+                update={"incarnation_id": registration.incarnation_id}
+            )
+        else:
+            assert await replica.poll(query, principal) is None
+            assert await replica.poll(query, principal) is None
+    tail = await another_run(database, case)
+
+    delivery = await original.poll(query, principal)
+
+    assert delivery is not None
+    assert delivery.system.attempt_id == tail.binding.attempt_id
+    assert database.units_in_flight() == 0
+    assert database.writer_is_free()
 
 
 @pytest.mark.asyncio
@@ -699,16 +1129,21 @@ async def test_poll_finishes_expiry_observation_before_returning_without_a_grant
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["snapshot", "cursor"])
+@pytest.mark.parametrize("stage", ["snapshot", "cursor", "wrap"])
 async def test_poll_cancellation_releases_sources_and_rolls_back_tentative_writes(
     database: Database, evaluator: Evaluator, stage: str
 ) -> None:
     case = await claim_case(database, evaluator)
-    before = await state(database)
     poll = poller(database, AuthorityClock())
+    if stage == "wrap":
+        async with blocked_attempt(database, case, "lease"):
+            assert await poll.poll(case.query, case.principal) is None
+        await another_run(database, case)
+    before = await state(database)
     observed, release = asyncio.Event(), asyncio.Event()
     engine = database.reader_engine if stage == "snapshot" else database.writer_engine
     basis_writes: list[str] = []
+    wrapped = retried = None
 
     def pause_native_operation(
         connection: object, cursor: object, statement: str, *arguments: object
@@ -740,9 +1175,16 @@ async def test_poll_cancellation_releases_sources_and_rolls_back_tentative_write
             pending.cancel()
         await asyncio.gather(pending, return_exceptions=True)
         event.remove(engine.sync_engine, "after_cursor_execute", pause_native_operation)
+    if stage == "wrap":
+        wrapped = await poll.poll(case.query, case.principal)
+        retried = await poll.poll(case.query, case.principal)
 
     assert before == after
     assert len(basis_writes) == int(stage == "cursor")
+    if stage == "wrap":
+        assert wrapped is None
+        assert retried is not None
+        assert retried.system.attempt_id == case.binding.attempt_id
     assert database.units_in_flight() == 0
     assert database.writer_is_free()
 

@@ -19,6 +19,7 @@ from kora.db.claim_sources_v1 import SOURCE_FIELDS
 from kora.db.first_claim_basis import (
     first_claim_basis_available,
     insert_first_claim_basis,
+    read_first_claim_basis,
 )
 from kora.db.grant_history import (
     GrantHistoryRejected,
@@ -32,6 +33,7 @@ from kora.db.types import POSTGRESQL, normalise_timestamp
 from kora.db.worker_claims import claim_row, worker_slot_available
 from kora.engine.claim_context import (
     ClaimAccessRejected,
+    ClaimAttempt,
     ClaimIncarnation,
     ClaimQuery,
     ClaimTarget,
@@ -41,7 +43,10 @@ from kora.engine.claim_context import (
 )
 from kora.engine.claim_selection import ClaimDelivery, SelectedClaim
 from kora.engine.claim_snapshot import claim_inputs_current
-from kora.engine.claim_sources import recheck_claim_sources, update_claim_sources
+from kora.engine.claim_sources import (
+    recheck_claim_source_revision,
+    update_claim_sources,
+)
 from kora.engine.claim_timing import (
     ClaimDeadlineCrossed,
     first_claim_deadline,
@@ -322,6 +327,15 @@ async def _reconcile(
     return ClaimDecision(ClaimOutcome.MAINTAINED)
 
 
+def _first_claim_sources(prepared: SelectedClaim) -> bool:
+    return (
+        prepared.handle is None
+        and prepared.request is None
+        and prepared.snapshot.sources.values["deadline_binding"] is None
+        and prepared.snapshot.sources.values["execution_policy"] is None
+    )
+
+
 def _first(target: ClaimTarget, prepared: SelectedClaim) -> bool:
     saved = target.attempt
     return (
@@ -336,11 +350,81 @@ def _first(target: ClaimTarget, prepared: SelectedClaim) -> bool:
         and saved.deadline is None
         and saved.deadline_expired_at is None
         and not saved.recovery_required
-        and prepared.handle is None
-        and prepared.request is None
-        and prepared.snapshot.sources.values["deadline_binding"] is None
-        and prepared.snapshot.sources.values["execution_policy"] is None
+        and _first_claim_sources(prepared)
     )
+
+
+async def _grant_receipt(
+    connection: AsyncConnection,
+    saved: ClaimAttempt,
+    epoch: int,
+    dispatcher_bytes: int,
+) -> ClaimReceipt | None:
+    fields = attempt_dispatcher.c
+    matches = and_(
+        fields.attempt_id == saved.id,
+        fields.lease_epoch == epoch,
+        fields.execution_domain_id == saved.execution_domain_id,
+        fields.claim_id.is_not(None),
+    )
+    if epoch == saved.lease_epoch:
+        matches &= and_(
+            fields.worker_id == saved.worker_id,
+            fields.closed_at.is_(None)
+            if saved.current_dispatcher_open
+            else fields.closed_at.is_not(None),
+        )
+    return await claim_record(
+        connection, ClaimReceipt, attempt_dispatcher, matches, dispatcher_bytes
+    )
+
+
+async def _first_selection_superseded(
+    connection: AsyncConnection,
+    saved: ClaimAttempt,
+    prepared: SelectedClaim,
+    revision: int,
+    dispatcher_bytes: int,
+) -> bool:
+    if (
+        prepared.history is not None
+        or not _first_claim_sources(prepared)
+        or saved.lease_epoch == 0
+        or saved.started_at is None
+        or saved.worker_id is None
+        or saved.execution_domain_id is None
+        or saved.current_dispatcher_open is None
+    ):
+        return False
+    if saved.lease_until is None:
+        if saved.lease_owner is not None or (
+            saved.current_dispatcher_open and not saved.recovery_required
+        ):
+            return False
+    elif saved.lease_owner != saved.worker_id or saved.lease_until <= saved.started_at:
+        return False
+    receipt = await _grant_receipt(connection, saved, 1, dispatcher_bytes)
+    if (
+        receipt is None
+        or receipt.mode != "execute"
+        or receipt.prefix_count != 1
+        or (
+            saved.lease_epoch > 1
+            and await _grant_receipt(
+                connection, saved, saved.lease_epoch, dispatcher_bytes
+            )
+            is None
+        )
+        or not await first_claim_basis_available(connection)
+    ):
+        return False
+    basis = await read_first_claim_basis(connection, receipt.id)
+    if basis is None or basis.source_revision != prepared.snapshot.sources.revision + 1:
+        return False
+    sealed = await connection.scalar(
+        select(attempt.c.execution_request.is_not(None)).where(attempt.c.id == saved.id)
+    )
+    return revision == basis.source_revision + int(sealed is True)
 
 
 async def _grant(
@@ -560,11 +644,19 @@ async def _claim(
         connection, prepared.snapshot, cleanup=cleanup, number=saved.number
     ):
         return ClaimDecision(ClaimOutcome.INELIGIBLE)
-    if not await recheck_claim_sources(
-        connection, context.locks, prepared.snapshot.sources, limits
-    ) or not await claim_policy_current(
+    sources = prepared.snapshot.sources
+    revision = await recheck_claim_source_revision(
+        connection, context.locks, sources, limits
+    )
+    if revision is None or not await claim_policy_current(
         connection, parent.namespace_id, prepared.snapshot.policy_revision
     ):
+        raise ClaimSourcesRejected()
+    if revision != sources.revision:
+        if not settle_deadline_refusal and await _first_selection_superseded(
+            connection, saved, prepared, revision, history_limits.dispatcher_row
+        ):
+            return ClaimDecision(ClaimOutcome.INELIGIBLE)
         raise ClaimSourcesRejected()
     if (
         saved.runtime != query.runtime

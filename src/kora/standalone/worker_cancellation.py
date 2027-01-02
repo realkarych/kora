@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -16,6 +16,8 @@ from kora.protocols.evidence import ClosureEvidence, EvidenceScope
 from kora.protocols.history import GrantHistorySnapshot
 from kora.protocols.time import Clock
 from kora.protocols.worker_heartbeats import HeartbeatResponse, WorkerHeartbeat
+
+_LEASE_STOP_MARGIN = timedelta(seconds=15)
 
 
 @runtime_checkable
@@ -199,21 +201,31 @@ async def watch_attempt(
     lease_until: datetime | None = None,
     history: GrantHistorySnapshot | None = None,
 ) -> AsyncGenerator[asyncio.Event, None]:
+    loop = asyncio.get_running_loop()
     stop = asyncio.Event()
     timer: asyncio.TimerHandle | None = None
 
-    def renew(until: datetime) -> None:
-        nonlocal timer
+    def stopping(now: datetime) -> bool:
+        return (
+            stop.is_set()
+            or shutdown_signal.is_set()
+            or (timer is not None and loop.time() >= timer.when())
+            or (lease_until is not None and lease_until - now <= _LEASE_STOP_MARGIN)
+        )
+
+    def renew(until: datetime, now: datetime) -> None:
+        nonlocal timer, lease_until
         if timer is not None:
             timer.cancel()
-        remaining = (until - clock.now()).total_seconds() - 15
+        lease_until = until
+        remaining = (until - now - _LEASE_STOP_MARGIN).total_seconds()
         if remaining <= 0:
             stop.set()
         else:
-            timer = asyncio.get_running_loop().call_later(remaining, stop.set)
+            timer = loop.call_later(remaining, stop.set)
 
     if lease_until is not None:
-        renew(lease_until)
+        renew(lease_until, clock.now())
     if shutdown_signal.is_set():
         stop.set()
 
@@ -223,13 +235,13 @@ async def watch_attempt(
 
     async def monitor() -> None:
         try:
-            while not stop.is_set():
+            while not stopping(clock.now()):
                 try:
                     await asyncio.wait_for(stop.wait(), timeout=1)
                     return
                 except TimeoutError:
                     pass
-                if stop.is_set():
+                if stopping(clock.now()):
                     return
                 try:
                     lease = await client.heartbeat_attempt(attempt, heartbeat)
@@ -242,8 +254,10 @@ async def watch_attempt(
                     if isinstance(detail, dict) and detail.get("retryable") is True:
                         continue
                     raise
+                now = clock.now()
                 if (
-                    lease.desired_state != "run"
+                    stopping(now)
+                    or lease.desired_state != "run"
                     or lease.mode != "execute"
                     or lease.publication is not None
                     or (
@@ -256,18 +270,15 @@ async def watch_attempt(
                 ):
                     return
                 if lease_until is not None:
-                    renew(lease.lease_until)
+                    renew(lease.lease_until, now)
         finally:
-            if active:
-                stop.set()
+            stop.set()
 
-    active = True
     stop_watcher = asyncio.create_task(shutdown())
     lease_watcher = asyncio.create_task(monitor())
     try:
         yield stop
     finally:
-        active = False
         stop.set()
         if timer is not None:
             timer.cancel()

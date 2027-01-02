@@ -2,12 +2,15 @@ import asyncio
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import cast
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.sql.elements import ColumnElement
 
+from kora.db.admission_snapshot_reads import InitialAdmissionStatus
 from kora.db.admission_waits import due_admission_wait, open_wait_matches
+from kora.db.attempt_capacity import RunRecovery
 from kora.db.claim_source_values import PreparedClaimSources, prepare_claim_sources
 from kora.db.claim_sources import (
     ClaimSourceBinding,
@@ -27,6 +30,7 @@ from kora.engine.admission_wait import (
 )
 from kora.engine.attempt_capacity import (
     AttemptCapSourceChanged,
+    CapacityLimit,
     PreparedGraphCaps,
     check_attempt_capacity,
 )
@@ -77,6 +81,14 @@ class PreparedAttemptAdmission:
     body_timeout: str | None = None
     draft: bool = False
     signal: Signal | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ReservedAttempt:
+    prepared: PreparedAttemptAdmission
+    created_at: datetime
+    wait_id: str | None
+    announce_ready: bool
 
 
 class AttemptAdmissionState(StrEnum):
@@ -209,7 +221,7 @@ async def _eligible(
     limits: ClaimSourceReadLimits,
     expected_wait_id: str | None,
     periodic_recheck: bool,
-) -> str | None:
+) -> InitialAdmissionStatus | None:
     connection, binding = context.connection, prepared.binding
     parent = binding.run
     context.locks.require_connection(connection)
@@ -244,7 +256,9 @@ async def _eligible(
         != prepared.namespace_revision
     ):
         return None
-    states = ("pending", "ready") if expected_wait_id is None else ("waiting",)
+    states: tuple[InitialAdmissionStatus, ...] = (
+        ("pending", "ready") if expected_wait_id is None else ("waiting",)
+    )
     state: object = await connection.scalar(
         select(node_instance.c.status).where(
             node_instance.c.id == binding.node_id,
@@ -262,20 +276,19 @@ async def _eligible(
             node_instance.c.consumed_versions == {},
         )
     )
-    return (
-        state
-        if isinstance(state, str)
-        and (
-            await due_admission_wait(
-                connection, binding.node_id, normalise_timestamp(context.clock())
-            )
-            == expected_wait_id
-            if periodic_recheck and expected_wait_id is not None
-            else await open_wait_matches(connection, binding.node_id, expected_wait_id)
+    if not isinstance(state, str) or state not in states:
+        return None
+    if periodic_recheck and expected_wait_id is not None:
+        due = await due_admission_wait(
+            connection, binding.node_id, normalise_timestamp(context.clock())
         )
-        and await _dependencies_match(context, prepared)
-        else None
-    )
+        if due != expected_wait_id:
+            return None
+    elif not await open_wait_matches(connection, binding.node_id, expected_wait_id):
+        return None
+    if not await _dependencies_match(context, prepared):
+        return None
+    return cast(InitialAdmissionStatus, state)
 
 
 async def _dependencies_match(
@@ -300,31 +313,12 @@ async def _dependencies_match(
     )
 
 
-async def _admit(
+async def _check_deadlines_and_signal(
     context: ExpiryContext,
     prepared: PreparedAttemptAdmission,
-    limits: ClaimSourceReadLimits,
-    caps: PreparedGraphCaps,
-    global_limit: int | None,
-    runtime_limit: int | None,
-    interval: timedelta,
     expected_wait_id: str | None,
-    periodic_recheck: bool,
-    preserve_wait: bool,
-) -> AttemptAdmissionState:
-    state = await _eligible(
-        context, prepared, limits, expected_wait_id, periodic_recheck
-    )
-    if state is None or interval <= timedelta(0):
-        return AttemptAdmissionState.REFUSED
-    observation = await check_attempt_capacity(
-        context,
-        prepared.runtime,
-        caps,
-        global_limit=global_limit,
-        runtime_limit=runtime_limit,
-    )
-    now = normalise_timestamp(context.clock())
+    now: datetime,
+) -> AttemptAdmissionState | None:
     expiry = await observe_run_expiry(context, observed_at=now)
     if expiry is not ExpiryState.ACTIVE:
         return AttemptAdmissionState(expiry.value)
@@ -354,41 +348,95 @@ async def _admit(
             )
             await context.mark(now)
             return AttemptAdmissionState.EXPIRED
+    return None
+
+
+async def _wait_for_capacity(
+    context: ExpiryContext,
+    prepared: PreparedAttemptAdmission,
+    limits: ClaimSourceReadLimits,
+    observation: CapacityLimit | RunRecovery,
+    *,
+    pending: bool,
+    interval: timedelta,
+    expected_wait_id: str | None,
+    preserve_wait: bool,
+) -> AttemptAdmissionState:
+    binding, connection = prepared.binding, context.connection
+    now = normalise_timestamp(context.clock())
+    expiry = await observe_run_expiry(context, observed_at=now)
+    if expiry is not ExpiryState.ACTIVE:
+        return AttemptAdmissionState(expiry.value)
+    if pending:
+        await connection.execute(
+            update(node_instance)
+            .where(node_instance.c.id == binding.node_id)
+            .values(status="ready", updated_at=now)
+        )
+        await context.event(
+            "node.ready",
+            {"node_path": binding.node_path, "reason": None},
+            now,
+            binding.node_id,
+        )
+    waiting = await save_admission_wait(
+        context,
+        binding,
+        limits,
+        prepared.runtime,
+        observation,
+        interval=interval,
+        expected_wait_id=expected_wait_id,
+        observed_at=now,
+        preserve_wait=preserve_wait,
+    )
+    if waiting is AdmissionWaitState.REFUSED:
+        raise AdmissionWaitFailed()
+    return (
+        AttemptAdmissionState.EXPIRED
+        if waiting is AdmissionWaitState.EXPIRED
+        else AttemptAdmissionState.WAITING
+    )
+
+
+async def _reserve(
+    context: ExpiryContext,
+    prepared: PreparedAttemptAdmission,
+    limits: ClaimSourceReadLimits,
+    caps: PreparedGraphCaps,
+    *,
+    state: InitialAdmissionStatus,
+    global_limit: int | None,
+    runtime_limit: int | None,
+    interval: timedelta,
+    expected_wait_id: str | None,
+    preserve_wait: bool,
+) -> _ReservedAttempt | AttemptAdmissionState:
+    observation = await check_attempt_capacity(
+        context,
+        prepared.runtime,
+        caps,
+        global_limit=global_limit,
+        runtime_limit=runtime_limit,
+    )
+    now = normalise_timestamp(context.clock())
+    blocked = await _check_deadlines_and_signal(
+        context, prepared, expected_wait_id, now
+    )
+    if blocked is not None:
+        return blocked
     if observation is not None:
-        now = normalise_timestamp(context.clock())
-        expiry = await observe_run_expiry(context, observed_at=now)
-        if expiry is not ExpiryState.ACTIVE:
-            return AttemptAdmissionState(expiry.value)
-        if state == "pending":
-            await connection.execute(
-                update(node_instance)
-                .where(node_instance.c.id == binding.node_id)
-                .values(status="ready", updated_at=now)
-            )
-            await context.event(
-                "node.ready",
-                {"node_path": binding.node_path, "reason": None},
-                now,
-                binding.node_id,
-            )
-        waiting = await save_admission_wait(
+        return await _wait_for_capacity(
             context,
-            binding,
+            prepared,
             limits,
-            prepared.runtime,
             observation,
+            pending=state == "pending",
             interval=interval,
             expected_wait_id=expected_wait_id,
-            observed_at=now,
-            preserve_wait=periodic_recheck and preserve_wait,
+            preserve_wait=preserve_wait,
         )
-        if waiting is AdmissionWaitState.REFUSED:
-            raise AdmissionWaitFailed()
-        return (
-            AttemptAdmissionState.EXPIRED
-            if waiting is AdmissionWaitState.EXPIRED
-            else AttemptAdmissionState.WAITING
-        )
+    binding, connection = prepared.binding, context.connection
     price = await connection.scalar(
         select(
             func.coalesce(
@@ -411,13 +459,23 @@ async def _admit(
     )
     if prepared.node.mapped is not None:
         await claim_item(connection, context.run_id, binding.node_path, now)
-    if expected_wait_id is not None:
+    return _ReservedAttempt(
+        prepared, now, expected_wait_id, announce_ready=state != "ready"
+    )
+
+
+async def _queue(
+    context: ExpiryContext, reserved: _ReservedAttempt, limits: ClaimSourceReadLimits
+) -> AttemptAdmissionState:
+    prepared, now = reserved.prepared, reserved.created_at
+    binding, connection = prepared.binding, context.connection
+    if reserved.wait_id is not None:
         await connection.execute(
             update(wait)
-            .where(wait.c.id == expected_wait_id)
+            .where(wait.c.id == reserved.wait_id)
             .values(status="satisfied", updated_at=now)
         )
-    if state != "ready":
+    if reserved.announce_ready:
         await context.event(
             "node.ready",
             {"node_path": binding.node_path, "reason": None},
@@ -468,24 +526,31 @@ async def admit_attempt(
     periodic_recheck: bool = False,
     preserve_wait: bool = False,
 ) -> AttemptAdmissionState:
+    result: _ReservedAttempt | AttemptAdmissionState = AttemptAdmissionState.REFUSED
     try:
-        result = await _admit(
-            context,
-            prepared,
-            limits,
-            caps,
-            global_limit,
-            runtime_limit,
-            interval,
-            expected_wait_id,
-            periodic_recheck,
-            preserve_wait,
+        state = await _eligible(
+            context, prepared, limits, expected_wait_id, periodic_recheck
         )
+        if state is not None and interval > timedelta(0):
+            result = await _reserve(
+                context,
+                prepared,
+                limits,
+                caps,
+                state=state,
+                global_limit=global_limit,
+                runtime_limit=runtime_limit,
+                interval=interval,
+                expected_wait_id=expected_wait_id,
+                preserve_wait=periodic_recheck and preserve_wait,
+            )
+        if isinstance(result, _ReservedAttempt):
+            result = await _queue(context, result, limits)
     except asyncio.CancelledError as error:
         clear_exception_details(error)
         raise
     except AttemptCapSourceChanged:
-        del context, prepared, limits, caps
+        del context, prepared, limits, caps, result
         raise_private_metadata_error(AttemptAdmissionStale())
     except (
         SQLAlchemyError,
@@ -496,7 +561,7 @@ async def admit_attempt(
         ExpiryFailed,
         AdmissionWaitFailed,
     ):
-        del context, prepared, limits, caps
+        del context, prepared, limits, caps, result
         raise_private_metadata_error(AttemptAdmissionFailed())
     diagnostics = current_diagnostics()
     if diagnostics is not None:

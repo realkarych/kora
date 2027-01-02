@@ -34,6 +34,7 @@ from kora.engine.attempt_admission import (
     PreparedAttemptAdmission,
     admit_attempt,
 )
+from kora.engine.attempt_capacity import PreparedGraphCaps
 from kora.engine.attempt_preparation import prepare_attempt_admission
 from kora.engine.attempt_preparation_budget import AttemptPreparationLimits
 from kora.engine.attempt_publication import PublishedInput, read_published_inputs
@@ -42,12 +43,11 @@ from kora.engine.claim_timing import first_claim_deadline
 from kora.engine.deadline_records import DeadlineRecordRejected
 from kora.engine.expiry_context import ExpiryContext
 from kora.engine.expiry_reads import read_expiry_run
+from kora.engine.graph_resource_references import GraphResourceScope
 from kora.engine.locks import (
     COMPONENT,
     LockError,
-    Scope,
     ScopeDeadlineExpired,
-    ScopeKind,
     TransitionLocks,
 )
 from kora.engine.run_promotion_read import PromotionReadLimits
@@ -79,6 +79,17 @@ class AdmissionProcessingLimits:
     sources: ClaimSourceReadLimits
     promotion: PromotionReadLimits
     claim_work: int
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _AdmissionPlan:
+    attempt: PreparedAttemptAdmission
+    scope: GraphResourceScope
+    caps: PreparedGraphCaps
+    wait_id: str | None
+    periodic_recheck: bool
+    preserve_wait: bool
+    expected_nodes: dict[str, str] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,9 +146,9 @@ class AdmissionProcessor:
     async def _source_ready(
         self,
         context: ExpiryContext,
-        prepared: PreparedAttemptAdmission,
-        source: PreparedAdmissionSnapshot,
+        plan: _AdmissionPlan,
     ) -> bool:
+        prepared = plan.attempt
         run = prepared.binding.run
         if not await verify_run_input_parent(
             context.connection,
@@ -157,9 +168,7 @@ class AdmissionProcessor:
             local_team=self.installation.local_team,
             harness=self.installation.harness,
             runtime_name=self.installation.runtime_name,
-            expected_nodes={item.path: item.kind for item in source.readiness.nodes}
-            if self.installation.recorded_codex
-            else None,
+            expected_nodes=plan.expected_nodes,
         ):
             return False
         saved = await read_expiry_run(context)
@@ -179,144 +188,140 @@ class AdmissionProcessor:
             return False
         return True
 
-    async def _process(
+    async def _prepare(
         self,
         node_id: str,
         periodic_recheck: bool,
         deadline: float,
-        stopped: Callable[[], bool] | None,
         subgraphs: bool,
         body: BodyIteration | None,
         dependencies: AdmissionDependencies | None,
+    ) -> _AdmissionPlan | None:
+        if body is not None and not subgraphs:
+            return None
+        if subgraphs and (
+            self.initial_root_only
+            or (self.installation.team_agent and not self.installation.local_team)
+        ):
+            return None
+        limits = self.limits
+        if type(limits.claim_work) is not int or limits.claim_work <= 0:
+            raise AdmissionProcessingFailed()
+        personal = self.installed and self.installation.personal
+        single_slot = (
+            SingleSlotRecheck(limits.promotion, self.selection.runtime, self.clock)
+            if periodic_recheck
+            and personal
+            and type(self.global_limit) is int
+            and self.global_limit == 1
+            else None
+        )
+        source = await prepare_admission_snapshot(
+            self.database,
+            node_id,
+            limits.preparation,
+            observed_at=self.clock(),
+            periodic_recheck=periodic_recheck,
+            deadline=deadline,
+            subgraphs=subgraphs,
+            body=body,
+            agent_only=self.initial_root_only and not self.installation.personal,
+            dependencies=dependencies,
+            graph_cache=self._personal_graphs if personal else None,
+            single_slot=single_slot,
+        )
+        published = await self._published_inputs(source, deadline)
+        binding = ClaimSourceBinding(
+            source.acquired.candidate.run,
+            node_id,
+            self.identifiers.new(),
+            source.acquired.price_table_id,
+            source.acquired.candidate.node_path,
+            body,
+        )
+        prepared = prepare_attempt_admission(
+            source.checked,
+            source.readiness,
+            source.acquired.params,
+            binding,
+            source.price,
+            source.policy,
+            self.selection,
+            self.installation,
+            published=published,
+            sources=limits.sources,
+            limits=AttemptPreparationLimits(
+                limits.preparation.snapshot.graph,
+                source.reservation.retained_units,
+                limits.preparation.retained_units,
+                limits.claim_work,
+            ),
+        )
+        return _AdmissionPlan(
+            prepared,
+            source.checked.scope,
+            source.caps,
+            source.acquired.wait_id,
+            periodic_recheck=periodic_recheck,
+            preserve_wait=single_slot is not None,
+            expected_nodes={item.path: item.kind for item in source.readiness.nodes}
+            if self.installation.recorded_codex
+            else None,
+        )
+
+    async def _apply(
+        self,
+        plan: _AdmissionPlan,
+        deadline: float,
+        stopped: Callable[[], bool] | None,
     ) -> AttemptAdmissionState:
-        source: PreparedAdmissionSnapshot | None = None
-        binding: ClaimSourceBinding | None = None
-        prepared: PreparedAttemptAdmission | None = None
+        await asyncio.sleep(0)
+        if stopped is not None and stopped():
+            return AttemptAdmissionState.REFUSED
+        require_snapshot_time(deadline)
         timer = asyncio.timeout_at(deadline)
         try:
-            if (body is not None and not subgraphs) or (
-                subgraphs
-                and (
-                    self.initial_root_only
-                    or (
-                        self.installation.team_agent
-                        and not self.installation.local_team
-                    )
-                )
+            async with (
+                timer,
+                self.database.transaction(admission_deadline=deadline) as connection,
             ):
-                return AttemptAdmissionState.REFUSED
-            limits = self.limits
-            if type(limits.claim_work) is not int or limits.claim_work <= 0:
-                raise AdmissionProcessingFailed()
-            single_slot = (
-                SingleSlotRecheck(limits.promotion, self.selection.runtime, self.clock)
-                if periodic_recheck
-                and self.installed
-                and self.installation.personal
-                and type(self.global_limit) is int
-                and self.global_limit == 1
-                else None
-            )
-            source = await prepare_admission_snapshot(
-                self.database,
-                node_id,
-                limits.preparation,
-                observed_at=self.clock(),
-                periodic_recheck=periodic_recheck,
-                deadline=deadline,
-                subgraphs=subgraphs,
-                body=body,
-                agent_only=self.initial_root_only and not self.installation.personal,
-                dependencies=dependencies,
-                graph_cache=(
-                    self._personal_graphs
-                    if self.installed and self.installation.personal
-                    else None
-                ),
-                single_slot=single_slot,
-            )
-            published = await self._published_inputs(source, deadline)
-            binding = ClaimSourceBinding(
-                source.acquired.candidate.run,
-                node_id,
-                self.identifiers.new(),
-                source.acquired.price_table_id,
-                source.acquired.candidate.node_path,
-                body,
-            )
-            prepared = prepare_attempt_admission(
-                source.checked,
-                source.readiness,
-                source.acquired.params,
-                binding,
-                source.price,
-                source.policy,
-                self.selection,
-                self.installation,
-                published=published,
-                sources=limits.sources,
-                limits=AttemptPreparationLimits(
-                    limits.preparation.snapshot.graph,
-                    source.reservation.retained_units,
-                    limits.preparation.retained_units,
-                    limits.claim_work,
-                ),
-            )
-            await asyncio.sleep(0)
-            if stopped is not None and stopped():
-                return AttemptAdmissionState.REFUSED
-            require_snapshot_time(deadline)
-            async with timer:
-                async with self.database.transaction(
-                    admission_deadline=deadline
-                ) as connection:
-                    locks = TransitionLocks(connection)
-                    if not await locks.acquire_run(binding.run.run_id, wait=False):
-                        return AttemptAdmissionState.REFUSED
-                    await locks.acquire_scopes(
-                        (
-                            Scope(ScopeKind.GLOBAL),
-                            Scope(ScopeKind.NAMESPACE, (binding.run.namespace_id,)),
-                            Scope(ScopeKind.GRAPH, (binding.run.graph_id,)),
-                            Scope(ScopeKind.RUNTIME, (self.selection.runtime,)),
-                        ),
-                        deadline=deadline,
-                    )
-                    if stopped is not None and stopped():
-                        return AttemptAdmissionState.REFUSED
-                    context = ExpiryContext(
-                        connection,
-                        locks,
-                        source.checked.scope,
-                        binding.run.run_id,
-                        self.clock,
-                        self.identifiers,
-                        limits.promotion,
-                        limits.sources.attempt_row,
-                    )
-                    if self.installed and not await self._source_ready(
-                        context, prepared, source
-                    ):
-                        return AttemptAdmissionState.REFUSED
-                    outcome = await admit_attempt(
-                        context,
-                        prepared,
-                        limits.sources,
-                        source.caps,
-                        global_limit=self.global_limit,
-                        runtime_limit=self.runtime_limit,
-                        interval=self.interval,
-                        expected_wait_id=source.acquired.wait_id,
-                        periodic_recheck=periodic_recheck,
-                        preserve_wait=single_slot is not None,
-                    )
-            return outcome
+                run_id = plan.attempt.binding.run.run_id
+                locks = TransitionLocks(connection)
+                if not await locks.acquire_run(run_id, wait=False):
+                    return AttemptAdmissionState.REFUSED
+                context = ExpiryContext(
+                    connection,
+                    locks,
+                    plan.scope,
+                    run_id,
+                    self.clock,
+                    self.identifiers,
+                    self.limits.promotion,
+                    self.limits.sources.attempt_row,
+                )
+                await locks.acquire_scopes(
+                    context.capacity_scopes(plan.attempt.runtime), deadline=deadline
+                )
+                if stopped is not None and stopped():
+                    return AttemptAdmissionState.REFUSED
+                if self.installed and not await self._source_ready(context, plan):
+                    return AttemptAdmissionState.REFUSED
+                return await admit_attempt(
+                    context,
+                    plan.attempt,
+                    self.limits.sources,
+                    plan.caps,
+                    global_limit=self.global_limit,
+                    runtime_limit=self.runtime_limit,
+                    interval=self.interval,
+                    expected_wait_id=plan.wait_id,
+                    periodic_recheck=plan.periodic_recheck,
+                    preserve_wait=plan.preserve_wait,
+                )
         except TimeoutError:
             if self.installed and timer.expired():
                 return AttemptAdmissionState.REFUSED
             raise
-        finally:
-            del source, prepared, binding
 
     async def process(
         self,
@@ -331,15 +336,15 @@ class AdmissionProcessor:
         dependencies: AdmissionDependencies | None = None,
     ) -> AttemptAdmissionState:
         outcome = "failed"
+        plan: _AdmissionPlan | None = None
         try:
-            result = await self._process(
-                node_id,
-                periodic_recheck,
-                deadline,
-                stopped,
-                subgraphs,
-                body,
-                dependencies,
+            plan = await self._prepare(
+                node_id, periodic_recheck, deadline, subgraphs, body, dependencies
+            )
+            result = (
+                AttemptAdmissionState.REFUSED
+                if plan is None
+                else await self._apply(plan, deadline, stopped)
             )
             outcome = result.value
             return result
@@ -381,7 +386,7 @@ class AdmissionProcessor:
         ):
             raise_safe(AdmissionProcessingFailed())
         finally:
-            del self, node_id
+            del self, node_id, plan
             diagnostics = current_diagnostics()
             if diagnostics is not None:
                 diagnostics.logger(COMPONENT).emit(COMPLETED, outcome=outcome)

@@ -1,19 +1,126 @@
 import json
+from dataclasses import replace
 
 import pytest
-from sqlalchemy import insert, text
+from sqlalchemy import insert, text, update
 
 from kora.cel_eval.thread import Evaluator
 from kora.db.connection import Database, Dialect
+from kora.db.grant_history import GrantHistoryRejected
 from kora.db.tables import attempt_dispatcher
-from kora.db.worker_heartbeats import heartbeat_dispatchers
+from kora.db.worker_heartbeats import HEARTBEAT_VALUE_BYTES, heartbeat_dispatchers
 from kora.engine.heartbeat_evidence import HeartbeatGrant
 from tests.api.deployment_cases import evaluator
 from tests.db.test_graph_read_admission import executed_queries
-from tests.engine.claim_support import claim_case
-from tests.engine.heartbeat_support import HEARTBEAT_LIMITS
+from tests.engine.claim_support import another_run, claim_case
+from tests.engine.heartbeat_support import HEARTBEAT_LIMITS, self_closure
 
 __all__ = ["evaluator"]
+
+
+@pytest.mark.asyncio
+async def test_single_dispatcher_checks_exact_closed_grant_once(
+    database: Database, evaluator: Evaluator
+) -> None:
+    case = await claim_case(database, evaluator)
+    other = await another_run(database, case)
+    decision = await case.claim(database)
+    assert decision.delivery is not None
+    granted = decision.delivery.system
+    closure = self_closure(granted)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(attempt_dispatcher).values(
+                closed_at=closure.quiescence.closed_at,
+                evidence=closure.model_dump(mode="json"),
+            )
+        )
+    attempt_id = granted.attempt_id
+    key = closure.dispatcher_key()
+    dispatcher, epoch = key
+    fields = tuple(HeartbeatGrant.model_fields)
+    limits = HEARTBEAT_LIMITS
+
+    async with database.read_transaction() as reader:
+        with executed_queries(reader) as statements:
+            found = await heartbeat_dispatchers(
+                reader, attempt_id, (key,), fields, limits
+            )
+        batch = await heartbeat_dispatchers(
+            reader, attempt_id, (key, ("missing", epoch)), fields, limits
+        )
+        with executed_queries(reader) as missed_queries:
+            misses = [
+                await heartbeat_dispatchers(reader, attempt, (lookup,), fields, limits)
+                for attempt, lookup in (
+                    (other.binding.attempt_id, key),
+                    (attempt_id, ("missing", epoch)),
+                    (attempt_id, (dispatcher, epoch + 1)),
+                )
+            ]
+        ((sql, parameters),) = statements
+        encoded: str | None = None
+        if database.dialect is Dialect.SQLITE:
+            plan = await reader.exec_driver_sql("EXPLAIN QUERY PLAN " + sql, parameters)
+            encoded = str(plan.all())
+
+    assert database.units_in_flight() == 0
+    if database.dialect is Dialect.SQLITE:
+        assert encoded is not None
+        assert "SEARCH attempt_dispatcher USING INDEX" in encoded
+        assert "SCAN attempt_dispatcher" not in encoded
+        assert parameters.count(limits.dispatcher_row) == 1
+        assert parameters.count(2 * HEARTBEAT_VALUE_BYTES) == len(fields)
+    assert len(missed_queries) == len(misses)
+    assert misses == [(), (), ()]
+    assert found == batch
+    (row,) = found
+    grant = HeartbeatGrant.model_validate(row)
+    assert grant.closed_at == closure.quiescence.closed_at
+    assert grant.evidence == closure
+
+
+@pytest.mark.asyncio
+async def test_single_dispatcher_guards_row_and_projected_fields(
+    database: Database, evaluator: Evaluator
+) -> None:
+    case = await claim_case(database, evaluator)
+    decision = await case.claim(database)
+    assert decision.delivery is not None
+    granted = decision.delivery.system
+    attempt_id = granted.attempt_id
+    dispatcher = granted.current_grant.dispatcher_id
+    keys = ((dispatcher, granted.lease_epoch),)
+    async with database.transaction() as writer:
+        await writer.execute(
+            update(attempt_dispatcher).values(evidence="é" * HEARTBEAT_VALUE_BYTES)
+        )
+        if database.dialect is Dialect.SQLITE:
+            await writer.exec_driver_sql(
+                "UPDATE attempt_dispatcher SET closed_at = x'00'"
+            )
+
+    async with database.read_transaction() as reader:
+        projected = await heartbeat_dispatchers(
+            reader, attempt_id, keys, ("id",), HEARTBEAT_LIMITS
+        )
+        with pytest.raises(GrantHistoryRejected):
+            await heartbeat_dispatchers(
+                reader,
+                attempt_id,
+                keys,
+                tuple(HeartbeatGrant.model_fields),
+                HEARTBEAT_LIMITS,
+            )
+        if database.dialect is Dialect.SQLITE:
+            short = replace(HEARTBEAT_LIMITS, dispatcher_row=2 * HEARTBEAT_VALUE_BYTES)
+            with pytest.raises(GrantHistoryRejected):
+                await heartbeat_dispatchers(
+                    reader, attempt_id, keys, ("id", "closed_at"), short
+                )
+
+    assert projected == ({"id": dispatcher},)
+    assert database.units_in_flight() == 0
 
 
 @pytest.mark.asyncio

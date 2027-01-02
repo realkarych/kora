@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
+from typing import Self
 from unittest.mock import create_autospec
 
 import httpx
@@ -17,7 +18,9 @@ from sqlalchemy import select, update
 
 from kora.api.console_assets import ConsoleAssets
 from kora.api.graph_deployment_worker import DeploymentPreparer
+from kora.db.attempt_capacity import AttemptCapacity, read_attempt_capacity
 from kora.db.tables import api_token, artifact_version, attempt, namespace
+from kora.db.worker_claims import worker_slot_available
 from kora.engine.repair_plan import RepairPlan
 from kora.ir.json import JsonObject, parse_json_object
 from kora.ir.vcs_ref_json import canonical_bytes
@@ -135,6 +138,39 @@ class DockerRun:
             json={**self.binding.model_dump(mode="json"), **outcome},
         )
 
+    async def reclaim_after_expiry(self) -> Self:
+        service = self.case.service
+        clock = service.clock
+        assert isinstance(clock, AuthorityClock)
+        clock.moment = self.claim.lease_until + timedelta(seconds=1)
+        query = self.query.model_copy(update={"claim_id": service.identifiers.new()})
+        claim = await _next_claim(self.worker, self.binding.worker_id, query)
+        binding = self.binding.model_copy(
+            update={
+                "dispatcher_id": claim.dispatcher_id,
+                "lease_epoch": claim.lease_epoch,
+            }
+        )
+        return replace(self, query=query, claim=claim, binding=binding)
+
+    async def capacity(self) -> tuple[bool, AttemptCapacity]:
+        service = self.case.service
+        async with service.database.transaction() as writer:
+            available = await worker_slot_available(
+                writer,
+                self.binding.worker_id,
+                self.case.runner.worker.capacity,
+                service.clock.now(),
+            )
+            reservations = await read_attempt_capacity(
+                writer,
+                namespace_id=self.claim.namespace_id,
+                graph_id=self.graph_id,
+                run_id=self.claim.run_id,
+                runtime=self.query.runtime,
+            )
+        return available, reservations
+
     async def heartbeat(self, closure: ClosureEvidence | None = None) -> httpx.Response:
         body = WorkerHeartbeat(
             dispatcher_id=self.claim.dispatcher_id,
@@ -145,6 +181,17 @@ class DockerRun:
         return await self.worker.post(
             f"/api/v1/attempts/{self.claim.attempt_id}/heartbeat",
             json=body.model_dump(mode="json"),
+        )
+
+    async def retire(self, original: ClosureEvidence) -> httpx.Response:
+        closure = self.closure(terminated=True)
+        (current,) = closure.dispatchers
+        quiescence = current.quiescence.model_copy(
+            update={"closed_at": self.case.service.clock.now()}
+        )
+        current = current.model_copy(update={"quiescence": quiescence})
+        return await self.heartbeat(
+            closure.model_copy(update={"dispatchers": (*original.dispatchers, current)})
         )
 
     def closure(
@@ -200,6 +247,20 @@ class DockerRun:
         ).model_copy(update={"runtime": runtime})
 
     async def result(self, image: str = IMAGE) -> JsonObject:
+        result, usage = await self.prepare_result(image)
+        response = await self.report_usage(usage)
+        assert response.status_code == 200, response.text
+        return result
+
+    async def report_usage(self, usage: UsageReport) -> httpx.Response:
+        return await self.worker.post(
+            f"/api/v1/attempts/{self.claim.attempt_id}/usage",
+            json=usage.model_dump(mode="json"),
+        )
+
+    async def prepare_result(
+        self, image: str = IMAGE
+    ) -> tuple[JsonObject, UsageReport]:
         claim = self.claim
 
         async def authorize() -> None:
@@ -220,11 +281,6 @@ class DockerRun:
             rows=turn.session.usage,
             coverage=turn.session.usage_coverage,
         )
-        response = await self.worker.post(
-            f"/api/v1/attempts/{claim.attempt_id}/usage",
-            json=usage.model_dump(mode="json"),
-        )
-        assert response.status_code == 200, response.text
         session = prepare_logical_session(
             turn.session,
             claim.price_table,
@@ -234,7 +290,7 @@ class DockerRun:
             duration_ms=10,
             capture="unavailable",
         )
-        return {
+        result: JsonObject = {
             "summary": dict(self.case.runner.answer),
             "session": session.value,
             "model": turn.model,
@@ -247,6 +303,7 @@ class DockerRun:
                 sha256(session.canonical_bytes()).hexdigest(),
             ),
         }
+        return result, usage
 
 
 def docker_configuration(
@@ -521,6 +578,7 @@ async def test_docker_request_to_saved_result(docker_run: DockerRun) -> None:
 
     completed = await run.complete(result=result)
     saved = await run.browser.get(run.path + "/result", headers=run.viewer)
+    available, reservations = await run.capacity()
 
     assert closed.status_code == 200, closed.text
     assert completed.status_code == 200, completed.text
@@ -529,6 +587,8 @@ async def test_docker_request_to_saved_result(docker_run: DockerRun) -> None:
     output = RunResult.model_validate_json(saved.content)
     assert output.output == ANSWER
     assert output.usage[0].output_tokens == 10
+    assert available
+    assert reservations.global_attempts == 0
 
 
 @pytest.mark.asyncio
@@ -763,14 +823,10 @@ async def test_docker_recovery_proves_history_on_private_listener_only(
     run = docker_run
     assert (await run.seal()).status_code == 200
     service = run.case.service
-    clock = service.clock
-    assert isinstance(clock, AuthorityClock)
-    clock.moment = run.claim.lease_until + timedelta(seconds=1)
-    query = run.query.model_copy(update={"claim_id": service.identifiers.new()})
 
-    claim = await _next_claim(run.worker, run.binding.worker_id, query)
-    replay = await _next_claim(run.worker, run.binding.worker_id, query)
-    recovered = replace(run, claim=claim)
+    recovered = await run.reclaim_after_expiry()
+    claim = recovered.claim
+    replay = await _next_claim(run.worker, run.binding.worker_id, recovered.query)
     path = f"/api/v1/attempts/{claim.attempt_id}/grants"
     history = claim.grant_history
     params = WorkerHistoryQuery(
@@ -789,12 +845,7 @@ async def test_docker_recovery_proves_history_on_private_listener_only(
     )
     public = await run.browser.get(path, params=params, headers=run.viewer)
     stale = await run.heartbeat()
-    closure = recovered.closure(terminated=True)
-    closed = await recovered.heartbeat(
-        closure.model_copy(
-            update={"dispatchers": run.closure().dispatchers + closure.dispatchers}
-        )
-    )
+    closed = await recovered.retire(run.closure())
     async with service.database.read_transaction() as reader:
         state = (
             await reader.execute(select(attempt.c.status, attempt.c.recovery_required))

@@ -7,12 +7,14 @@ from sqlalchemy import (
     cast,
     column,
     func,
+    literal,
     select,
     true,
     values,
 )
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from kora.db.claim_source_values import ClaimSourcesRejected
 from kora.db.grant_history import GrantHistoryRejected, HistoryReadLimits, row_fits
 from kora.db.tables import attempt, attempt_dispatcher, node_instance, run
 from kora.db.types import POSTGRESQL, SQLITE
@@ -60,6 +62,22 @@ async def heartbeat_dispatchers(
     if len(keys) > 128 or len(set(keys)) != len(keys):
         raise GrantHistoryRejected()
     owner = attempt_dispatcher
+    if len(keys) == 1 and connection.dialect.name == SQLITE:
+        dispatcher_id, epoch = keys[0]
+        try:
+            row = await claim_row(
+                connection,
+                owner,
+                (owner.c.attempt_id == attempt_id)
+                & (owner.c.id == literal(dispatcher_id, Text()))
+                & (owner.c.lease_epoch == literal(epoch, BigInteger())),
+                fields,
+                limits.dispatcher_row,
+                field_bytes=2 * HEARTBEAT_VALUE_BYTES,
+            )
+        except ClaimSourcesRejected:
+            raise GrantHistoryRejected() from None
+        return () if row is None else ({name: row[name] for name in fields},)
     valid = and_(
         *(
             owner.c[name].is_(None)

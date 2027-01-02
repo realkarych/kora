@@ -20,6 +20,7 @@ from kora.db.connection import Database
 from kora.db.tables import namespace, trigger_binding
 from kora.db.tokens import revoke_token
 from kora.ir.json import JsonObject, parse_json_object
+from kora.models.schedules import Misfire
 from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from tests.api.deployment_cases import HARNESS, preparer
 from tests.api.run_read_support import authorization, token
@@ -247,6 +248,85 @@ async def test_schedule_pins_input_and_version_and_restarts_once(
     assert PRIVATE not in configured.text + shown.text + str(api_capture.finish())
     assert database.units_in_flight() == 0
     assert not preparer.busy
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["fire_once", "skip"])
+async def test_restart_during_repeated_hour_consumes_only_the_first_instant(
+    database: Database,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    policy: Misfire,
+) -> None:
+    await seed_case(database, "default")
+    clock, services, app = _schedule_app(database, preparer, api_capture)
+    clock.moment = datetime(2026, 11, 1, 5, 29, tzinfo=UTC)
+    headers = authorization(CREDENTIAL)
+    async with (
+        KoraClient("http://127.0.0.1", CREDENTIAL, asgi_app=app) as client,
+        client_for(app) as http,
+    ):
+        version = await publish(client)
+        settings = {
+            **schedule(version),
+            "cron": "30 1 * * SUN",
+            "timezone": "America/New_York",
+            "misfire": policy,
+        }
+        configured = await http.put(SET, headers=headers, json=settings)
+        assert configured.status_code == 200, configured.text
+        latest = await publish(client, revision=2)
+        early = await WeeklyRunner(services, clock).tick()
+    await database.close()
+
+    reopened = Database(database.settings)
+    try:
+        clock, services, app = _schedule_app(reopened, preparer, api_capture)
+        clock.moment = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
+        runner = WeeklyRunner(services, clock)
+        consumed = await runner.tick()
+        repeat = await runner.tick()
+        clock.moment += timedelta(minutes=1)
+        replay = await WeeklyRunner(services, clock).tick()
+        async with client_for(app) as http:
+            shown = await http.get(PATH, headers=headers)
+        rows = await start_rows(reopened)
+        async with reopened.read_transaction() as reader:
+            key = await reader.scalar(select(trigger_binding.c.last_fired_key))
+    finally:
+        await reopened.close()
+
+    assert latest != version
+    assert not early
+    assert consumed
+    assert not repeat
+    assert not replay
+    assert shown.status_code == 200, shown.text
+    [view] = shown.json()["items"]
+    last = view["last"]
+    assert configured.json()["items"][0]["next_fire_at"] == last["scheduled_at"]
+    assert last["scheduled_at"] == "2026-11-01T05:30:00.000000Z"
+    assert last["at"] == "2026-11-01T06:30:00.000000Z"
+    assert last["graph_version"] == version
+    assert view["next_fire_at"] == "2026-11-08T06:30:00.000000Z"
+    assert key == f"cron:{version[3:]}:2026-11-01 05:30:00+00:00"
+    [outcome] = [
+        row["kind"]
+        for row in rows["event"]
+        if row["kind"] in ("run.created", "trigger.skipped", "trigger.rejected")
+    ]
+    if policy == "fire_once":
+        [saved] = rows["run"]
+        [receipt] = rows["receipt"]
+        assert outcome == "run.created"
+        assert last["outcome"] == "accepted"
+        assert last["run_id"] == "run_" + str(saved["id"])
+        assert saved["graph_version_id"] == version[3:]
+        assert saved["idempotency_key"] == receipt["idempotency_key"] == key
+    else:
+        assert outcome == "trigger.rejected"
+        assert (last["outcome"], last["reason"]) == ("rejected", "deadline")
+        assert rows["run"] == rows["receipt"] == []
 
 
 @pytest.mark.asyncio

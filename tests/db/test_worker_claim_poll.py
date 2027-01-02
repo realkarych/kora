@@ -6,7 +6,12 @@ from sqlalchemy import insert, select, update
 from kora.db.connection import Database, Dialect
 from kora.db.tables import attempt, worker
 from kora.db.types import as_json_value
-from kora.db.worker_claim_poll import advance_claim_cursor, claim_candidates
+from kora.db.worker_claim_poll import (
+    advance_claim_cursor,
+    claim_candidates,
+    claim_sweep_ceiling,
+    claim_sweep_page,
+)
 from tests.db.seed import START, Seeder
 from tests.db.test_grant_history_reads import plan_nodes
 from tests.db.test_graph_read_admission import executed_queries
@@ -46,6 +51,54 @@ async def test_claim_page_limits_candidates_before_eligibility(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("drained", [False, True])
+async def test_claim_sweep_keeps_its_runtime_bound_when_the_tail_closes(
+    database: Database, drained: bool
+) -> None:
+    scope = await seed(database)
+    async with database.transaction() as writer:
+        seeder = Seeder(writer)
+        tail = await seeder.attempt(scope.node_id, number=2)
+        foreign = await seeder.attempt(scope.node_id, number=3)
+        await writer.execute(
+            update(attempt).where(attempt.c.id == foreign).values(runtime="other")
+        )
+        ceiling = await claim_sweep_ceiling(writer, "local", scope.attempt_id)
+        closed = (scope.attempt_id, tail) if drained else (tail,)
+        await writer.execute(
+            update(attempt).where(attempt.c.id.in_(closed)).values(status="succeeded")
+        )
+        arrival = await seeder.attempt(scope.node_id, number=4)
+
+    async with database.read_transaction() as reader:
+        page = await claim_sweep_page(reader, "local", scope.attempt_id, ceiling)
+
+    assert ceiling == tail < foreign < arrival
+    if drained:
+        assert page == ((arrival,), arrival)
+    else:
+        assert page == ((), None)
+    assert database.units_in_flight() == 0
+
+
+@pytest.mark.asyncio
+async def test_claim_page_seeks_past_an_obsolete_ceiling(database: Database) -> None:
+    scope = await seed(database)
+    async with database.transaction() as writer:
+        seeder = Seeder(writer)
+        after = await seeder.attempt(scope.node_id, number=2)
+        ready = await seeder.attempt(scope.node_id, number=3)
+
+    async with database.read_transaction() as reader:
+        with executed_queries(reader) as statements:
+            page = await claim_sweep_page(reader, "local", after, scope.attempt_id)
+
+    assert scope.attempt_id < after < ready
+    assert page == ((ready,), ready)
+    assert len(statements) == 1
+
+
+@pytest.mark.asyncio
 async def test_claim_cursor_compare_includes_generation_and_wrap(
     database: Database,
 ) -> None:
@@ -74,10 +127,12 @@ async def test_claim_cursor_compare_includes_generation_and_wrap(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("query", ["open", "bounded", "ceiling"])
 @pytest.mark.parametrize("past_prefix", [False, True])
 async def test_claim_candidate_native_query_seeks_past_closed_and_foreign_rows(
     database: Database,
     past_prefix: bool,
+    query: str,
 ) -> None:
     scope = await seed(database)
     async with database.transaction() as writer:
@@ -97,10 +152,18 @@ async def test_claim_candidate_native_query_seeks_past_closed_and_foreign_rows(
         tail = await seeder.attempt(scope.node_id, number=2050)
         await writer.exec_driver_sql("ANALYZE attempt")
     after = str(rows[-1]["id"]) if past_prefix else None
+    maximum = 1 if query == "ceiling" else 32
 
     async with database.read_transaction() as reader:
         with executed_queries(reader) as statements:
-            candidates = await claim_candidates(reader, "local", after)
+            if query == "ceiling":
+                highest = await claim_sweep_ceiling(
+                    reader, "local", after or scope.attempt_id
+                )
+                candidates = (highest,)
+            else:
+                ceiling = tail if query == "bounded" else None
+                candidates = await claim_candidates(reader, "local", after, ceiling)
         [(sql, args)] = statements
         if database.dialect is Dialect.POSTGRESQL:
             plan = as_json_value(
@@ -116,7 +179,7 @@ async def test_claim_candidate_native_query_seeks_past_closed_and_foreign_rows(
                 str(node.get("Index Name")) for node in nodes
             }, json.dumps(plan, indent=2)
             assert all(
-                type(node["Actual Rows"]) is int and node["Actual Rows"] <= 32
+                type(node["Actual Rows"]) is int and node["Actual Rows"] <= maximum
                 for node in nodes
             )
             assert all(node.get("Rows Removed by Filter", 0) == 0 for node in nodes)
@@ -128,4 +191,7 @@ async def test_claim_candidate_native_query_seeks_past_closed_and_foreign_rows(
             assert "SCAN attempt" not in plan
             assert "TEMP B-TREE" not in plan
 
-    assert candidates == ((tail,) if past_prefix else (scope.attempt_id, tail))
+    if past_prefix or query == "ceiling":
+        assert candidates == (tail,)
+    else:
+        assert candidates == (scope.attempt_id, tail)
