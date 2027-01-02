@@ -1,11 +1,14 @@
 import asyncio
 import json
+from collections import Counter
 from hashlib import sha256
 
 import httpx
 import pytest
-from sqlalchemy import insert, update
+from sqlalchemy import event, insert, update
+from sqlalchemy.util import await_
 
+from kora.api.application import create_application
 from kora.api.graph_deployment_worker import DeploymentPreparer
 from kora.cel_eval.thread import Evaluator
 from kora.client import KoraClient
@@ -19,6 +22,7 @@ from kora.ir.json import JsonObject, parse_json_object
 from kora.models.errors import ApiErrorEnvelope, ValidationDetails
 from kora.models.graphs import OpaqueObject
 from kora.models.runs import AcceptedRun, SkippedRun, TriggerRequest
+from kora.plugins.authentication.static_token import StaticTokenAuthenticator
 from kora.protocols.authentication import Principal
 from tests.api.deployment_cases import (
     ALLOW_AGENT_SECRETS,
@@ -33,10 +37,18 @@ from tests.api.deployment_cases import (
     skeleton_ir,
     with_agent_secret,
 )
-from tests.api.support import api_capture, application, client_for, deployment_services
+from tests.api.support import (
+    RequestIds,
+    api_capture,
+    application,
+    client_for,
+    deployment_services,
+)
 from tests.api.test_errors import INPUT_POISON, KEY_POISON, POISON
+from tests.api.test_run_cancellation import routes as cancellation_routes
 from tests.cli.process import kora
 from tests.client.support import running_app
+from tests.db.closing import CONDITION_DEADLINE_SECONDS
 from tests.db.seed import Seeder
 from tests.db.test_graph_physical_work import snapshot
 from tests.engine.graph_output_cases import child
@@ -220,6 +232,78 @@ async def test_concurrent_triggers_share_one_receipt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["replay", "mismatch", "retired_fixture"])
+async def test_concurrent_trigger_rechecks_receipt_after_default_change(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+    scenario: str,
+) -> None:
+    headers, namespace_id = await user(database)
+    target = await deployed(database, evaluator, namespace_id)
+    strict = skeleton_ir()
+    child(strict, "graph")["params"] = {"type": "object", "required": ["title"]}
+    old = await deployed(database, evaluator, namespace_id, strict)
+    app = application(
+        database, api_capture, deployment_services(database, preparer, HARNESS)
+    )
+    shared = keyed(headers, "shared")
+    reading, resume = asyncio.Event(), asyncio.Event()
+    engine = database.reader_engine.sync_engine
+
+    def pause_first_read(
+        connection: object, cursor: object, statement: str, *args: object
+    ) -> None:
+        if not reading.is_set() and statement.startswith(
+            "SELECT inbound_event.start_outcome"
+        ):
+            reading.set()
+            await_(resume.wait())
+
+    event.listen(engine, "after_cursor_execute", pause_first_read)
+    try:
+        async with client_for(app) as client, asyncio.TaskGroup() as tasks:
+            delayed = tasks.create_task(
+                client.post(RUNS, json={"params": {}}, headers=shared)
+            )
+            await asyncio.wait_for(reading.wait(), CONDITION_DEADLINE_SECONDS)
+            switched = await client.put(
+                f"/api/v1/namespaces/{NAMESPACE}/graphs/{GRAPH}/default-version",
+                json={"graph_version": target, "expected_graph_version": old},
+                headers=headers,
+            )
+            if scenario == "retired_fixture":
+                async with database.transaction() as writer:
+                    await writer.execute(
+                        update(graph_version)
+                        .where(graph_version.c.id == old.removeprefix("gv_"))
+                        .values(status="retired")
+                    )
+            winner = await client.post(
+                RUNS,
+                json={"params": {}, "allow_unenforced_secrets": scenario == "mismatch"},
+                headers=shared,
+            )
+            resume.set()
+    finally:
+        event.remove(engine, "after_cursor_execute", pause_first_read)
+    replay = delayed.result()
+    rows = await start_rows(database)
+
+    assert switched.status_code == 200
+    assert winner.status_code == 201
+    assert AcceptedRun.model_validate(winner.json()).graph_version_id == target
+    if scenario == "mismatch":
+        assert (replay.status_code, error_of(replay).error.code) == (409, "API004")
+    else:
+        assert replay.status_code == 200
+        assert replay.content == winner.content
+    assert len(rows["run"]) == len(rows["receipt"]) == 1
+    assert not preparer.busy
+
+
+@pytest.mark.asyncio
 async def test_trigger_route_accepts_and_replays(
     database: Database,
     evaluator: Evaluator,
@@ -360,6 +444,72 @@ async def test_trigger_route_skips_on_overlap(
     assert SkippedRun.model_validate(skipped.json()) == SkippedRun(
         outcome="skipped", reason="overlap", run_id=None
     )
+
+
+@pytest.mark.asyncio
+async def test_skipped_trigger_replays_after_cancellation_and_default_change(
+    database: Database,
+    evaluator: Evaluator,
+    preparer: DeploymentPreparer,
+    api_capture: Capture,
+) -> None:
+    headers, namespace_id = await user(database)
+    version = await deployed(database, evaluator, namespace_id, with_overlap("skip"))
+    updated = with_overlap("skip")
+    child(updated, "graph", "nodes", "agent", "config")["prompt"] = "List changes."
+    clock = AuthorityClock()
+    app = create_application(
+        StaticTokenAuthenticator({}, database),
+        api_capture.diagnostics,
+        clock,
+        RequestIds(),
+        deployment_services(database, preparer, HARNESS),
+        run_cancellation=cancellation_routes(database, clock),
+    )
+
+    def keys(rows: list[dict[str, object]]) -> Counter[object]:
+        return Counter(row["idempotency_key"] for row in rows)
+
+    async with client_for(app) as client:
+
+        async def trigger(key: str) -> httpx.Response:
+            return await client.post(
+                RUNS, json={"params": {}}, headers=keyed(headers, key)
+            )
+
+        first = await trigger("k1")
+        skipped = await trigger("k2")
+        pending = await start_rows(database)
+        accepted = AcceptedRun.model_validate(first.json())
+        cancel = f"/api/v1/namespaces/{NAMESPACE}/runs/{accepted.run_id}/cancel"
+        preview = await client.get(cancel + "-preview", headers=headers)
+        cancelled = await client.post(
+            cancel, json={"revision": preview.json()["revision"]}, headers=headers
+        )
+        latest = await deployed(database, evaluator, namespace_id, updated)
+        before = await start_rows(database)
+        replay = await trigger("k2")
+        after = await start_rows(database)
+        fresh = await trigger("k3")
+        repeated = await trigger("k3")
+    final = await start_rows(database)
+
+    assert first.status_code == 201
+    assert accepted.graph_version_id == version != latest
+    assert skipped.status_code == replay.status_code == 200
+    assert skipped.json() == {"outcome": "skipped", "reason": "overlap", "run_id": None}
+    assert replay.content == skipped.content
+    assert keys(pending["run"]) == {"k1": 1}
+    assert keys(pending["receipt"]) == {"k1": 1, "k2": 1}
+    assert preview.status_code == cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    assert before == after
+    assert (fresh.status_code, repeated.status_code) == (201, 200)
+    assert repeated.content == fresh.content
+    assert AcceptedRun.model_validate(fresh.json()).graph_version_id == latest
+    assert keys(final["run"]) == {"k1": 1, "k3": 1}
+    assert keys(final["receipt"]) == {"k1": 1, "k2": 1, "k3": 1}
+    assert not preparer.busy
 
 
 @pytest.mark.asyncio
