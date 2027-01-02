@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { Browser, Page, Route } from 'playwright'
+import type { Browser, Locator, Page, Route } from 'playwright'
 import { webRoot } from './build.ts'
 import { checkKeyboardFocus, checkNativeSelect, contextFor, Diagnostics } from './page.ts'
 import { personalDraft, personalIssue, teamDraft } from './publication-actions.ts'
@@ -47,6 +47,12 @@ const item = {
   url: 'https://github.com/example/project/pull/17', reason: 'reconciled_after_unknown',
   error_class: null, observed_at: at,
 }
+const pin = { graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1 }
+const envelope = { observed_at: at, next_cursor: null }
+const runEvent = { id: 'event_' + key(1), kind: 'node.started', node_path: 'weekly_report', run_id: run, at,
+  actor: { kind: 'system', component: 'scheduler' }, attempt_id: source.attempt_id, node_instance_id: source.node_instance_id }
+const summary = { ...source, output_name: 'summary', node_path: 'triage', node_instance_id: 'node_' + key(4), attempt_id: 'att_' + key(5) }
+const fontsReady = async () => { await document.fonts.ready }
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 async function press(page: Page, name: string) {
   if (name === 'Preview cancellation' || (page.viewportSize()?.width ?? 1280) <= 640
@@ -78,8 +84,6 @@ async function appearance(page: Page, directory: string, name: string) {
 }
 
 async function checkActiveArtifacts(page: Page) {
-  const pin = { graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1 }
-  const envelope = { observed_at: at, next_cursor: null }
   const event = (index: number, kind: string, step: string | null) => ({
     id: 'event_' + key(index), kind, node_path: step, run_id: run, at,
     actor: { kind: 'system', component: 'scheduler' }, attempt_id: null,
@@ -169,41 +173,69 @@ async function checkActiveArtifacts(page: Page) {
   assert(await row.isVisible())
 }
 
-export async function runArtifactChecks(browser: Browser, directory: string) {
-  const fontsReady = async () => { await document.fonts.ready }
-  const diagnostics = new Diagnostics()
-  const context = await contextFor(browser, origin, diagnostics)
-  const page = await context.newPage()
-  const documentText = await readFile(join(assets, 'index.html'), 'utf8')
-  const dialog = page.locator('.inspection')
-  const preview = dialog.locator('pre[aria-label="JSON preview"]')
-  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
-  const error = dialog.getByRole('alert')
-  const requests: string[] = []
-  let capability = false
-  let read = (route: Route) => route.fulfill({ json: detail })
-  let list = [source]
-  let next: string | null = null
-  let emptyEdges = false
-  let edgeCursor: string | null = null
-  let edge = upstream
-  let actions: unknown[] = [item]
-  let tooLarge = false
-  let actionCursor: string | null = null
-  let previewPage: unknown = impact
-  let apply = (route: Route) => route.fulfill({ status: 409, contentType: 'application/json', body: 'private' })
-  let staleCursor = false
-  let cancelled = false
-  let restricted = false
-  const header = { 'X-Request-ID': 'req_synthetic' }
-  const session = { owner: 'operator', approve: false, platform: false, items: [{ name: 'default', transcripts: true }],
-    next_cursor: null, observed_at: at }
-  const pin = { graph: 'report', graph_version_id: 'gv_01JCE8H63M86YBS2P0NN4R3JDN', graph_version_number: 1 }
-  const event = { id: 'event_' + key(1), kind: 'node.started', node_path: 'weekly_report', run_id: run, at,
-    actor: { kind: 'system', component: 'scheduler' }, attempt_id: source.attempt_id, node_instance_id: source.node_instance_id }
-  const envelope = { observed_at: at, next_cursor: null }
+class ArtifactCatalog {
+  items = [source]
+  next: string | null = null
+  tooLarge = false
+  read = (route: Route) => route.fulfill({ json: detail })
+  edge: typeof upstream | null = upstream
+  edgeCursor: string | null = null
 
-  await context.addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic', secure: true,
+  showDetail(change: Record<string, unknown>) {
+    this.read = route => route.fulfill({ json: { ...detail, ...change } })
+  }
+
+  list(route: Route, search: string) {
+    if (this.tooLarge && search !== '?limit=10') {
+      return route.fulfill({ status: 409, headers: { 'X-Request-ID': key(7) }, json: {
+        error: { code: 'API002', message: 'private', location: null, details: {}, retryable: false, request_id: 'req_' + marker },
+      } })
+    }
+    return route.fulfill({ json: { ...envelope,
+      items: search.includes('cursor=more') ? [source] : this.items, next_cursor: this.next } })
+  }
+
+  lineage(route: Route, search: string) {
+    const direction = new URLSearchParams(search).get('direction')
+    const downstream = { ...upstream, artifact_version_id: peer.id, consumed_artifact_version_id: source.id }
+    const items = this.edge ? [direction === 'upstream' ? this.edge : downstream] : []
+    return route.fulfill({ json: { ...envelope, artifact_id: source.id, direction, next_cursor: this.edgeCursor, items } })
+  }
+}
+
+class Cancellation {
+  state: 'ready' | 'inconsistent' | 'stale' | 'cancelled' | 'restricted' = 'ready'
+  apply = (route: Route) => route.fulfill({ status: 409, contentType: 'application/json', body: 'private' })
+
+  preview(route: Route, search: string) {
+    if (this.state === 'restricted') {
+      return route.fulfill({ status: 403, headers: { 'X-Request-ID': 'req_synthetic' }, contentType: 'application/json', body: 'private' })
+    }
+    if (this.state === 'cancelled') return route.fulfill({ json: { ...impact, run_status: 'cancelled', cancellable: false,
+      affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, node_ids: [], next_cursor: null } })
+    if (!search) return route.fulfill({ json: this.state === 'inconsistent' ? { ...impact, affected_attempts: 3 } : impact })
+    assert.equal(search, '?cursor=' + revision + '.50')
+    if (this.state === 'stale') return route.fulfill({ status: 409, json: { error: {
+      code: 'API006', message: 'Conflict', location: null, details: {}, request_id: 'req_stale', retryable: false,
+    } } })
+    return route.fulfill({ json: { ...impact, offset: 50, node_ids: [], attempt_ids: [source.attempt_id], next_cursor: null } })
+  }
+}
+
+type ActionPage = { items: Record<string, unknown>[]; next_cursor: string | null }
+
+async function openWithoutArtifacts(page: Page, diagnostics: Diagnostics) {
+  const documentText = await readFile(join(assets, 'index.html'), 'utf8')
+  const catalog = new ArtifactCatalog()
+  const cancellation = new Cancellation()
+  const actions: ActionPage = { items: [item], next_cursor: null }
+  const requests: string[] = []
+  const event = { ...runEvent }
+  const grant = { name: 'default', transcripts: true }
+  const session = { owner: 'operator', approve: false, platform: false, items: [grant], next_cursor: null, observed_at: at }
+  let capability = false
+
+  await page.context().addCookies([{ url: origin, name: '__Host-kora_session', value: 'synthetic', secure: true,
     httpOnly: true, sameSite: 'Strict' }])
   await page.route(origin + '/**', async (route, request) => {
     const { pathname, search } = new URL(request.url())
@@ -229,48 +261,27 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     if (pathname === path + 'inputs') return route.fulfill({ json: {
       ...pin, run_id: run, truncated: false, params: { messages: [{ id: 'M1' }, { id: 'M2' }] },
     } })
-    if (pathname === path + 'artifacts' && tooLarge && search !== '?limit=10') {
-      return route.fulfill({ status: 409, headers: { 'X-Request-ID': key(7) }, json: {
-        error: { code: 'API002', message: 'private', location: null, details: {}, retryable: false, request_id: 'req_' + marker },
-      } })
-    }
-    if (pathname === path + 'artifacts') return route.fulfill({ json: { ...envelope,
-      items: search.includes('cursor=more') ? [source] : list, next_cursor: next } })
-    if (pathname === base + 'artifacts/' + source.id) return read(route)
+    if (pathname === path + 'artifacts') return catalog.list(route, search)
+    if (pathname === base + 'artifacts/' + source.id) return catalog.read(route)
     if (pathname === base + 'artifacts/art_' + key(5)) return route.fulfill({ json: detail })
     if (pathname === base + 'artifacts/' + peer.id) return route.fulfill({ json: { ...detail, ...peer } })
     if (pathname === base + 'artifacts/' + peer.id + '/lineage') {
       const direction = new URLSearchParams(search).get('direction')
       return route.fulfill({ json: { ...envelope, artifact_id: peer.id, direction, items: [] } })
     }
-    if (pathname === base + 'artifacts/' + source.id + '/lineage') {
-      const direction = new URLSearchParams(search).get('direction')
-      const downstream = { ...upstream, artifact_version_id: peer.id, consumed_artifact_version_id: source.id }
-      return route.fulfill({ json: { ...envelope, artifact_id: source.id, direction, next_cursor: edgeCursor,
-        items: emptyEdges ? [] : [direction === 'upstream' ? edge : downstream] } })
-    }
+    if (pathname === base + 'artifacts/' + source.id + '/lineage') return catalog.lineage(route, search)
     if (pathname === path + 'actions') {
       if (search === '?limit=100&cursor=older') {
         return route.fulfill({ json: { ...envelope, run_id: run, items: [{ ...item, approval_id: key(6) }] } })
       }
-      return route.fulfill({ json: { ...envelope, run_id: run, items: actions, next_cursor: actionCursor } })
+      return route.fulfill({ json: { ...envelope, run_id: run, ...actions } })
     }
-    if (pathname === path + 'cancel-preview') {
-      if (restricted) return route.fulfill({ status: 403, headers: header, contentType: 'application/json', body: 'private' })
-      if (cancelled) return route.fulfill({ json: { ...impact, run_status: 'cancelled', cancellable: false,
-        affected_nodes: 0, affected_attempts: 0, outstanding_attempts: 0, node_ids: [], next_cursor: null } })
-      if (!search) return route.fulfill({ json: previewPage })
-      assert.equal(search, '?cursor=' + revision + '.50')
-      if (staleCursor) return route.fulfill({ status: 409, json: { error: {
-        code: 'API006', message: 'Conflict', location: null, details: {}, request_id: 'req_stale', retryable: false,
-      } } })
-      return route.fulfill({ json: { ...impact, offset: 50, node_ids: [], attempt_ids: [source.attempt_id], next_cursor: null } })
-    }
+    if (pathname === path + 'cancel-preview') return cancellation.preview(route, search)
     if (pathname === path + 'cancel') {
       assert.equal(await request.headerValue('x-csrf-token'), marker)
       assert.equal(await request.headerValue('content-type'), 'application/json')
       assert.deepEqual(request.postDataJSON(), { revision })
-      return apply(route)
+      return cancellation.apply(route)
     }
     diagnostics.add('unexpected', pathname)
     return route.abort()
@@ -284,12 +295,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await button(page, 'Show run artifacts').count(), 0)
 
   capability = true
-  event.kind = 'node.failed'
-  const summary = { ...source, output_name: 'summary', node_path: 'triage', node_instance_id: 'node_' + key(4), attempt_id: 'att_' + key(5) }
-  list = [summary]
-  read = route => route.fulfill({ json: { ...detail, ...summary, preview: { message_ids: ['M1'] } } })
+  return { catalog, cancellation, actions, requests, event, session }
+}
+
+async function checkLazySummary(page: Page, catalog: ArtifactCatalog, requests: readonly string[]) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
   const compare = button(page, 'Compare with run inputs')
-  const inputs = page.getByRole('region', { name: 'Run inputs JSON' })
+  const row = dialog.getByRole('button', { name: /summary · StructuredOutput/u })
+  catalog.items = [summary]
+  catalog.showDetail({ ...summary, preview: { message_ids: ['M1'] } })
 
   await page.reload()
   await button(page, 'Show run artifacts').waitFor()
@@ -303,17 +318,23 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await page.getByText(/Open an earlier summary/u).count(), 0)
   assert.equal(requests.length, 0)
   await press(page, 'Run artifacts')
-  await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).waitFor()
+  await row.waitFor()
 
   assert.equal(await page.locator('#event-inspector').count(), 0)
   assert.equal(requests.at(-1), path + 'artifacts?limit=100')
 
-  await dialog.getByRole('button', { name: /summary · StructuredOutput/u }).press('Enter')
+  await row.press('Enter')
   await compare.waitFor()
 
   assert.equal(await preview.innerText(), '{"message_ids":["M1"]}')
   assert(!requests.includes(path + 'inputs'))
+}
 
+async function checkInputComparison(page: Page, directory: string, requests: readonly string[]) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const compare = button(page, 'Compare with run inputs')
+  const inputs = page.getByRole('region', { name: 'Run inputs JSON' })
   await page.setViewportSize({ width: 1500, height: 900 })
 
   await compare.press('Enter')
@@ -365,12 +386,22 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await inputs.count(), 0)
   await checkKeyboardFocus(compare)
   assert.equal(requests.filter(request => request === path + 'inputs').length, 2)
+}
 
-  const grant = session.items[0]
+async function checkRedactedSummary(
+  page: Page, catalog: ArtifactCatalog, requests: readonly string[], grants: { transcripts: boolean }[],
+) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const compare = button(page, 'Compare with run inputs')
+  const inputs = page.getByRole('region', { name: 'Run inputs JSON' })
+  const compared = page.locator('.input-comparison')
+  const grant = grants[0]
   assert(grant)
+
   await compare.press('Enter')
   await inputs.waitFor()
-  read = route => route.fulfill({ json: { ...detail, ...summary, preview_redacted: true, preview_source: null } })
+  catalog.showDetail({ ...summary, preview_redacted: true, preview_source: null })
 
   for (const transcripts of [false, true]) {
     grant.transcripts = transcripts
@@ -398,10 +429,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
     assert.equal(await dialog.getByRole('button', { name: 'Show run inputs' }).count(), 0)
   }
+}
 
-  grant.transcripts = true
-  list = [source]
-  read = route => route.fulfill({ json: { ...detail, preview_redacted: true, preview_source: null } })
+async function checkAttemptRedaction(page: Page, catalog: ArtifactCatalog, requests: readonly string[]) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const compare = button(page, 'Compare with run inputs')
+  catalog.items = [source]
+  catalog.showDetail({ preview_redacted: true, preview_source: null })
+
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
   await dialog.waitFor({ state: 'detached' })
   await button(page, 'Show run inputs').waitFor()
@@ -424,7 +461,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   assert.equal(await button(page, 'Show run inputs').count(), 0)
 
-  read = route => route.fulfill({ json: detail })
+  catalog.showDetail({})
   await press(page, 'Show run artifacts')
   await output.press('Enter')
   await preview.waitFor()
@@ -444,13 +481,22 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await page.evaluate(fontsReady)
 
   assert(await compare.isVisible())
+}
 
+async function checkComparisonGuidance(page: Page, catalog: ArtifactCatalog, directory: string) {
+  const dialog = page.locator('.inspection')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const compare = button(page, 'Compare with run inputs')
+  const compared = page.locator('.input-comparison')
   const groups = [{ topic: 'billing', message_ids: ['M1'] }, { topic: 'delivery', message_ids: ['M5'] }]
-  for (const variant of ['complete', 'truncated inputs', 'truncated preview', 'invalid ID', 'over limit']) {
-    const truncated = variant === 'truncated preview'
-    const data = variant === 'invalid ID' ? { message_ids: ['M1', 2] }
-      : variant === 'over limit' ? { message_ids: Array<string>(1001).fill('M5') } : { groups }
-    read = route => route.fulfill({ json: { ...detail, preview_truncated: truncated, preview: truncated ? null : data } })
+  for (const [variant, preview] of [
+    ['complete', { groups }],
+    ['truncated inputs', { groups }],
+    ['truncated preview', null],
+    ['invalid ID', { message_ids: ['M1', 2] }],
+    ['over limit', { message_ids: Array<string>(1001).fill('M5') }],
+  ] as const) {
+    catalog.showDetail({ preview_truncated: variant === 'truncated preview', preview })
     if (variant === 'truncated inputs') {
       await page.route(origin + path + 'inputs', route => route.fulfill({ json: {
         ...pin, run_id: run, truncated: true, params: null,
@@ -481,8 +527,12 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
       assert.match(await guide.innerText(), /Compare the previews manually/u)
     }
   }
-  read = route => route.fulfill({ json: detail })
-  event.kind = 'node.started'
+}
+
+async function checkPublishedReport(page: Page, directory: string) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
 
   await page.reload()
   await press(page, 'Show run artifacts')
@@ -502,8 +552,14 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.deepEqual(await dialog.locator('dl').nth(1).locator('code').allTextContents(),
     [source.contract_digest, source.digest, source.payload_digest])
   await appearance(page, directory, 'artifact')
+}
+
+async function checkLineageNavigation(page: Page, directory: string) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
   const producer = dialog.getByRole('link', { name: 'Open run ' + peer.run_id })
   const switches = dialog.getByRole('group', { name: 'Switch inspection' })
+
   for (const direction of ['Upstream', 'Downstream']) {
     await press(page, direction)
     const row = dialog.getByRole('button', { name: /messages/u })
@@ -537,12 +593,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     await preview.waitFor()
     assert(await button(page, direction).evaluate(element => element === document.activeElement))
   }
+}
 
-  edgeCursor = 'later'
+async function checkLineagePaging(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  catalog.edgeCursor = 'later'
   await press(page, 'Upstream')
   await button(page, 'Next page').waitFor()
-  emptyEdges = true
-  edgeCursor = null
+  catalog.edge = null
+  catalog.edgeCursor = null
 
   await press(page, 'Next page')
   await dialog.getByText('No related artifacts on this page.').waitFor()
@@ -559,8 +619,15 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
 
   await press(page, '← Back')
   await preview.waitFor()
+}
 
-  emptyEdges = false
+async function checkProducerRun(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const error = dialog.getByRole('alert')
+  const producer = dialog.getByRole('link', { name: 'Open run ' + peer.run_id })
+  catalog.edge = upstream
 
   await press(page, 'Upstream')
   await dialog.getByRole('button', { name: /messages/u }).press('Enter')
@@ -584,7 +651,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(page.url(), url)
   assert.equal(await producer.count(), 0)
 
-  edge = { ...upstream, consumed_artifact_version_id: source.id }
+  catalog.edge = { ...upstream, consumed_artifact_version_id: source.id }
   await press(page, 'Upstream')
   await error.waitFor()
 
@@ -592,7 +659,12 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await dialog.getByText(peer.run_id).count(), 0)
   await escape(page)
   assert(await button(page, 'Show run artifacts').evaluate(element => element === document.activeElement))
+}
 
+async function checkUnavailablePreviews(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
   for (const [change, notice] of [
     [{ preview_redacted: true, preview_source: null }, 'Preview redacted'],
     [{ preview_source: null }, 'No preview was recorded'],
@@ -607,7 +679,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     [{ preview: 'x'.repeat(16384) }, 'CLT003'],
     [{ preview: JSON.parse('['.repeat(32) + '0' + ']'.repeat(32)) as unknown }, 'CLT003'],
   ] as const) {
-    read = route => route.fulfill({ json: { ...detail, ...change } })
+    catalog.showDetail(change)
 
     await press(page, 'Show run artifacts')
     await output.press('Enter')
@@ -617,7 +689,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     assert.doesNotMatch(await dialog.innerText(), /private/u)
     await escape(page)
   }
+}
 
+async function checkWinnerReports(page: Page, catalog: ArtifactCatalog, directory: string) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
   const winner = { ...source, node_path: 'select_winner', output_name: 'winner' }
   const joined = { query: 'NEW_JOIN', bytes_read: 54, rows: 54, missing: 13, extra: 0, qualifies: false,
     baseline_bytes_read: 100, snapshot: 'c'.repeat(64), revision: 'a'.repeat(64) }
@@ -625,12 +701,12 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   const selection = { candidates: [joined, filtered], winner: filtered }
   const comparison = dialog.getByRole('table', { name: 'Reported comparison' })
   const inspect = async (report: unknown) => {
-    read = route => route.fulfill({ json: { ...detail, ...winner, preview: report } })
+    catalog.showDetail({ ...winner, preview: report })
     await press(page, 'Show run artifacts')
     await dialog.getByRole('button', { name: /winner · StructuredOutput/u }).press('Enter')
     await preview.waitFor()
   }
-  list = [winner]
+  catalog.items = [winner]
 
   await inspect(selection)
 
@@ -664,10 +740,15 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     assert.equal(await dialog.locator('img').count(), 0)
     await escape(page)
   }
+}
 
+async function checkInertPreview(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const preview = dialog.locator('pre[aria-label="JSON preview"]')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
   const raw = '['.repeat(31) + '9007199254740993,"<img>\u202e"' + ']'.repeat(31)
-  read = route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(detail).replace('"preview":null', '"preview":' + raw) })
-  list = [source]
+  catalog.read = route => route.fulfill({ contentType: 'application/json', body: JSON.stringify(detail).replace('"preview":null', '"preview":' + raw) })
+  catalog.items = [source]
 
   await press(page, 'Show run artifacts')
   await output.press('Enter')
@@ -678,17 +759,21 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')) })
   await dialog.waitFor({ state: 'detached' })
   assert.equal(await preview.count(), 0)
+}
 
+async function checkInterruptedRead(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const error = dialog.getByRole('alert')
   const delays = new AbortController()
   const pending = page.waitForRequest(origin + base + 'artifacts/' + source.id)
-  read = async route => {
+  catalog.read = async route => {
     await once(delays.signal, 'abort')
     await route.fulfill({ json: { ...detail, preview: 'discarded' } })
   }
-  const previous = Array.from({ length: 8 }, (_, i) => ({
+  catalog.items = Array.from({ length: 8 }, (_, i) => ({
     ...source, id: 'art_' + key(i), output_name: 'record-' + String(i),
   }))
-  list = previous
+
   await press(page, 'Show run artifacts')
   const fifth = dialog.getByRole('button', { name: /record-5/u })
   await fifth.focus()
@@ -714,11 +799,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal((await stopped).failure()?.errorText, 'net::ERR_ABORTED')
   assert.doesNotMatch(await dialog.innerText(), /discarded/u)
   await escape(page)
-  assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
+}
 
-  list = [{ ...source, id: 'art_' + key(0), attempt_id: 'att_' + key(4) }]
-  read = route => route.fulfill({ json: { ...detail, preview_redacted: true, preview_source: null } })
-  next = 'more'
+async function checkAttemptPaging(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const error = dialog.getByRole('alert')
+  catalog.items = [{ ...source, id: 'art_' + key(0), attempt_id: 'att_' + key(4) }]
+  catalog.showDetail({ preview_redacted: true, preview_source: null })
+  catalog.next = 'more'
+
   await button(page, 'Show run inputs').waitFor()
   await page.locator('.inspect-event').press('Enter')
   await page.locator('.relation').press('Enter')
@@ -732,7 +822,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.match(await error.innerText(), /CLT003/u)
   await press(page, 'Retry from first page')
   await button(page, 'Next page').waitFor()
-  next = null
+  catalog.next = null
   await press(page, 'Next page')
   await output.focus()
 
@@ -754,6 +844,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await button(page, 'Show run artifacts').waitFor()
 
   assert.equal(await button(page, 'Show run inputs').count(), 0)
+}
+
+async function checkDraftLinks(page: Page, actions: ActionPage, directory: string) {
+  const dialog = page.locator('.inspection')
+  const error = dialog.getByRole('alert')
 
   await press(page, 'Show external actions')
   const link = dialog.getByRole('link', { name: /draft PR #17/u })
@@ -769,12 +864,16 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await link.waitFor()
   assert.match(await dialog.innerText(), /Reconciled/u)
 
-  actionCursor = 'older'
-  actions = ['created', 'observed', 'refused', 'unknown', 'pending_dispatch'].map((status, index) => ({
-    ...item, status, url: null, approval_id: key(index), confirmed_draft: index < 2 ? true : index === 2 ? false : null,
-    reason: index < 2 ? 'draft_observed' : index === 2 ? 'candidate_moved' : null,
-    number: index < 2 ? 17 : null, external_id: index < 2 ? '42' : null,
-  }))
+  const observed = { confirmed_draft: true, reason: 'draft_observed', number: 17, external_id: '42' }
+  const unknown = { confirmed_draft: null, reason: null, number: null, external_id: null }
+  actions.next_cursor = 'older'
+  actions.items = [
+    { status: 'created', ...observed },
+    { status: 'observed', ...observed },
+    { status: 'refused', ...unknown, confirmed_draft: false, reason: 'candidate_moved' },
+    { status: 'unknown', ...unknown },
+    { status: 'pending_dispatch', ...unknown },
+  ].map((change, index) => ({ ...item, ...change, url: null, approval_id: key(index) }))
 
   await press(page, 'Refresh actions')
   await dialog.getByText(/Pending dispatch/u).waitFor()
@@ -785,22 +884,29 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await link.waitFor()
 
   assert.equal(await dialog.getByText(key(6)).count(), 1)
-  actionCursor = null
-  actions = [item]
+  actions.next_cursor = null
+  actions.items = [item]
   await press(page, 'First page')
   await button(page, 'Refresh actions').waitFor()
 
   for (const change of [{ url: item.url + '?invalid' }, { number: 18 }, { observed_head_sha: '5'.repeat(40) }]) {
-    actions = [{ ...item, ...change }]
+    actions.items = [{ ...item, ...change }]
 
     await press(page, 'Refresh actions')
     await error.waitFor()
 
     assert.equal(await dialog.getByRole('link').count(), 0)
-    actions = [item]
+    actions.items = [item]
     await press(page, 'Retry from first page')
     await link.waitFor()
   }
+}
+
+const noPublication = {
+  bound_commit_sha: null, observed_head_sha: null, confirmed_draft: null, external_id: null, number: null, url: null,
+}
+
+function publicationExamples() {
   const reusedDraft = {
     ...personalDraft, node_instance_id: 'node_' + '4'.repeat(26), step: 'reuse_draft',
     status: 'reconciled', observed_head_sha: 'f'.repeat(40), deduplicated: true,
@@ -823,10 +929,14 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   const refusedIssue = {
     ...personalIssue, node_instance_id: 'node_7' + '8'.repeat(25), step: 'refused_issue',
     status: 'refused', publication_status: 'failed', reason: 'label_not_found',
-    bound_commit_sha: null, observed_head_sha: null, confirmed_draft: null,
-    external_id: null, number: null, url: null,
+    ...noPublication,
   }
-  actions = [teamDraft, personalDraft, personalIssue, reusedDraft, reconciledDraft, skippedIssue, deliveredIssue, refusedIssue]
+  return [teamDraft, personalDraft, personalIssue, reusedDraft, reconciledDraft, skippedIssue, deliveredIssue, refusedIssue]
+}
+
+async function checkPublications(page: Page, actions: ActionPage) {
+  const dialog = page.locator('.inspection')
+  actions.items = publicationExamples()
   const draft = dialog.getByRole('link', { name: 'Open draft PR #17', exact: true }).first()
   const issue = dialog.getByRole('link', { name: 'Open GitHub issue #18', exact: true }).first()
 
@@ -837,11 +947,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await issue.getAttribute('href'), personalIssue.url)
   assert.equal(await issue.getAttribute('rel'), 'noopener noreferrer')
   assert.equal(await issue.getAttribute('referrerpolicy'), 'no-referrer')
-  assert.equal(await dialog.getByText('Personal direct').count(), 7)
-  assert.equal(await dialog.getByText('Bound commit').count(), 3)
-  assert.equal(await dialog.getByText('Approved commit').count(), 1)
-  assert.equal(await dialog.getByText('Observed head').count(), 1)
-  assert.equal(await dialog.getByText('Informational message').count(), 0)
+  for (const [label, expected] of [
+    ['Personal direct', 7], ['Bound commit', 3], ['Approved commit', 1], ['Observed head', 1], ['Informational message', 0],
+  ] as const) {
+    assert.equal(await dialog.getByText(label).count(), expected, label)
+  }
   const teamRow = dialog.locator('.draft-list li', {
     has: page.getByRole('heading', { name: 'publish · github:project', exact: true }),
   })
@@ -876,6 +986,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await dialog.getByText(/notification delivered/iu).count(), 0)
   assert.equal(await dialog.getByText(/No GitHub notification/iu).count(), 0)
   assert.equal(await dialog.getByText(/Check the destination before starting another run/u).count(), 0)
+
+  await checkIssueLayout(page, dialog, failedIssueRow)
+}
+
+async function checkIssueLayout(page: Page, dialog: Locator, failedIssueRow: Locator) {
   const previousViewport = page.viewportSize()
   for (const width of [null, 375, 320]) {
     if (width !== null) await page.setViewportSize({ width, height: 812 })
@@ -896,24 +1011,17 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     }
   }
   if (previousViewport) await page.setViewportSize(previousViewport)
-  const uncertainGuidance = 'Check the destination before starting another run. Refreshing this panel only reads Kora’s saved records.'
-  const uncertainIssue = {
-    ...personalIssue,
-    node_instance_id: 'node_7' + '9'.repeat(25),
-    step: 'uncertain_issue',
-    status: 'unknown',
-    publication_status: 'uncertain',
-    reason: 'publication_uncertain',
-    notification_status: 'none',
-    notification_detail: null,
-    bound_commit_sha: null,
-    observed_head_sha: null,
-    confirmed_draft: null,
-    external_id: null,
-    number: null,
-    url: null,
-  }
-  actions = [uncertainIssue]
+}
+
+const uncertainGuidance = 'Check the destination before starting another run. Refreshing this panel only reads Kora’s saved records.'
+
+async function checkUncertainPublication(page: Page, actions: ActionPage) {
+  const dialog = page.locator('.inspection')
+  actions.items = [{
+    ...personalIssue, ...noPublication, node_instance_id: 'node_7' + '9'.repeat(25), step: 'uncertain_issue',
+    status: 'unknown', publication_status: 'uncertain', reason: 'publication_uncertain',
+    notification_status: 'none', notification_detail: null,
+  }]
 
   await press(page, 'Refresh actions')
   const uncertainRow = dialog.locator('.draft-list li', {
@@ -927,12 +1035,17 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await uncertainRow.getByText(uncertainGuidance, { exact: true }).count(), 1)
   assert.equal(await uncertainRow.getByRole('link').count(), 0)
   assert.equal(await uncertainRow.getByText('Mentions', { exact: true }).count(), 0)
+}
+
+async function checkDryRunReceipts(page: Page, actions: ActionPage) {
+  const dialog = page.locator('.inspection')
+  const error = dialog.getByRole('alert')
   const receipt = {
     action_kind: 'dry_run', dry_run: true, run_id: run, node_instance_id: source.node_instance_id,
     step: 'store_catalog', destination: 'confluence:warehouse', status: 'reconciled', intent_digest: 'f'.repeat(64),
     approval_id: null, bound_commit_sha: null, confirmed_draft: null, external_id: null, number: null, url: null,
   }
-  actions = [receipt]
+  actions.items = [receipt]
 
   await press(page, 'Refresh actions')
   await dialog.getByText('Dry run · Reconciled').waitFor()
@@ -944,7 +1057,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await dialog.getByRole('link').count(), 0)
   for (const change of [{ dry_run: false }, { run_id: peer.run_id }, { url: item.url },
     { intent_digest: 'bad' }, { status: 'pending_dispatch' }, { observed_at: at }]) {
-    actions = [{ ...receipt, ...change }]
+    actions.items = [{ ...receipt, ...change }]
 
     await press(page, 'Refresh actions')
     await error.waitFor()
@@ -952,11 +1065,11 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     assert.match(await error.innerText(), /CLT003/u)
     assert.equal(await dialog.getByRole('link').count(), 0)
     assert.equal(await dialog.getByText(receipt.intent_digest).count(), 0)
-    actions = [receipt]
+    actions.items = [receipt]
     await press(page, 'Retry from first page')
     await dialog.getByText('Dry run · Reconciled').waitFor()
   }
-  actions = []
+  actions.items = []
 
   await press(page, 'Refresh actions')
   await dialog.getByText('No external actions recorded on this page.').waitFor()
@@ -964,20 +1077,26 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await dialog.getByText(receipt.intent_digest).count(), 0)
   await escape(page)
   if (await button(page, 'More').getAttribute('aria-expanded') === 'true') await escape(page)
-  assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
+}
 
-  previewPage = { ...impact, affected_attempts: 3 }
+async function checkCancellationPreview(
+  page: Page, cancellation: Cancellation, requests: readonly string[], directory: string,
+) {
+  const dialog = page.locator('.inspection')
+  const error = dialog.getByRole('alert')
+  cancellation.state = 'inconsistent'
+
   await press(page, 'Preview cancellation')
   await error.waitFor()
 
   assert.match(await error.innerText(), /CLT003/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
-  previewPage = impact
+  cancellation.state = 'ready'
   await press(page, 'Preview again')
   await dialog.getByText(revision).waitFor()
   assert(await dialog.getByText('weekly_report', { exact: true }).isVisible())
   await appearance(page, directory, 'cancellation')
-  staleCursor = true
+  cancellation.state = 'stale'
 
   await press(page, 'Next page')
   await error.waitFor()
@@ -986,7 +1105,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   assert.equal(await error.evaluate(element => getComputedStyle(element).color), 'rgb(255, 145, 152)')
   assert.match(await error.innerText(), /run changed or can no longer be cancelled\. Choose Preview again and review the refreshed counts and IDs/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
-  staleCursor = false
+  cancellation.state = 'ready'
   await press(page, 'Preview again')
   await press(page, 'Next page')
   await dialog.getByText(source.attempt_id).waitFor()
@@ -997,24 +1116,35 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await error.waitFor()
   assert.match(await error.innerText(), /run changed or can no longer be cancelled\. Choose Preview again/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
+}
 
-  apply = route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' })
-  await press(page, 'Preview again')
-  await press(page, 'Confirm run cancellation')
+async function checkCancellationReceipts(page: Page, cancellation: Cancellation, requests: readonly string[]) {
+  const dialog = page.locator('.inspection')
+  const error = dialog.getByRole('alert')
+  const confirmAgain = async () => {
+    await press(page, 'Preview again')
+    await press(page, 'Confirm run cancellation')
+  }
+
+  cancellation.apply = route => route.fulfill({ status: 403, contentType: 'application/json', body: 'private' })
+
+  await confirmAgain()
   await error.waitFor()
 
   assert.match(await error.innerText(), /Access denied/u)
   assert.equal(await page.locator('.history-list').count(), 1)
-  apply = route => route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 2 } })
-  await press(page, 'Preview again')
-  await press(page, 'Confirm run cancellation')
+
+  cancellation.apply = route => route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 2 } })
+
+  await confirmAgain()
   await error.waitFor()
 
   assert.match(await error.innerText(), /could not be confirmed/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
-  apply = route => route.fulfill({ json: { run_id: run, status: 'cancellation_requested', outstanding_attempts: 2 } })
-  await press(page, 'Preview again')
-  await press(page, 'Confirm run cancellation')
+
+  cancellation.apply = route => route.fulfill({ json: { run_id: run, status: 'cancellation_requested', outstanding_attempts: 2 } })
+
+  await confirmAgain()
   await dialog.getByText('Cancellation requested').waitFor()
 
   assert.match(await dialog.innerText(), /unconfirmed/u)
@@ -1024,20 +1154,28 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await history
   await press(page, 'Preview cancellation')
   await dialog.getByText(revision).waitFor()
-  cancelled = true
+
+  cancellation.state = 'cancelled'
   await press(page, 'Refresh preview')
   await dialog.getByText('No attempts remain outstanding.').waitFor()
   assert.doesNotMatch(await dialog.innerText(), /Cleanup confirmed/u)
   assert.equal(await button(page, 'Confirm run cancellation').count(), 0)
-  restricted = true
+
+  cancellation.state = 'restricted'
   await press(page, 'Refresh preview')
   await error.waitFor()
   assert.match(await error.innerText(), /Access denied.*req_synthetic/u)
   assert.equal(await page.locator('.history-list').count(), 1)
   await escape(page)
+}
 
-  list = [source]
-  tooLarge = true
+async function checkListLimitAndSignOut(page: Page, catalog: ArtifactCatalog, requests: readonly string[]) {
+  const dialog = page.locator('.inspection')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const error = dialog.getByRole('alert')
+  catalog.items = [source]
+  catalog.tooLarge = true
+
   await press(page, 'Show run artifacts')
   await error.waitFor()
 
@@ -1047,26 +1185,25 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await output.waitFor()
 
   assert.equal(requests.at(-1), path + 'artifacts?limit=10')
-  read = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
+  catalog.read = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
   await output.press('Enter')
   await page.getByText(/Sign in to view/u).waitFor()
   await page.evaluate(fontsReady)
 
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
-  const statuses = ['409', '409', '403', '403', '409', '401']
-  assert.deepEqual(diagnostics.events.map(event => event.kind),
-    ['requestfailed', ...statuses.flatMap(() => ['http', 'console'])])
-  assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), statuses)
+}
+
+async function checkInterruptedCancellation(page: Page, cancellation: Cancellation, requests: readonly string[]) {
   await page.reload()
-  cancelled = false
-  restricted = false
+  cancellation.state = 'ready'
+  const dialog = page.locator('.inspection')
   const notice = page.getByText(/Cancellation delivery is unknown/u)
   const confirm = button(page, 'Confirm run cancellation')
   const alternative = button(page, 'Show external actions')
   for (const interruption of ['escape', 'focus']) {
     const release = new AbortController()
     const replied = new AbortController()
-    apply = async route => {
+    cancellation.apply = async route => {
       await once(release.signal, 'abort')
       await route.fulfill({ json: { run_id: run, status: 'cancelled', outstanding_attempts: 0 } })
       replied.abort()
@@ -1104,7 +1241,7 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
     assert(await notice.isVisible())
   }
 
-  apply = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
+  cancellation.apply = route => route.fulfill({ status: 401, contentType: 'application/json', body: 'private' })
   await press(page, 'Preview cancellation')
   await confirm.waitFor()
   assert.equal(await notice.count(), 0)
@@ -1114,17 +1251,21 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await page.evaluate(fontsReady)
 
   assert.equal(await page.locator('.history-list, dialog').count(), 0)
-  assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
-    ['requestfailed', 'requestfailed', 'http', 'console'])
-  const beforeSuccess = diagnostics.events.length
-  tooLarge = false
-  list = [source]
-  read = route => route.fulfill({ json: { ...detail, preview: { message_ids: ['M1'] } } })
-  const success = { ...event, kind: 'node.succeeded' }
-  const finished = { ...event, kind: 'run.succeeded', id: 'event_' + key(2), node_path: null, node_instance_id: null, attempt_id: null }
+}
+
+async function checkMobileComparison(page: Page, catalog: ArtifactCatalog) {
+  const dialog = page.locator('.inspection')
+  const output = dialog.getByRole('button', { name: /weekly_report · StructuredOutput/u })
+  const compare = button(page, 'Compare with run inputs')
+  const inputs = page.getByRole('region', { name: 'Run inputs JSON' })
+  const compared = page.locator('.input-comparison')
+  catalog.tooLarge = false
+  catalog.showDetail({ preview: { message_ids: ['M1'] } })
+  const success = { ...runEvent, kind: 'node.succeeded' }
+  const finished = { ...runEvent, kind: 'run.succeeded', id: 'event_' + key(2), node_path: null, node_instance_id: null, attempt_id: null }
   await page.route(origin + path + 'events?**', route => route.fulfill({ json: { ...pin, ...envelope, items: [finished, success] } }))
   await page.route(origin + path + 'result', route => route.fulfill({ json: {
-    run_id: run, attempt_id: source.attempt_id, node_path: event.node_path, graph_version_id: pin.graph_version_id,
+    run_id: run, attempt_id: source.attempt_id, node_path: runEvent.node_path, graph_version_id: pin.graph_version_id,
     status: 'succeeded', output: { message_ids: ['M1'] }, usage: [],
     usage_coverage: { version: 1, completeness: 'unavailable', observation_id: null, observation_sequence: null,
       observed_at: null, attribution_gap: false, observation_gap: false },
@@ -1160,25 +1301,87 @@ export async function runArtifactChecks(browser: Browser, directory: string) {
   await inputs.waitFor()
 
   assert.equal(await compared.locator('mark').innerText(), 'M2')
-  assert.deepEqual(diagnostics.events.slice(beforeSuccess), [])
-  await page.setViewportSize({ width: 1280, height: 900 })
-  const beforeQuotes = diagnostics.events.length
+}
+
+async function checkFailedRunQuotes(page: Page, catalog: ArtifactCatalog, directory: string) {
   const second = { ...source, id: 'art_' + key(5), output_name: 'decision' }
-  list = [source, second]
-  event.kind = 'node.failed'
-  tooLarge = false
+  catalog.items = [source, second]
+  const event = { ...runEvent, kind: 'node.failed' }
   const failed = { ...event, id: 'event_' + key(2), kind: 'run.failed', node_path: null, node_instance_id: null, attempt_id: null }
   await page.route(origin + path + 'events?**', route => route.fulfill({ json: { ...pin, ...envelope, items: [failed, event] } }))
 
   await page.reload()
   await checkQuoteComparison(page, directory, origin + base, pin, detail, second)
+}
 
-  assert.deepEqual(diagnostics.events.slice(beforeQuotes).map(event => event.kind), ['http', 'console'])
-  assert.equal(diagnostics.events[beforeQuotes]?.detail, '403')
-  const priorEvents = diagnostics.events.length
+export async function runArtifactChecks(browser: Browser, directory: string) {
+  const diagnostics = new Diagnostics()
+  const context = await contextFor(browser, origin, diagnostics)
+  try {
+    const page = await context.newPage()
+    const { catalog, cancellation, actions, requests, event, session } = await openWithoutArtifacts(page, diagnostics)
+    event.kind = 'node.failed'
 
-  await checkActiveArtifacts(page)
+    await checkLazySummary(page, catalog, requests)
+    await checkInputComparison(page, directory, requests)
+    await checkRedactedSummary(page, catalog, requests, session.items)
+    await checkAttemptRedaction(page, catalog, requests)
+    await checkComparisonGuidance(page, catalog, directory)
 
-  assert.deepEqual(diagnostics.events.slice(priorEvents), [])
-  await context.close()
+    catalog.showDetail({})
+    event.kind = 'node.started'
+    await checkPublishedReport(page, directory)
+    await checkLineageNavigation(page, directory)
+    await checkLineagePaging(page, catalog)
+    await checkProducerRun(page, catalog)
+    await checkUnavailablePreviews(page, catalog)
+    await checkWinnerReports(page, catalog, directory)
+    await checkInertPreview(page, catalog)
+    await checkInterruptedRead(page, catalog)
+
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
+
+    await checkAttemptPaging(page, catalog)
+    await checkDraftLinks(page, actions, directory)
+    await checkPublications(page, actions)
+    await checkUncertainPublication(page, actions)
+    await checkDryRunReceipts(page, actions)
+
+    assert.deepEqual(diagnostics.events.map(event => event.kind), ['requestfailed'])
+
+    await checkCancellationPreview(page, cancellation, requests, directory)
+    await checkCancellationReceipts(page, cancellation, requests)
+    await checkListLimitAndSignOut(page, catalog, requests)
+
+    const statuses = ['409', '409', '403', '403', '409', '401']
+    assert.deepEqual(diagnostics.events.map(event => event.kind),
+      ['requestfailed', ...statuses.flatMap(() => ['http', 'console'])])
+    assert.deepEqual(diagnostics.events.filter(event => event.kind === 'http').map(event => event.detail), statuses)
+
+    await checkInterruptedCancellation(page, cancellation, requests)
+
+    assert.deepEqual(diagnostics.events.slice(1 + statuses.length * 2).map(event => event.kind),
+      ['requestfailed', 'requestfailed', 'http', 'console'])
+
+    const beforeSuccess = diagnostics.events.length
+    await checkMobileComparison(page, catalog)
+
+    assert.deepEqual(diagnostics.events.slice(beforeSuccess), [])
+    await page.setViewportSize({ width: 1280, height: 900 })
+
+    const beforeQuotes = diagnostics.events.length
+    event.kind = 'node.failed'
+    await checkFailedRunQuotes(page, catalog, directory)
+
+    assert.deepEqual(diagnostics.events.slice(beforeQuotes).map(event => event.kind), ['http', 'console'])
+    assert.equal(diagnostics.events[beforeQuotes]?.detail, '403')
+
+    const priorEvents = diagnostics.events.length
+
+    await checkActiveArtifacts(page)
+
+    assert.deepEqual(diagnostics.events.slice(priorEvents), [])
+  } finally {
+    await context.close()
+  }
 }
