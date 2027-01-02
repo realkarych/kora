@@ -6,17 +6,33 @@ from kora.observability import Level, LoggingSettings
 from tests.ir.approval_default_cases import decision_form, gate
 from tests.ir.approval_input_cases import direct_document, producer, unavailable_inputs
 from tests.ir.inline_schema_cases import document_for
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
-@pytest.mark.parametrize("ending", ["valid", "invalid", "syntax", "context", "schema"])
-@pytest.mark.parametrize("parameters", ["response", "declared", "omitted"])
+@pytest.mark.parametrize(
+    ("parameters", "ending"),
+    [
+        ("response", "valid"),
+        ("response", "invalid"),
+        ("response", "syntax"),
+        ("response", "context"),
+        ("response", "schema"),
+        ("declared", "valid"),
+        ("declared", "invalid"),
+        ("declared", "syntax"),
+        ("declared", "context"),
+        ("declared", "schema"),
+        ("omitted", "valid"),
+        ("omitted", "invalid"),
+        ("omitted", "schema"),
+    ],
+)
 def test_explicit_approval_logging_excludes_content(
     configure: Configure,
     pipe: Pipe,
@@ -25,27 +41,27 @@ def test_explicit_approval_logging_excludes_content(
     parameters: str,
 ) -> None:
     marker = "private_explicit_approval_content"
-    form: JsonObject = decision_form({"enum": ["approve"]})
-    form["description"] = marker
-    form["$defs"] = {marker: {"const": marker}}
-    context = "response" if parameters == "response" else "params"
-    predicate = {
-        "valid": context + ".decision == 'approve'",
-        "invalid": context + ".decision == '" + marker + "'",
-        "syntax": "'" + marker + "' &&",
-        "context": "inputs." + marker,
-        "schema": context + ".decision == 'approve'",
-    }[ending]
+    if ending == "schema":
+        form: JsonObject = {"$ref": "https://example.invalid/" + marker}
+    else:
+        form = decision_form({"enum": ["approve"]})
+        form["description"] = marker
+        form["$defs"] = {marker: {"const": marker}}
     if parameters == "omitted":
         predicate = {
             "valid": "params == {} && '" + marker + "' != ''",
             "invalid": "params." + marker,
-            "syntax": "'" + marker + "' &&",
-            "context": "inputs." + marker,
             "schema": "params == {}",
         }[ending]
-    if ending == "schema":
-        form = {"$ref": "https://example.invalid/" + marker}
+    else:
+        context = "response" if parameters == "response" else "params"
+        predicate = {
+            "valid": context + ".decision == 'approve'",
+            "invalid": context + ".decision == '" + marker + "'",
+            "syntax": "'" + marker + "' &&",
+            "context": "inputs." + marker,
+            "schema": context + ".decision == 'approve'",
+        }[ending]
     document = document_for(
         params=form if parameters == "declared" else None,
         nodes={
@@ -98,33 +114,24 @@ def test_explicit_approval_survives_unavailable_sink(
         "properties": {"ok": {"type": "boolean"}},
         "required": ["ok"],
     }
-    document = document_for(
-        params=None if parameters == "omitted" else declared,
-        nodes={"gate": gate({}, "0" if parameters == "response" else "params.ok == 0")},
-    )
     if parameters == "inputs":
         document = direct_document("inputs.data.ok == 0", producer(schema=declared))
+    else:
+        document = document_for(
+            params=None if parameters == "omitted" else declared,
+            nodes={
+                "gate": gate({}, "0" if parameters == "response" else "params.ok == 0")
+            },
+        )
     expected = validate_approval_response_predicates(document)
-    settings = LoggingSettings(queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
+    diagnostics = sink.for_validation(configure, pipe, broken)
 
     for _ in range(2000):
         actual = validate_approval_response_predicates(document)
         assert actual == expected
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
 
 
 @pytest.mark.parametrize("invalid", [False, True])

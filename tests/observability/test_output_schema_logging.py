@@ -5,12 +5,12 @@ from kora.ir.json import JsonObject
 from kora.observability import Level, LoggingSettings
 from tests.ir.inline_schema_cases import document_for
 from tests.ir.output_schema_cases import human
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -69,23 +69,11 @@ def test_output_schema_result_survives_unavailable_sink(
 ) -> None:
     document = document_for(nodes={"gate": human({}, {"type": "string"})})
     expected = validate_output_schemas(document)
-    settings = LoggingSettings(queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
+    diagnostics = sink.for_validation(configure, pipe, broken)
 
     for _ in range(2000):
         actual = validate_output_schemas(document)
         assert actual == expected
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)

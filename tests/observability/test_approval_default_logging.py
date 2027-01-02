@@ -5,12 +5,12 @@ from kora.ir.json import JsonObject
 from kora.observability import Level, LoggingSettings
 from tests.ir.approval_default_cases import decision_form, gate
 from tests.ir.inline_schema_cases import document_for
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -19,13 +19,12 @@ def test_approval_default_logging_is_content_free(
     configure: Configure, pipe: Pipe, capsys: pytest.CaptureFixture[str], ending: str
 ) -> None:
     marker = "private_approval_schema_content"
-    form: JsonObject = decision_form(
-        {"enum": [marker] if ending == "invalid" else ["approve"]}
-    )
-    form["description"] = marker
-    form["$defs"] = {marker: {"const": marker}}
     if ending == "unresolved":
-        form = {"$ref": "https://example.invalid/" + marker}
+        form: JsonObject = {"$ref": "https://example.invalid/" + marker}
+    else:
+        form = decision_form({"enum": [marker if ending == "invalid" else "approve"]})
+        form["description"] = marker
+        form["$defs"] = {marker: {"const": marker}}
     document = document_for(
         nodes={"gate": gate(form, source={"file": marker + ".py", "line": 1})}
     )
@@ -65,23 +64,11 @@ def test_approval_default_result_survives_unavailable_sink(
 ) -> None:
     document = document_for(nodes={"gate": gate({})})
     expected = validate_approval_defaults(document)
-    settings = LoggingSettings(queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
+    diagnostics = sink.for_validation(configure, pipe, broken)
 
     for _ in range(2000):
         actual = validate_approval_defaults(document)
         assert actual == expected
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)

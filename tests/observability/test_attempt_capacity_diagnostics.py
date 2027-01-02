@@ -17,14 +17,12 @@ from tests.engine.attempt_capacity_support import (
     capacity_case,
     namespace_limit,
 )
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -95,13 +93,7 @@ async def test_attempt_capacity_releases_writer_with_unavailable_sink(
 ) -> None:
     case = await capacity_case(database)
     ledger = ConnectionLedger(database)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
 
     async with database.transaction() as writer:
         context = await case.context(writer)
@@ -111,18 +103,9 @@ async def test_attempt_capacity_releases_writer_with_unavailable_sink(
         second = await check_attempt_capacity(
             context, "local", case.caps, global_limit=1, runtime_limit=1
         )
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert first is second is None
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert ledger.outstanding == database.units_in_flight() == 0
     assert database.writer_is_free()

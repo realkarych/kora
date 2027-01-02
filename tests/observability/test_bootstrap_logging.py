@@ -14,12 +14,12 @@ from tests.db.test_bootstrap import (
     snapshot,
     text_of,
 )
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -99,17 +99,16 @@ async def test_bootstrap_logging_is_content_free(
 async def test_bootstrap_result_survives_unavailable_sink(
     database: Database, configure: Configure, pipe: Pipe, broken: bool
 ) -> None:
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
+    diagnostics = configure(sink.debug_settings(), pipe.write_end)
     if broken:
         pipe.close_read_end()
+
     result = await initialize(database, clock)
     if broken:
         for _ in range(64):
             again = await initialize(database, clock, credentials=refuse_credential)
             assert again.outcome is BootstrapOutcome.ALREADY_INITIALIZED
             assert again.cli_credential is None
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
     else:
         emitted = 0
         while diagnostics.snapshot().dropped_total() == 0:
@@ -118,10 +117,7 @@ async def test_bootstrap_result_survives_unavailable_sink(
             again = await initialize(database, clock, credentials=refuse_credential)
             assert again.outcome is BootstrapOutcome.ALREADY_INITIALIZED
             assert again.cli_credential is None
-    diagnostic_snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    diagnostic_snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
     stored = await snapshot(database)
     cli = result.cli_credential
     mcp = result.mcp_credential
@@ -129,10 +125,6 @@ async def test_bootstrap_result_survives_unavailable_sink(
     assert cli is not None
     assert mcp is not None
     assert {text_of(row, "digest") for row in stored[1]} == {digest(cli), digest(mcp)}
-    assert diagnostic_snapshot.dropped_total() > 0
-    assert diagnostic_snapshot.queue_records <= settings.queue_records
-    assert diagnostic_snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, diagnostic_snapshot, drained)
     assert database.writer_is_free()
     assert database.units_in_flight() == 0

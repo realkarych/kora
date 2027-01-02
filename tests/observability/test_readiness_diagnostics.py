@@ -6,14 +6,12 @@ from kora.observability import Level, LoggingSettings
 from tests.db.closing import ConnectionLedger
 from tests.engine.test_graph_execution_contract import LIMITS
 from tests.engine.test_readiness import PRIVATE, readiness_source
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 
@@ -57,28 +55,13 @@ async def test_readiness_preparation_survives_unavailable_sink(
 ) -> None:
     checked = await readiness_source(database)
     ledger = ConnectionLedger(database)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
 
     first = prepare_readiness(checked, max_ir_bytes=LIMITS.resources.logical.ir_bytes)
     second = prepare_readiness(checked, max_ir_bytes=LIMITS.resources.logical.ir_bytes)
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert first == second
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert ledger.checkouts == ledger.outstanding == database.units_in_flight() == 0
     assert database.writer_is_free()

@@ -18,14 +18,12 @@ from tests.db.test_run_input_parent import seed as seed_run_input_parent
 from tests.db.test_sqlite_writer_entry import writer_driver
 from tests.engine.test_run_input_reads import LIMITS as RUN_INPUT_LIMITS
 from tests.engine.test_run_input_reads import seed as seed_run_input_read
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 
 DB_DEBUG: LoggingSettings = LoggingSettings(
@@ -257,13 +255,7 @@ async def test_run_input_read_survives_unavailable_sink(
 ) -> None:
     binding = await seed_run_input_read(database)
     ledger = ConnectionLedger(database)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536)
-    diagnostics = configure(settings, pipe.write_end)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
 
     first = await read_run_input(
         database, binding, RunInputField.PARAMS, RUN_INPUT_LIMITS
@@ -271,20 +263,11 @@ async def test_run_input_read_survives_unavailable_sink(
     second = await read_run_input(
         database, binding, RunInputField.PARAMS, RUN_INPUT_LIMITS
     )
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert first is not None
     assert first == second
     assert first.binding == binding
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert ledger.outstanding == database.units_in_flight() == 0
     assert database.writer_is_free()

@@ -14,13 +14,8 @@ from kora.observability import Level, LoggingSettings
 from tests.db.closing import ConnectionLedger
 from tests.db.seed import Seeder, fixed_randomness
 from tests.engine.expiry_support import ExecutionCase, execution_case
-from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
-    Configure,
-    Pipe,
-    wait_until,
-)
+from tests.observability import unavailable_sink as sink
+from tests.observability.conftest import Configure, Pipe
 
 
 @pytest.mark.asyncio
@@ -104,30 +99,15 @@ async def failing_expiry(
 async def test_expiry_survives_unavailable_diagnostic_sink(
     database: Database, configure: Configure, pipe: Pipe, broken: bool
 ) -> None:
-    diagnostics = configure(
-        LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65_536),
-        pipe.write_end,
-    )
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    diagnostics = sink.saturated(configure, pipe, broken)
     case = await execution_case(database, timeout="0s")
 
     async with database.transaction() as writer:
         result = await expire_run(await case.context(writer))
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
     saved, _, _ = await case.promotion.snapshot(database)
 
     assert result is ExpiryState.EXPIRED
     assert saved["status"] == "failed"
-    assert snapshot.dropped_total() > 0
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert database.units_in_flight() == 0

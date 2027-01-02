@@ -19,14 +19,12 @@ from tests.api.deployment_cases import evaluator
 from tests.api.support import RequestIds
 from tests.db.closing import ConnectionLedger
 from tests.engine.claim_support import ClaimCase, claim_case
+from tests.observability import unavailable_sink as sink
 from tests.observability.conftest import (
-    NOTE,
-    TEST_COMPONENT,
     Configure,
     Pipe,
     configured_with_reader,
     finished_output,
-    wait_until,
 )
 from tests.plugins.authentication.support import AuthorityClock
 
@@ -109,31 +107,17 @@ async def test_claim_http_survives_unavailable_diagnostic_sink(
 ) -> None:
     case = await claim_case(database, evaluator)
     ledger = ConnectionLedger(database)
-    settings = LoggingSettings(level=Level.DEBUG, queue_records=64, queue_bytes=65536)
-    diagnostics = configure(settings, pipe.write_end)
+    diagnostics = configure(sink.debug_settings(), pipe.write_end)
     app = await application(database, case, diagnostics)
-    if broken:
-        pipe.close_read_end()
-    logger = diagnostics.logger(TEST_COMPONENT)
-    for _ in range(256):
-        logger.emit(NOTE, text="bounded fixture record " * 100)
+    sink.fill(diagnostics, pipe, broken)
 
     async with KoraClient("http://127.0.0.1", BEARER, asgi_app=app) as client:
         granted = await client.claim_worker(case.query.worker_id, request(case))
         replayed = await client.claim_worker(case.query.worker_id, request(case))
-    if broken:
-        wait_until(lambda: diagnostics.snapshot().sink_failed)
-    snapshot = diagnostics.snapshot()
-    if not broken:
-        pipe.reader.start()
-    drained = diagnostics.shutdown()
+    snapshot, drained = sink.shutdown(diagnostics, pipe, broken)
 
     assert granted.claim is not None
     assert replayed == granted
-    assert snapshot.dropped_total() > 0
-    assert snapshot.queue_records <= settings.queue_records
-    assert snapshot.queue_bytes <= settings.queue_bytes
-    assert drained
-    assert not diagnostics.writer_is_alive()
+    sink.assert_drained_after_drops(diagnostics, snapshot, drained)
     assert ledger.outstanding == database.units_in_flight() == 0
     assert database.writer_is_free()
