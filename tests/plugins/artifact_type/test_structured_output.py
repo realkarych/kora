@@ -508,7 +508,6 @@ def test_structured_output_provider_matches_native_refusals(
     result = subject.validate(cast("JsonValue", candidate), context_for(kora_capture))
 
     assert result == [refused.value.violation]
-    assert len(result) == 1
 
 
 @pytest.mark.parametrize("name", list(hostile_inputs()))
